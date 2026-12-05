@@ -1,27 +1,24 @@
 //! Custom GPUI `canvas()` painting routines for the swimlane flowchart viewport and minimap.
 
 mod connectors;
+mod frame;
 mod rulers;
 mod shapes;
 
 use std::collections::HashSet;
-use std::f32::consts::FRAC_PI_2;
-use std::hash::{Hash as _, Hasher as _};
 
-use flow_core::style::{
-    CODE_FONT_SIZE, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE, TITLE_FONT, TITLE_FONT_SIZE,
-};
 use flow_core::{
-    Flow, Frame, Point, Rect, Side, StepKind, frame_of, line_hops, logo_place, logo_svg,
-    route_all_lines, step_by_id, template_for,
+    Flow, Frame, Point, Rect, Side, StepKind, frame_of, line_hops, route_all_lines, step_by_id,
+    template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
-    PathBuilder, Pixels, Point as GpuiPoint, SharedString, TextAlign, TextRun,
-    TransformationMatrix, Window, fill, point, px, quad, radians, rgb, rgba, size,
+    PathBuilder, Pixels, Point as GpuiPoint, SharedString, TextAlign, TextRun, Window, fill, point,
+    px, quad, rgb, rgba, size,
 };
 
 use self::connectors::{paint_connector, paint_preview_line};
+use self::frame::{paint_frame, paint_swimlane_overlays};
 use self::rulers::{paint_page_sheet, paint_rulers};
 use self::shapes::{StepPaintFlags, paint_autoconnect, paint_shape_outline, paint_step};
 use crate::camera::{Camera, snap_px};
@@ -64,7 +61,13 @@ pub struct CanvasPaintState<'a> {
     pub flow: &'a Flow,
     pub camera: Camera,
     pub selection: &'a HashSet<String>,
+    pub selected_lane: Option<&'a str>,
+    pub active_container_lanes: &'a HashSet<String>,
+    pub dragging_over_lane: bool,
+    pub lane_insert_index: Option<usize>,
+    pub drag_ruler_bounds: Option<Rect>,
     pub editing_step: Option<&'a str>,
+    pub editing_lane: Option<&'a str>,
     pub hovered_step: Option<&'a str>,
     pub hovered_arrow: Option<(&'a str, Side)>,
     pub autoconnect_target: Option<&'a str>,
@@ -165,7 +168,7 @@ pub(super) fn rect_to_screen(
 }
 
 /// Paint the entire flowchart canvas, including elevated page sheet, rulers, template frame,
-/// shapes, connectors, overlays, and minimap.
+/// swimlane highlights, shapes, connectors, overlays, and minimap.
 pub fn paint_canvas(
     viewport: Bounds<Pixels>,
     state: &CanvasPaintState<'_>,
@@ -179,18 +182,31 @@ pub fn paint_canvas(
     window.paint_quad(fill(viewport, color_canvas_bg()));
     paint_page_sheet(viewport, state.camera, &frame, state.show_grid, window);
 
-    // 2. Template frame (title bar, logo box, vector logo, code, swimlanes, vertical headers, dashed dividers)
+    // 2. Template frame (title bar, logo box, vector logo, code, swimlanes, vertical headers)
     paint_frame(
         viewport,
         state.camera,
         state.flow,
         &frame,
         template,
+        state.editing_lane,
         window,
         cx,
     );
 
-    // 3. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, labels, and grips
+    // 3. Visio swimlane highlights (owning/target green border, selected grey border, insertion bar)
+    paint_swimlane_overlays(
+        viewport,
+        state.camera,
+        &frame,
+        state.selected_lane,
+        state.active_container_lanes,
+        state.dragging_over_lane,
+        state.lane_insert_index,
+        window,
+    );
+
+    // 4. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, labels, and grips
     let steps_map = step_by_id(state.flow);
     let mut paths = route_all_lines(state.flow);
     if let Some((drag_id, ref drag_path)) = state.live_bend_drag
@@ -218,7 +234,7 @@ pub fn paint_canvas(
         );
     }
 
-    // 4. Steps (shapes, text, number boxes, documents, selection handles, connection points, pins)
+    // 5. Steps (shapes, text, number boxes, documents, selection handles, connection points, pins)
     for step in &state.flow.steps {
         let selected = state.selection.contains(&step.id);
         let editing = state.editing_step == Some(step.id.as_str());
@@ -247,7 +263,7 @@ pub fn paint_canvas(
         );
     }
 
-    // 5. AutoConnect hover arrows and 4-shape mini menu
+    // 6. AutoConnect hover arrows (available sides only) and 4-shape mini menu
     if let Some(hovered_id) = state.hovered_step
         && state.editing_step != Some(hovered_id)
         && let Some(step) = steps_map.get(hovered_id)
@@ -255,15 +271,22 @@ pub fn paint_canvas(
         let active_side = state
             .hovered_arrow
             .and_then(|(id, side)| (id == hovered_id).then_some(side));
-        paint_autoconnect(viewport, state.camera, step, active_side, window);
+        paint_autoconnect(
+            viewport,
+            state.camera,
+            state.flow,
+            step,
+            active_side,
+            window,
+        );
     }
 
-    // 6. Live connection drag preview
+    // 7. Live connection drag preview
     if let Some(ref preview) = state.connection_preview {
         paint_preview_line(viewport, state.camera, &preview.path, window);
     }
 
-    // 7. Palette drag ghost preview
+    // 8. Palette drag ghost preview
     if let Some((kind, world_center)) = state.palette_ghost {
         let (w, h) = kind.default_size();
         let rect = Rect::new(world_center.x - w / 2.0, world_center.y - h / 2.0, w, h);
@@ -279,7 +302,7 @@ pub fn paint_canvas(
         );
     }
 
-    // 8. Marquee selection box
+    // 9. Marquee selection box
     if let Some(marquee) = state.marquee_world {
         let bounds = rect_to_screen(viewport, state.camera, marquee);
         window.paint_quad(quad(
@@ -292,217 +315,15 @@ pub fn paint_canvas(
         ));
     }
 
-    // 9. Overview minimap overlay (Rule F5: hidden by default)
+    // 10. Overview minimap overlay (Rule F5: hidden by default)
     if state.show_minimap {
         paint_minimap(viewport, state.camera, state.flow, &frame, &paths, window);
     }
 
-    // 10. Visio-style horizontal and vertical inch rulers along viewport edges
+    // 11. Visio-style horizontal and vertical inch rulers along viewport edges
     if state.show_rulers {
-        paint_rulers(viewport, state.camera, window, cx);
+        paint_rulers(viewport, state.camera, state.drag_ruler_bounds, window, cx);
     }
-}
-
-fn paint_frame(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    flow: &Flow,
-    frame: &Frame,
-    template: &flow_core::Template,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let stroke = px((FRAME_STROKE * camera.zoom).max(1.0) as f32);
-
-    // Title bar box
-    let title_bounds = rect_to_screen(viewport, camera, frame.title);
-    window.paint_quad(quad(
-        title_bounds,
-        Corners::all(px(0.0)),
-        color_paper(),
-        Edges::all(stroke),
-        color_frame_line(),
-        BorderStyle::Solid,
-    ));
-
-    // Logo frame box
-    let logo_box_bounds = rect_to_screen(viewport, camera, frame.logo);
-    window.paint_quad(quad(
-        logo_box_bounds,
-        Corners::all(px(0.0)),
-        gpui::transparent_black(),
-        Edges::all(stroke),
-        color_frame_line(),
-        BorderStyle::Solid,
-    ));
-
-    // vector logo rendered via SVG
-    let mark = logo_place(frame.logo, &template.logo);
-    let mark_bounds = rect_to_screen(viewport, camera, mark);
-    let logo_xml = logo_svg(&template.logo);
-    let _ = window.paint_svg(
-        mark_bounds,
-        SharedString::from("brand-template-logo"),
-        Some(logo_xml.as_bytes()),
-        TransformationMatrix::unit(),
-        color_logo(),
-        cx,
-    );
-
-    // Title text (Georgia 18 px bold centered)
-    let title = flow
-        .fields
-        .get(template.title_field)
-        .map_or("", String::as_str);
-    if !title.is_empty() {
-        let pad_left = (frame.logo.width + 40.0) * camera.zoom;
-        let pad_right = (frame.code.width + 40.0) * camera.zoom;
-        let text_bounds = Bounds::new(
-            point(
-                title_bounds.origin.x + px(pad_left as f32),
-                title_bounds.origin.y,
-            ),
-            size(
-                (title_bounds.size.width - px((pad_left + pad_right) as f32)).max(px(10.0)),
-                title_bounds.size.height,
-            ),
-        );
-        paint_wrapped_text(
-            text_bounds,
-            title,
-            TITLE_FONT,
-            (TITLE_FONT_SIZE * camera.zoom) as f32,
-            FontWeight::BOLD,
-            color_ink(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
-    }
-
-    // Code text (Georgia 17 px bold right-aligned, no border)
-    let code = flow
-        .fields
-        .get(template.code_field)
-        .map_or("", String::as_str);
-    if !code.is_empty() {
-        let code_bounds = rect_to_screen(viewport, camera, frame.code);
-        let pad_right = px((20.0 * camera.zoom) as f32);
-        let text_bounds = Bounds::new(
-            code_bounds.origin,
-            size(
-                (code_bounds.size.width - pad_right).max(px(10.0)),
-                code_bounds.size.height,
-            ),
-        );
-        paint_wrapped_text(
-            text_bounds,
-            code,
-            TITLE_FONT,
-            (CODE_FONT_SIZE * camera.zoom) as f32,
-            FontWeight::BOLD,
-            color_ink(),
-            TextAlign::Right,
-            window,
-            cx,
-        );
-    }
-
-    // Swimlanes
-    for lane in &frame.lanes {
-        let lane_bounds = rect_to_screen(viewport, camera, lane.rect);
-        window.paint_quad(quad(
-            lane_bounds,
-            Corners::all(px(0.0)),
-            color_paper(),
-            Edges::all(stroke),
-            color_frame_line(),
-            BorderStyle::Solid,
-        ));
-
-        // Lane header box
-        let header_bounds = rect_to_screen(viewport, camera, lane.header);
-        window.paint_quad(quad(
-            header_bounds,
-            Corners::all(px(0.0)),
-            color_paper(),
-            Edges::all(stroke),
-            color_frame_line(),
-            BorderStyle::Solid,
-        ));
-
-        // Bottom-to-top vertical lane header via rotated SVG (`paint_svg` + `TransformationMatrix::rotate`)
-        if !lane.name.is_empty() {
-            paint_vertical_lane_header(header_bounds, &lane.name, camera.zoom, window, cx);
-        }
-
-        // 1 px dashed grey divider at the top of the lane body (Rule A6)
-        let div_start = to_screen(
-            viewport,
-            camera,
-            Point::new(lane.header.right(), lane.rect.y),
-        );
-        let div_end = to_screen(viewport, camera, Point::new(lane.rect.right(), lane.rect.y));
-        let dash_on = px((5.0 * camera.zoom).max(2.0) as f32);
-        let dash_off = px((3.5 * camera.zoom).max(2.0) as f32);
-        let mut pb = PathBuilder::stroke(px((1.0 * camera.zoom).max(1.0) as f32))
-            .dash_array(&[dash_on, dash_off]);
-        pb.move_to(div_start);
-        pb.line_to(div_end);
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, color_lane_divider());
-        }
-    }
-}
-
-/// Render a lane name reading bottom-to-top using an inline SVG rotated -90 degrees.
-fn paint_vertical_lane_header(
-    header_bounds: Bounds<Pixels>,
-    name: &str,
-    zoom: f64,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let w_screen = f32::from(header_bounds.size.width);
-    let h_screen = f32::from(header_bounds.size.height);
-    if w_screen < 6.0 || h_screen < 6.0 {
-        return;
-    }
-
-    let svg_w = (h_screen - (12.0 * zoom as f32)).max(12.0);
-    let svg_h = (w_screen - (8.0 * zoom as f32)).max(12.0);
-    let font_size = (LANE_FONT_SIZE * zoom).clamp(6.0, 36.0);
-
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w:.1}" height="{svg_h:.1}" viewBox="0 0 {svg_w:.1} {svg_h:.1}"><text x="{cx:.1}" y="{cy:.1}" fill="black" font-family="{LANE_FONT}, Carlito, DejaVu Sans, sans-serif" font-size="{font_size:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{text}</text></svg>"#,
-        cx = svg_w / 2.0,
-        cy = svg_h / 2.0,
-        text = xml_escape(name),
-    );
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    svg.hash(&mut hasher);
-    let cache_key = SharedString::from(format!("lane-hdr-{:x}", hasher.finish()));
-
-    let center = header_bounds.center();
-    let svg_bounds = Bounds::new(
-        point(center.x - px(svg_w / 2.0), center.y - px(svg_h / 2.0)),
-        size(px(svg_w), px(svg_h)),
-    );
-    let sf = window.scale_factor();
-    let transform = TransformationMatrix::unit()
-        .translate(center.scale(sf))
-        .rotate(radians(-FRAC_PI_2))
-        .translate(point(-center.x, -center.y).scale(sf));
-
-    let _ = window.paint_svg(
-        svg_bounds,
-        cache_key,
-        Some(svg.as_bytes()),
-        transform,
-        color_ink(),
-        cx,
-    );
 }
 
 fn paint_minimap(
@@ -596,7 +417,7 @@ fn paint_minimap(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_wrapped_text(
+pub(super) fn paint_wrapped_text(
     bounds: Bounds<Pixels>,
     text: &str,
     family: &str,
@@ -657,7 +478,7 @@ fn paint_wrapped_text(
     }
 }
 
-fn xml_escape(text: &str) -> String {
+pub(super) fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use flow_core::svg_path::path_polygons;
 use flow_core::{
     End, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind, add_lane, add_line,
-    add_step, connect_toward, frame_of, line_hops, move_lane, move_step, new_flow, path_through,
-    quick_add, reconnect_line, remove_items, remove_lane, renumber, resize_step,
-    route_orthogonal_avoiding, sample_flow, set_bends, simplify, svg_path_with_hops, unpin,
+    add_step, connect_toward, frame_of, insert_lane_at, line_hops, move_lane, move_step, new_flow,
+    path_through, quick_add, reconnect_line, remove_items, remove_lane, renumber, reorder_lane,
+    resize_lane, resize_step, route_orthogonal_avoiding, sample_flow, set_bends, simplify,
+    svg_path_with_hops, unpin,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -269,6 +270,61 @@ fn verify_edits_and_history() -> Result<(), String> {
 
     let with_lane = add_lane(&bent, "Extra Lane");
     with_lane.check_invariants()?;
+    let (inserted_flow, inserted_id) = insert_lane_at(&with_lane, 1, "Inserted Middle");
+    inserted_flow.check_invariants()?;
+    check(
+        inserted_flow.lanes.get(1).map(|l| l.id.as_str()) == Some(inserted_id.as_str()),
+        "insert_lane_at did not insert at requested index",
+    )?;
+    let resized_lane = resize_lane(&inserted_flow, &inserted_id, 260.0);
+    resized_lane.check_invariants()?;
+    check(
+        resized_lane
+            .lanes
+            .iter()
+            .find(|l| l.id == inserted_id)
+            .is_some_and(|l| (l.height - 260.0).abs() < 0.5),
+        "resize_lane did not apply target height",
+    )?;
+    let reordered_direct = reorder_lane(&resized_lane, &inserted_id, 0);
+    reordered_direct.check_invariants()?;
+    check(
+        reordered_direct.lanes.first().map(|l| l.id.as_str()) == Some(inserted_id.as_str()),
+        "reorder_lane did not move lane to index 0",
+    )?;
+
+    // Verify Visio-style dynamic port switching when a connected step moves below its source.
+    let mut dyn_flow = new_flow("sop");
+    let (f_a, id_a) = add_step(&dyn_flow, StepKind::Start, Point::new(200.0, 140.0));
+    let (f_b, id_b) = add_step(&f_a, StepKind::Process, Point::new(400.0, 140.0));
+    let (f_c, line_ab) = add_line(
+        &f_b,
+        End {
+            step: id_a.clone(),
+            side: Side::Right,
+            at: 0.5,
+        },
+        End {
+            step: id_b.clone(),
+            side: Side::Left,
+            at: 0.5,
+        },
+    );
+    check(line_ab.is_some(), "expected dynamic port test line")?;
+    dyn_flow = move_step(&f_c, &id_b, Point::new(150.0, 320.0));
+    dyn_flow.check_invariants()?;
+    let ab = dyn_flow
+        .lines
+        .first()
+        .ok_or_else(|| "missing dynamic port line".to_owned())?;
+    check(
+        ab.from.side == Side::Bottom && ab.to.side == Side::Top,
+        format!(
+            "expected dynamic glue Bottom -> Top after moving below source, got {:?} -> {:?}",
+            ab.from.side, ab.to.side
+        ),
+    )?;
+
     let reordered = move_lane(&with_lane, 0, 1);
     reordered.check_invariants()?;
     let mut single_lane = reordered;

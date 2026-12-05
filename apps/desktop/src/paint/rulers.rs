@@ -10,7 +10,7 @@ use gpui::{
 use super::{color_paper, rect_to_screen};
 use crate::camera::Camera;
 use crate::theme::{
-    BACKGROUND, BORDER, GRID_MAJOR, GRID_MINOR, MUTED_FOREGROUND, PAGE_BORDER, RULER_BG,
+    BACKGROUND, BORDER, GRID_MAJOR, GRID_MINOR, MUTED_FOREGROUND, PAGE_BORDER, PRIMARY, RULER_BG,
     RULER_THICKNESS, RULER_TICK, TYPE_RULER_LEADING, TYPE_RULER_SIZE, UI_FONT_FAMILY,
     font_features_tabular,
 };
@@ -132,10 +132,12 @@ fn paint_page_grid(
     }
 }
 
-/// Paint Visio-style horizontal and vertical inch rulers along the top and left viewport edges.
+/// Paint Visio-style horizontal and vertical inch rulers along the top and left viewport edges,
+/// plus live blue edge/center alignment ticks when dragging or resizing a shape.
 pub(super) fn paint_rulers(
     viewport: Bounds<Pixels>,
     camera: Camera,
+    drag_bounds: Option<Rect>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -308,6 +310,37 @@ pub(super) fn paint_rulers(
                     window,
                     cx,
                 );
+            }
+        }
+    }
+
+    // Visio-style live blue edge & center guide ticks on both rulers during drag/resize
+    if let Some(rect) = drag_bounds {
+        let guide_color = rgb(PRIMARY);
+        for (idx, wx) in [rect.x, rect.x + rect.width / 2.0, rect.right()]
+            .into_iter()
+            .enumerate()
+        {
+            let sx = ox + camera.world_to_local(Point::new(wx, 0.0)).x.round() as f32;
+            if sx >= ox + r && sx <= ox + vw {
+                let thickness = if idx == 1 { 2.0 } else { 1.5 };
+                window.paint_quad(fill(
+                    Bounds::new(point(px(sx), px(oy)), size(px(thickness), px(r))),
+                    guide_color,
+                ));
+            }
+        }
+        for (idx, wy) in [rect.y, rect.y + rect.height / 2.0, rect.bottom()]
+            .into_iter()
+            .enumerate()
+        {
+            let sy = oy + camera.world_to_local(Point::new(0.0, wy)).y.round() as f32;
+            if sy >= oy + r && sy <= oy + vh {
+                let thickness = if idx == 1 { 2.0 } else { 1.5 };
+                window.paint_quad(fill(
+                    Bounds::new(point(px(ox), px(sy)), size(px(r), px(thickness))),
+                    guide_color,
+                ));
             }
         }
     }

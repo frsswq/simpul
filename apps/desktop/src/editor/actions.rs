@@ -4,13 +4,13 @@ use std::collections::HashSet;
 
 use flow_core::{
     Point, Rect, Side, StepKind, connect_toward, frame_of, new_flow, quick_add, remove_items,
-    renumber, step_toward, update_step_text,
+    remove_lane, rename_lane, renumber, set_label, step_toward, update_step_text,
 };
 use gpui::{Context, Window, actions};
 use simpul_kernel::{CommandRegistry, CommandSpec};
 
 use super::FlowchartEditor;
-use super::state::{EditorMode, HoverEvent};
+use super::state::{EditorMode, HoverEvent, InlineEditTarget};
 
 actions!(
     flowchart,
@@ -157,7 +157,19 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_editing() || self.selection.is_empty() {
+        if self.mode.is_editing() {
+            return;
+        }
+        if let Some(lane_id) = self.selected_lane.clone() {
+            if self.flow().lanes.len() <= 1 {
+                self.set_status("A flowchart must keep at least one swimlane.", false, cx);
+                return;
+            }
+            self.selected_lane = None;
+            self.apply_edit_and_sync(|flow| remove_lane(flow, &lane_id), window, cx);
+            return;
+        }
+        if self.selection.is_empty() {
             return;
         }
         let ids = self.selection.clone();
@@ -169,6 +181,7 @@ impl FlowchartEditor {
         self.mode = EditorMode::Idle;
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.selection.clear();
+        self.selected_lane = None;
         self.history.reset(new_flow("sop"));
         self.doc_gen = self.doc_gen.wrapping_add(1);
         self.current_file = None;
@@ -249,6 +262,10 @@ impl FlowchartEditor {
         }
         if let Some(step_id) = self.single_selected_step_id() {
             self.begin_inline_edit(&step_id, window, cx);
+        } else if let Some(lane_id) = self.selected_lane.clone() {
+            self.begin_inline_lane_edit(&lane_id, window, cx);
+        } else if let Some(line_id) = self.single_selected_line_id() {
+            self.begin_inline_line_edit(&line_id, window, cx);
         }
     }
 
@@ -267,8 +284,9 @@ impl FlowchartEditor {
             cx.notify();
             return;
         }
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() || self.selected_lane.is_some() {
             self.selection.clear();
+            self.selected_lane = None;
             self.sync_inspector_inputs(window, cx);
             cx.notify();
         }
@@ -289,7 +307,7 @@ impl FlowchartEditor {
         self.camera.offset.y += ruler_pad;
     }
 
-    // --- Inline step text editing (Rules E1, E2, D9) ---
+    // --- Inline text editing for steps, swimlane headers, and connector labels ---
 
     pub(super) fn begin_inline_edit(
         &mut self,
@@ -301,12 +319,54 @@ impl FlowchartEditor {
             return;
         };
         let text = step.text.clone();
+        self.selected_lane = None;
+        self.selection = HashSet::from([step_id.to_owned()]);
         self.mode = EditorMode::InlineEditing {
-            step_id: step_id.to_owned(),
+            target: InlineEditTarget::Step(step_id.to_owned()),
         };
+        self.focus_inline_editor(text, window, cx);
+    }
+
+    pub(super) fn begin_inline_lane_edit(
+        &mut self,
+        lane_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lane) = self.flow().lanes.iter().find(|l| l.id == lane_id) else {
+            return;
+        };
+        let name = lane.name.clone();
+        self.selection.clear();
+        self.selected_lane = Some(lane_id.to_owned());
+        self.mode = EditorMode::InlineEditing {
+            target: InlineEditTarget::Lane(lane_id.to_owned()),
+        };
+        self.focus_inline_editor(name, window, cx);
+    }
+
+    pub(super) fn begin_inline_line_edit(
+        &mut self,
+        line_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(line) = self.flow().lines.iter().find(|l| l.id == line_id) else {
+            return;
+        };
+        let label = line.label.clone().unwrap_or_default();
+        self.selected_lane = None;
+        self.selection = HashSet::from([line_id.to_owned()]);
+        self.mode = EditorMode::InlineEditing {
+            target: InlineEditTarget::Line(line_id.to_owned()),
+        };
+        self.focus_inline_editor(label, window, cx);
+    }
+
+    fn focus_inline_editor(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.inline_editor.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
+            state.set_value(value, window, cx);
             state.focus(window, cx);
             state.select_all(window, cx);
         });
@@ -319,17 +379,38 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(step_id) = self.mode.take_inline_editing() else {
+        let Some(target) = self.mode.take_inline_editing() else {
             return;
         };
         if let Some(raw) = new_text {
             let trimmed = raw.trim().to_owned();
-            if !trimmed.is_empty() {
-                self.apply_edit_and_sync(
-                    |flow| update_step_text(flow, &step_id, trimmed.clone()),
-                    window,
-                    cx,
-                );
+            match target {
+                InlineEditTarget::Step(step_id) => {
+                    if !trimmed.is_empty() {
+                        self.apply_edit_and_sync(
+                            |flow| update_step_text(flow, &step_id, trimmed.clone()),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                InlineEditTarget::Lane(lane_id) => {
+                    if !trimmed.is_empty() {
+                        self.apply_edit_and_sync(
+                            |flow| rename_lane(flow, &lane_id, trimmed.clone()),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                InlineEditTarget::Line(line_id) => {
+                    let label = (!trimmed.is_empty()).then_some(trimmed);
+                    self.apply_edit_and_sync(
+                        |flow| set_label(flow, &line_id, label.clone()),
+                        window,
+                        cx,
+                    );
+                }
             }
         }
         self.focus_handle.focus(window, cx);
@@ -362,6 +443,7 @@ impl FlowchartEditor {
             return;
         };
         if self.history.push(next) {
+            self.selected_lane = None;
             self.selection = HashSet::from([new_id.clone()]);
             self.reconcile_after_flow_change(Some(window), cx);
             self.sync_inspector_inputs(window, cx);

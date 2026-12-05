@@ -1,7 +1,7 @@
 //! Pure geometric hit-testing and direct-manipulation helpers for the canvas.
 
 use flow_core::{
-    Flow, Point, Rect, Side, Step, StepKind, end_point, route_all_lines,
+    Flow, Point, Rect, Side, Step, StepKind, end_point, frame_of, route_all_lines,
     style::{MIN_STEP_HEIGHT, MIN_STEP_WIDTH, SNAP_GRID},
 };
 
@@ -318,4 +318,80 @@ fn point_to_segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp(0.0, 1.0);
     let proj = Point::new(a.x + t * dx, a.y + t * dy);
     p.distance(proj)
+}
+
+/// Hit-test the bottom divider border of any swimlane for vertical height resizing.
+///
+/// Returns `(lane_id, current_lane_height)` when `world_pt` is within `6 px` (screen)
+/// of a swimlane's bottom horizontal border.
+pub fn hit_lane_divider(flow: &Flow, world_pt: Point, zoom: f64) -> Option<(String, f64)> {
+    let frame = frame_of(flow);
+    if world_pt.x < 0.0 || world_pt.x > frame.width {
+        return None;
+    }
+    let tolerance = (6.0 / zoom).max(3.0);
+    for lane in &frame.lanes {
+        if (world_pt.y - lane.rect.bottom()).abs() <= tolerance {
+            return Some((lane.id.clone(), lane.rect.height));
+        }
+    }
+    None
+}
+
+/// Hit-test swimlane left header strips (Visio lane selection, inline rename, and reorder handle).
+///
+/// Returns `(lane_id, lane_index)` when `world_pt` falls inside a swimlane header.
+pub fn hit_lane_header(flow: &Flow, world_pt: Point) -> Option<(String, usize)> {
+    let frame = frame_of(flow);
+    for (idx, lane) in frame.lanes.iter().enumerate() {
+        if lane.header.contains(world_pt) {
+            return Some((lane.id.clone(), idx));
+        }
+    }
+    None
+}
+
+/// Compute the swimlane insertion boundary index (`0..=lanes.len()`) closest to `world_y`
+/// when dragging a new `Swimlane` from the stencil onto the diagram.
+pub fn lane_insert_index_at(flow: &Flow, world_y: f64) -> usize {
+    let frame = frame_of(flow);
+    for (idx, lane) in frame.lanes.iter().enumerate() {
+        let mid_y = lane.rect.y + lane.rect.height / 2.0;
+        if world_y < mid_y {
+            return idx;
+        }
+    }
+    frame.lanes.len()
+}
+
+/// Compute the target reorder index (`0..lanes.len()`) when dragging an existing swimlane header
+/// to vertical coordinate `world_y`.
+pub fn lane_reorder_target_index(flow: &Flow, lane_id: &str, world_y: f64) -> usize {
+    let frame = frame_of(flow);
+    let count = frame.lanes.len();
+    if count <= 1 {
+        return 0;
+    }
+    let from_idx = frame
+        .lanes
+        .iter()
+        .position(|l| l.id == lane_id)
+        .unwrap_or(0);
+    let insert_slot = lane_insert_index_at(flow, world_y);
+    if insert_slot > from_idx {
+        (insert_slot - 1).min(count - 1)
+    } else {
+        insert_slot.min(count - 1)
+    }
+}
+
+/// Return `true` when `step_id` already has a connector attached on `side`.
+///
+/// Matches Visio's `AutoConnect` rule of showing blue quick-connect triangles only on
+/// available sides.
+pub fn is_side_occupied(flow: &Flow, step_id: &str, side: Side) -> bool {
+    flow.lines.iter().any(|line| {
+        (line.from.step == step_id && line.from.side == side)
+            || (line.to.step == step_id && line.to.side == side)
+    })
 }

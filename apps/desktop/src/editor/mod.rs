@@ -42,6 +42,7 @@ pub struct FlowchartEditor {
     history: History<Flow>,
     doc_gen: u64,
     selection: HashSet<String>,
+    selected_lane: Option<String>,
     quick_kind: StepKind,
     camera: Camera,
     canvas_bounds: Bounds<Pixels>,
@@ -225,6 +226,7 @@ impl FlowchartEditor {
             history: History::new(initial_flow),
             doc_gen: 0,
             selection: HashSet::new(),
+            selected_lane: None,
             quick_kind: StepKind::Process,
             camera: Camera::default(),
             canvas_bounds: Bounds::default(),
@@ -324,8 +326,13 @@ impl FlowchartEditor {
             "History invariant violated after edit: {:?}",
             self.history.check_invariants()
         );
-        let inline_cancelled =
-            reconcile_editor_state(flow, &mut self.selection, &mut self.mode, &mut self.hover);
+        let inline_cancelled = reconcile_editor_state(
+            flow,
+            &mut self.selection,
+            &mut self.selected_lane,
+            &mut self.mode,
+            &mut self.hover,
+        );
         if inline_cancelled && let Some(win) = window {
             self.focus_handle.focus(win, cx);
         }

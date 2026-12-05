@@ -248,11 +248,16 @@ impl FlowchartEditor {
         );
         for (index, (lane_id, input_state, _)) in self.lane_inputs.iter().enumerate() {
             let lid = lane_id.clone();
+            let is_sel = self.selected_lane.as_deref() == Some(lane_id.as_str());
             lanes_section = lanes_section.child(
                 h_flex()
                     .w_full()
                     .gap(px(SPACE_1))
                     .items_center()
+                    .px(px(if is_sel { SPACE_1 } else { 0.0 }))
+                    .py(px(if is_sel { 2.0 } else { 0.0 }))
+                    .rounded(px(RADIUS_XS))
+                    .bg(rgb(if is_sel { ACCENT } else { SIDEBAR }))
                     .child(div().flex_1().child(Input::new(input_state).small()))
                     .child(icon_action_btn(
                         SharedString::from(format!("lane-up-{index}")),

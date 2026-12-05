@@ -16,10 +16,12 @@ pub mod svg_path;
 pub mod template;
 
 pub use edits::{
-    add_lane, add_line, add_step, connect_toward, lane_at, move_lane, move_step, new_flow,
-    next_step_id, quick_add, reconnect_line, remove_items, remove_lane, rename_lane, renumber,
-    resize_step, set_bends, set_document, set_field, set_label, set_lanes, step_toward, unpin,
-    update_step_kind, update_step_number, update_step_text,
+    add_lane, add_line, add_step, best_sides_between, connect_toward, insert_lane_at, lane_at,
+    min_lane_height, move_lane, move_step, move_steps, new_flow, next_step_id, quick_add,
+    reconnect_line, remove_items, remove_lane, rename_lane, renumber, reorder_lane,
+    reorient_unpinned_lines, resize_lane, resize_step, set_bends, set_document, set_field,
+    set_label, set_lanes, step_toward, unpin, update_step_kind, update_step_number,
+    update_step_text,
 };
 pub use export::drawio::write_drawio;
 pub use export::vsdx::{STARTER_VSDX, VsdxError, write_vsdx, write_vsdx_with_starter};

@@ -9,8 +9,10 @@ VARIABLES
     stepLane,
     lines,
     selection,
+    selectedLane,
     mode,
     modeTarget,
+    modeLane,
     modeLine,
     hoverKind,
     hoverStep,
@@ -26,10 +28,10 @@ VARIABLES
     staleGraceHide,
     staleOpenApplied
 
-vars == <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
-          hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
-          openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-          docGen, staleGraceHide, staleOpenApplied>>
+vars == <<lanes, steps, stepLane, lines, selection, selectedLane, mode, modeTarget,
+          modeLane, modeLine, hoverKind, hoverStep, hoverToken, nextHoverToken,
+          pendingTimers, openState, activeOpenReq, activeOpenGen, nextOpenReq,
+          pendingOpens, docGen, staleGraceHide, staleOpenApplied>>
 
 None == "none"
 
@@ -38,6 +40,8 @@ LineFrom(e) == "s1"
 LineTo(e) == "s2"
 
 StepTargetModes == {"inline_editing", "drag", "resize", "connect"}
+LaneTargetModes == {"edit_lane", "resize_lane", "reorder_lane"}
+LineTargetModes == {"bend", "edit_line"}
 TargetFreeModes == {"idle", "pan", "marquee"}
 
 Init ==
@@ -46,8 +50,10 @@ Init ==
     /\ stepLane = [s \in StepIds |-> IF s = "s1" THEN "l1" ELSE "l2"]
     /\ lines = {"e1"}
     /\ selection = {}
+    /\ selectedLane = None
     /\ mode = "idle"
     /\ modeTarget = None
+    /\ modeLane = None
     /\ modeLine = None
     /\ hoverKind = "hidden"
     /\ hoverStep = None
@@ -64,18 +70,24 @@ Init ==
     /\ staleOpenApplied = FALSE
 
 \* Helper: editor/state.rs::reconcile_editor_state
-Reconcile(nextSteps, nextLines) ==
-    /\ selection' = selection \cap (nextSteps \cup nextLines)
+Reconcile(nextLanes, nextSteps, nextLines) ==
+    /\ LET nextSelection == selection \cap (nextSteps \cup nextLines) IN
+       /\ selection' = nextSelection
+       /\ selectedLane' = IF selectedLane \in nextLanes /\ nextSelection = {}
+                          THEN selectedLane
+                          ELSE None
     /\ LET targetMissing ==
                \/ (modeTarget /= None /\ modeTarget \notin nextSteps)
+               \/ (modeLane /= None /\ modeLane \notin nextLanes)
                \/ (modeLine /= None /\ modeLine \notin nextLines)
        IN
        IF targetMissing THEN
            /\ mode' = "idle"
            /\ modeTarget' = None
+           /\ modeLane' = None
            /\ modeLine' = None
        ELSE
-           UNCHANGED <<mode, modeTarget, modeLine>>
+           UNCHANGED <<mode, modeTarget, modeLane, modeLine>>
     /\ IF hoverKind /= "hidden" /\ hoverStep \notin nextSteps THEN
            /\ hoverKind' = "hidden"
            /\ hoverStep' = None
@@ -83,33 +95,48 @@ Reconcile(nextSteps, nextLines) ==
        ELSE
            UNCHANGED <<hoverKind, hoverStep, hoverToken>>
 
-\* User clicks a step on canvas -> updates selection
+\* User clicks a step on canvas -> updates selection and clears lane selection
 SelectStep(s) ==
     /\ s \in steps
     /\ mode = "idle"
     /\ selection' = {s}
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLine,
+    /\ selectedLane' = None
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* User clicks a connector line on canvas -> updates selection
+\* User clicks a connector line on canvas -> updates selection and clears lane selection
 SelectLine(e) ==
     /\ e \in lines
     /\ mode = "idle"
     /\ selection' = {e}
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLine,
+    /\ selectedLane' = None
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/mod.rs::begin_inline_edit
+\* User clicks a swimlane header -> selects that lane exclusively
+SelectLane(l) ==
+    /\ l \in lanes
+    /\ mode = "idle"
+    /\ selection' = {}
+    /\ selectedLane' = l
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
+                   hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
+\* editor/actions.rs::begin_inline_edit
 BeginInlineEdit(s) ==
     /\ s \in steps
     /\ mode = "idle"
     /\ selection' = {s}
+    /\ selectedLane' = None
     /\ mode' = "inline_editing"
     /\ modeTarget' = s
+    /\ modeLane' = None
     /\ modeLine' = None
     /\ hoverKind' = "hidden"
     /\ hoverStep' = None
@@ -118,15 +145,49 @@ BeginInlineEdit(s) ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/mod.rs::commit_inline_edit (Enter / Blur / Escape)
+\* editor/actions.rs::begin_inline_lane_edit (double-click swimlane header)
+BeginInlineLaneEdit(l) ==
+    /\ l \in lanes
+    /\ mode = "idle"
+    /\ selection' = {}
+    /\ selectedLane' = l
+    /\ mode' = "edit_lane"
+    /\ modeTarget' = None
+    /\ modeLane' = l
+    /\ modeLine' = None
+    /\ hoverKind' = "hidden"
+    /\ hoverStep' = None
+    /\ hoverToken' = 0
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
+\* editor/actions.rs::begin_inline_line_edit (double-click connector)
+BeginInlineLineEdit(e) ==
+    /\ e \in lines
+    /\ mode = "idle"
+    /\ selection' = {e}
+    /\ selectedLane' = None
+    /\ mode' = "edit_line"
+    /\ modeTarget' = None
+    /\ modeLane' = None
+    /\ modeLine' = e
+    /\ hoverKind' = "hidden"
+    /\ hoverStep' = None
+    /\ hoverToken' = 0
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
+\* editor/actions.rs::commit_inline_edit (Enter / Blur / Escape)
 CommitInlineEdit ==
-    /\ mode = "inline_editing"
-    /\ modeTarget \in steps
+    /\ mode \in {"inline_editing", "edit_lane", "edit_line"}
     /\ mode' = "idle"
     /\ modeTarget' = None
+    /\ modeLane' = None
     /\ modeLine' = None
     /\ docGen' = docGen + 1
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    staleGraceHide, staleOpenApplied>>
@@ -138,8 +199,26 @@ StartStepInteraction(m, s) ==
     /\ m \in {"drag", "resize", "connect"}
     /\ mode' = m
     /\ modeTarget' = s
+    /\ modeLane' = None
     /\ modeLine' = None
     /\ selection' = {s}
+    /\ selectedLane' = None
+    /\ UNCHANGED <<lanes, steps, stepLane, lines,
+                   hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
+\* editor/pointer.rs starts ResizingLane / ReorderingLane
+StartLaneInteraction(m, l) ==
+    /\ mode = "idle"
+    /\ l \in lanes
+    /\ m \in {"resize_lane", "reorder_lane"}
+    /\ mode' = m
+    /\ modeTarget' = None
+    /\ modeLane' = l
+    /\ modeLine' = None
+    /\ selection' = {}
+    /\ selectedLane' = l
     /\ UNCHANGED <<lanes, steps, stepLane, lines,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
@@ -151,8 +230,10 @@ StartBendInteraction(e) ==
     /\ e \in lines
     /\ mode' = "bend"
     /\ modeTarget' = None
+    /\ modeLane' = None
     /\ modeLine' = e
     /\ selection' = {e}
+    /\ selectedLane' = None
     /\ UNCHANGED <<lanes, steps, stepLane, lines,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
@@ -166,8 +247,10 @@ StartReconnectInteraction(e, fixedStep) ==
     /\ fixedStep \in steps
     /\ mode' = "reconnect"
     /\ modeTarget' = fixedStep
+    /\ modeLane' = None
     /\ modeLine' = e
     /\ selection' = {e}
+    /\ selectedLane' = None
     /\ UNCHANGED <<lanes, steps, stepLane, lines,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
@@ -179,20 +262,22 @@ StartCanvasGesture(m) ==
     /\ m \in {"pan", "marquee"}
     /\ mode' = m
     /\ modeTarget' = None
+    /\ modeLane' = None
     /\ modeLine' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs::on_global_mouse_up completes drag / resize / connect / bend / reconnect
+\* editor/pointer.rs::on_global_mouse_up completes drag / resize / lane edit / connect / bend / reconnect
 FinishEditInteraction ==
-    /\ mode \in {"drag", "resize", "connect", "bend", "reconnect"}
+    /\ mode \in {"drag", "resize", "resize_lane", "reorder_lane", "connect", "bend", "reconnect"}
     /\ mode' = "idle"
     /\ modeTarget' = None
+    /\ modeLane' = None
     /\ modeLine' = None
     /\ docGen' = docGen + 1
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    staleGraceHide, staleOpenApplied>>
@@ -202,8 +287,9 @@ FinishCanvasGesture ==
     /\ mode \in {"pan", "marquee"}
     /\ mode' = "idle"
     /\ modeTarget' = None
+    /\ modeLane' = None
     /\ modeLine' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
@@ -211,11 +297,12 @@ FinishCanvasGesture ==
 \* editor/state.rs::HoverState::enter_step
 HoverEnterStep(s) ==
     /\ s \in steps
-    /\ mode /= "inline_editing"
+    /\ mode \notin {"inline_editing", "edit_lane", "edit_line"}
     /\ hoverKind' = "on_step"
     /\ hoverStep' = s
     /\ hoverToken' = 0
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                   mode, modeTarget, modeLane, modeLine,
                    nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
@@ -228,8 +315,8 @@ HoverLeave ==
        /\ hoverKind' = "grace_hiding"
        /\ hoverToken' = tok
        /\ pendingTimers' = pendingTimers \cup {tok}
-       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
-                      hoverStep,
+       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                      mode, modeTarget, modeLane, modeLine, hoverStep,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       docGen, staleGraceHide, staleOpenApplied>>
 
@@ -244,14 +331,14 @@ GraceTimerFires(tok) ==
            /\ staleGraceHide' = (staleGraceHide \/ (tok < nextHoverToken))
        ELSE
            UNCHANGED <<hoverKind, hoverStep, hoverToken, staleGraceHide>>
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
-                   nextHoverToken,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                   mode, modeTarget, modeLane, modeLine, nextHoverToken,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleOpenApplied>>
 
-\* editor/mod.rs::action_delete (keyboard Delete / Backspace for selected steps or lines)
+\* editor/actions.rs::action_delete (keyboard Delete / Backspace for selected steps or lines)
 KeyDeleteSelected ==
-    /\ mode /= "inline_editing"
+    /\ mode \notin {"inline_editing", "edit_lane", "edit_line"}
     /\ selection /= {}
     /\ LET nextSteps == steps \ selection
            nextLines == {e \in lines : e \notin selection /\ LineFrom(e) \in nextSteps /\ LineTo(e) \in nextSteps}
@@ -260,12 +347,33 @@ KeyDeleteSelected ==
        /\ stepLane' = [s \in StepIds |-> IF s \in nextSteps THEN stepLane[s] ELSE None]
        /\ lines' = nextLines
        /\ docGen' = docGen + 1
-       /\ Reconcile(nextSteps, nextLines)
+       /\ Reconcile(lanes, nextSteps, nextLines)
        /\ UNCHANGED <<lanes, nextHoverToken, pendingTimers,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       staleGraceHide, staleOpenApplied>>
 
-\* editor/panels.rs btn-del-step -> apply_edit_and_sync -> reconcile_after_flow_change
+\* editor/actions.rs::action_delete when a swimlane is selected (guarded by > 1 lane)
+KeyDeleteSelectedLane ==
+    /\ mode \notin {"inline_editing", "edit_lane", "edit_line"}
+    /\ selectedLane \in lanes
+    /\ Cardinality(lanes) > 1
+    /\ LET l == selectedLane
+           gone == {s \in steps : stepLane[s] = l}
+           nextLanes == lanes \ {l}
+           nextSteps == steps \ gone
+           nextLines == {e \in lines : LineFrom(e) \in nextSteps /\ LineTo(e) \in nextSteps}
+       IN
+       /\ lanes' = nextLanes
+       /\ steps' = nextSteps
+       /\ stepLane' = [s \in StepIds |-> IF s \in gone THEN None ELSE stepLane[s]]
+       /\ lines' = nextLines
+       /\ docGen' = docGen + 1
+       /\ Reconcile(nextLanes, nextSteps, nextLines)
+       /\ UNCHANGED <<nextHoverToken, pendingTimers,
+                      openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                      staleGraceHide, staleOpenApplied>>
+
+\* editor/inspector.rs btn-del-step -> apply_edit_and_sync -> reconcile_after_flow_change
 InspectorDeleteStep(s) ==
     /\ selection = {s}
     /\ s \in steps
@@ -276,50 +384,53 @@ InspectorDeleteStep(s) ==
        /\ stepLane' = [stepLane EXCEPT ![s] = None]
        /\ lines' = nextLines
        /\ docGen' = docGen + 1
-       /\ Reconcile(nextSteps, nextLines)
+       /\ Reconcile(lanes, nextSteps, nextLines)
        /\ UNCHANGED <<lanes, nextHoverToken, pendingTimers,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       staleGraceHide, staleOpenApplied>>
 
-\* editor/panels.rs btn-del-line -> apply_edit_and_sync -> reconcile_after_flow_change
+\* editor/inspector.rs btn-del-line -> apply_edit_and_sync -> reconcile_after_flow_change
 InspectorDeleteLine(e) ==
     /\ selection = {e}
     /\ e \in lines
     /\ LET nextLines == lines \ {e} IN
        /\ lines' = nextLines
        /\ docGen' = docGen + 1
-       /\ Reconcile(steps, nextLines)
+       /\ Reconcile(lanes, steps, nextLines)
        /\ UNCHANGED <<lanes, steps, stepLane, nextHoverToken, pendingTimers,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       staleGraceHide, staleOpenApplied>>
 
-\* editor/panels.rs lane-rm -> apply_edit_and_sync -> reconcile_after_flow_change
+\* editor/inspector.rs lane-rm -> apply_edit_and_sync -> reconcile_after_flow_change
 InspectorRemoveLane(l) ==
     /\ l \in lanes
     /\ Cardinality(lanes) > 1
     /\ LET gone == {s \in steps : stepLane[s] = l}
+           nextLanes == lanes \ {l}
            nextSteps == steps \ gone
            nextLines == {e \in lines : LineFrom(e) \in nextSteps /\ LineTo(e) \in nextSteps}
        IN
-       /\ lanes' = lanes \ {l}
+       /\ lanes' = nextLanes
        /\ steps' = nextSteps
        /\ stepLane' = [s \in StepIds |-> IF s \in gone THEN None ELSE stepLane[s]]
        /\ lines' = nextLines
        /\ docGen' = docGen + 1
-       /\ Reconcile(nextSteps, nextLines)
+       /\ Reconcile(nextLanes, nextSteps, nextLines)
        /\ UNCHANGED <<nextHoverToken, pendingTimers,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       staleGraceHide, staleOpenApplied>>
 
-\* editor/mod.rs::action_new - resets entire document and all editor state machines
+\* editor/actions.rs::action_new - resets entire document and all editor state machines
 ActionNew ==
     /\ lanes' = {"l1", "l2"}
     /\ steps' = {}
     /\ stepLane' = [s \in StepIds |-> None]
     /\ lines' = {}
     /\ selection' = {}
+    /\ selectedLane' = None
     /\ mode' = "idle"
     /\ modeTarget' = None
+    /\ modeLane' = None
     /\ modeLine' = None
     /\ hoverKind' = "hidden"
     /\ hoverStep' = None
@@ -337,7 +448,8 @@ StartOpenDialog ==
        /\ activeOpenReq' = req
        /\ activeOpenGen' = docGen
        /\ pendingOpens' = pendingOpens \cup {<<req, docGen>>}
-       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
+       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                      mode, modeTarget, modeLane, modeLine,
                       hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                       docGen, staleGraceHide, staleOpenApplied>>
 
@@ -358,8 +470,10 @@ CompleteOpenDialog(pair) ==
                      /\ stepLane' = [s \in StepIds |-> IF s = "s1" THEN "l1" ELSE None]
                      /\ lines' = {}
                      /\ selection' = {}
+                     /\ selectedLane' = None
                      /\ mode' = "idle"
                      /\ modeTarget' = None
+                     /\ modeLane' = None
                      /\ modeLine' = None
                      /\ hoverKind' = "hidden"
                      /\ hoverStep' = None
@@ -367,10 +481,12 @@ CompleteOpenDialog(pair) ==
                      /\ docGen' = docGen + 1
                      /\ staleOpenApplied' = (staleOpenApplied \/ (capturedGen < docGen) \/ (req < nextOpenReq))
                  ELSE
-                     UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
+                     UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                                mode, modeTarget, modeLane, modeLine,
                                 hoverKind, hoverStep, hoverToken, docGen, staleOpenApplied>>
           ELSE
-              UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
+              UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                         mode, modeTarget, modeLane, modeLine,
                          hoverKind, hoverStep, hoverToken, openState, activeOpenReq,
                          activeOpenGen, docGen, staleOpenApplied>>
        /\ UNCHANGED <<nextHoverToken, pendingTimers, nextOpenReq, staleGraceHide>>
@@ -386,16 +502,21 @@ CancelOpenDialog(pair) ==
               /\ activeOpenGen' = 0
           ELSE
               UNCHANGED <<openState, activeOpenReq, activeOpenGen>>
-       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, mode, modeTarget, modeLine,
+       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                      mode, modeTarget, modeLane, modeLine,
                       hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                       nextOpenReq, docGen, staleGraceHide, staleOpenApplied>>
 
 Next ==
     \/ \E s \in StepIds : SelectStep(s)
     \/ \E e \in LineIds : SelectLine(e)
+    \/ \E l \in LaneIds : SelectLane(l)
     \/ \E s \in StepIds : BeginInlineEdit(s)
+    \/ \E l \in LaneIds : BeginInlineLaneEdit(l)
+    \/ \E e \in LineIds : BeginInlineLineEdit(e)
     \/ CommitInlineEdit
     \/ \E m \in {"drag", "resize", "connect"}, s \in StepIds : StartStepInteraction(m, s)
+    \/ \E m \in {"resize_lane", "reorder_lane"}, l \in LaneIds : StartLaneInteraction(m, l)
     \/ \E e \in LineIds : StartBendInteraction(e)
     \/ \E e \in LineIds, s \in StepIds : StartReconnectInteraction(e, s)
     \/ \E m \in {"pan", "marquee"} : StartCanvasGesture(m)
@@ -405,6 +526,7 @@ Next ==
     \/ HoverLeave
     \/ \E tok \in pendingTimers : GraceTimerFires(tok)
     \/ KeyDeleteSelected
+    \/ KeyDeleteSelectedLane
     \/ \E s \in StepIds : InspectorDeleteStep(s)
     \/ \E e \in LineIds : InspectorDeleteLine(e)
     \/ \E l \in LaneIds : InspectorRemoveLane(l)
@@ -428,8 +550,10 @@ TypeOK ==
     /\ steps \subseteq StepIds
     /\ lines \subseteq LineIds
     /\ selection \subseteq (StepIds \cup LineIds)
-    /\ mode \in (TargetFreeModes \cup StepTargetModes \cup {"bend", "reconnect"})
+    /\ selectedLane \in LaneIds \cup {None}
+    /\ mode \in (TargetFreeModes \cup StepTargetModes \cup LaneTargetModes \cup LineTargetModes \cup {"reconnect"})
     /\ modeTarget \in StepIds \cup {None}
+    /\ modeLane \in LaneIds \cup {None}
     /\ modeLine \in LineIds \cup {None}
     /\ hoverKind \in {"hidden", "on_step", "on_arrow", "grace_hiding"}
     /\ hoverStep \in StepIds \cup {None}
@@ -438,16 +562,19 @@ TypeOK ==
     /\ staleOpenApplied \in BOOLEAN
 
 SelectionExistsInFlow ==
-    selection \subseteq (steps \cup lines)
+    /\ selection \subseteq (steps \cup lines)
+    /\ (selectedLane /= None) => (selectedLane \in lanes /\ selection = {})
 
 ModeExclusivity ==
-    /\ (mode \in TargetFreeModes) => (modeTarget = None /\ modeLine = None)
-    /\ (mode \in StepTargetModes) => (modeTarget \in StepIds /\ modeLine = None)
-    /\ (mode = "bend") => (modeTarget = None /\ modeLine \in LineIds)
-    /\ (mode = "reconnect") => (modeTarget \in StepIds /\ modeLine \in LineIds)
+    /\ (mode \in TargetFreeModes) => (modeTarget = None /\ modeLane = None /\ modeLine = None)
+    /\ (mode \in StepTargetModes) => (modeTarget \in StepIds /\ modeLane = None /\ modeLine = None)
+    /\ (mode \in LaneTargetModes) => (modeTarget = None /\ modeLane \in LaneIds /\ modeLine = None)
+    /\ (mode \in LineTargetModes) => (modeTarget = None /\ modeLane = None /\ modeLine \in LineIds)
+    /\ (mode = "reconnect") => (modeTarget \in StepIds /\ modeLane = None /\ modeLine \in LineIds)
 
 ModeTargetExistsInFlow ==
     /\ (modeTarget /= None) => (modeTarget \in steps)
+    /\ (modeLane /= None) => (modeLane \in lanes)
     /\ (modeLine /= None) => (modeLine \in lines)
 
 HoverConsistency ==

@@ -1,30 +1,30 @@
 //! Visio-inspired Shapes stencil pane, canvas viewport, page tab strip, and bottom status/zoom bar.
 
-use flow_core::{Point, Rect, StepKind, step_toward};
+mod viewport;
+
+use flow_core::{Point, StepKind};
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    canvas, div, px, rgb, svg,
+    div, px, rgb, svg,
 };
-use gpui_component::input::Textarea;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
-    ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_MINIMAP, ICON_MINUS, ICON_PLUS,
-    ICON_SHAPES, shape_icon_svg, svg_icon,
+    ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS,
+    ICON_PLUS, ICON_SHAPES, shape_icon_svg, svg_icon,
 };
 use super::state::{EditorMode, PaneVisibility};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
-use crate::paint::{CanvasPaintState, paint_canvas};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
     CARD_FOREGROUND, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
-    MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS, RING,
+    MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS,
     SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
     SIDEBAR_HEADER, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
     STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_CAPTION, TYPE_NUMERIC, TYPE_PANE_TITLE,
-    TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular, shadow_popover, typeset,
+    TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular, typeset,
 };
 
 impl FlowchartEditor {
@@ -130,26 +130,22 @@ impl FlowchartEditor {
                     .child(typeset(TYPE_SECTION, "Basic Flowchart Shapes")),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .p(px(SPACE_2))
-                    .gap(px(SPACE_1_5))
-                    .children(
-                        StepKind::STENCIL
-                            .chunks(2)
-                            .enumerate()
-                            .map(|(row_idx, pair)| {
-                                h_flex()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "palette-row-{row_idx}"
-                                    ))))
-                                    .w_full()
-                                    .gap(px(SPACE_1_5))
-                                    .children(pair.iter().copied().map(|kind| {
-                                        let is_active = self.quick_kind.is_same_shape(kind);
-                                        let icon_svg = shape_icon_svg(kind);
-                                        let tooltip = kind.label();
-                                        div()
+                v_flex().p(px(SPACE_2)).gap(px(SPACE_1_5)).children(
+                    StepKind::STENCIL
+                        .chunks(2)
+                        .enumerate()
+                        .map(|(row_idx, pair)| {
+                            h_flex()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "palette-row-{row_idx}"
+                                ))))
+                                .w_full()
+                                .gap(px(SPACE_1_5))
+                                .children(pair.iter().copied().map(|kind| {
+                                    let is_active = self.quick_kind.is_same_shape(kind);
+                                    let icon_svg = shape_icon_svg(kind);
+                                    let tooltip = kind.label();
+                                    div()
                                         .id(ElementId::Name(SharedString::from(format!(
                                             "palette-{kind:?}"
                                         ))))
@@ -233,9 +229,69 @@ impl FlowchartEditor {
                                                 }))
                                                 .child(kind.label()),
                                         )
-                                    }))
+                                }))
+                        }),
+                ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(STENCIL_BANNER_HEIGHT))
+                    .px(px(SPACE_3))
+                    .items_center()
+                    .bg(rgb(SIDEBAR_HEADER))
+                    .border_y_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .child(typeset(TYPE_SECTION, "Cross-Functional Shapes")),
+            )
+            .child(
+                v_flex().flex_1().p(px(SPACE_2)).gap(px(SPACE_1_5)).child(
+                    div()
+                        .id("palette-swimlane")
+                        .w_full()
+                        .h(px(46.0))
+                        .px(px(SPACE_2_5))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .bg(rgb(CARD))
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .cursor_grab()
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Drag between lanes or click to insert Swimlane")
+                                .build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                if this.mode.is_editing() {
+                                    let value = this.inline_editor.read(cx).value().to_string();
+                                    this.commit_inline_edit(Some(value), window, cx);
+                                }
+                                this.mode = EditorMode::DraggingPaletteLane {
+                                    start_screen: Point::new(
+                                        f64::from(event.position.x),
+                                        f64::from(event.position.y),
+                                    ),
+                                    cursor_world: None,
+                                    insert_index: None,
+                                    dragged: false,
+                                };
+                                cx.notify();
                             }),
-                    ),
+                        )
+                        .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_RIBBON_ITEM.size))
+                                .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                                .text_color(rgb(SIDEBAR_FOREGROUND))
+                                .child("Swimlane"),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -246,133 +302,10 @@ impl FlowchartEditor {
                     .border_color(rgb(BORDER_SUBTLE))
                     .child(typeset(
                         TYPE_CAPTION,
-                        "Drag onto page or hover for AutoConnect.",
+                        "Drag shapes or Swimlane onto page; double-click headers or lines to edit.",
                     )),
             )
             .into_any_element()
-    }
-
-    pub(super) fn render_canvas_viewport(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let live = self.live_flow();
-        let camera = self.camera;
-        let selection = self.selection.clone();
-        let editing_step = self.mode.editing_step_id().map(str::to_owned);
-        let hovered_step = self.hover.step_id().map(str::to_owned);
-        let hovered_arrow = self.hover.arrow().map(|(id, side)| (id.to_owned(), side));
-        let autoconnect_target = hovered_arrow
-            .as_ref()
-            .and_then(|(step_id, side)| step_toward(&live, step_id, *side).map(|s| s.id.clone()));
-        let connection_preview = self.build_connection_preview(&live);
-        let marquee_world = match &self.mode {
-            EditorMode::MarqueeSelect {
-                start_world,
-                current_world,
-                ..
-            } => Some(Rect::new(
-                start_world.x.min(current_world.x),
-                start_world.y.min(current_world.y),
-                (start_world.x - current_world.x).abs(),
-                (start_world.y - current_world.y).abs(),
-            )),
-            _ => None,
-        };
-        let palette_ghost = match &self.mode {
-            EditorMode::DraggingPaletteShape {
-                kind,
-                cursor_world: Some(pt),
-                dragged: true,
-                ..
-            } => Some((*kind, *pt)),
-            _ => None,
-        };
-        let live_bend_drag = match &self.mode {
-            EditorMode::DraggingBend {
-                line_id, live_path, ..
-            } => Some((line_id.clone(), live_path.clone())),
-            _ => None,
-        };
-        let show_minimap = self.show_minimap();
-        let show_rulers = self.show_rulers();
-        let show_grid = self.show_grid();
-        let view_entity = cx.entity().downgrade();
-
-        let inline_overlay = editing_step.as_deref().and_then(|step_id| {
-            let step = live.steps.iter().find(|s| s.id == step_id)?;
-            Some(camera.world_rect_to_local(step.rect()))
-        });
-
-        div()
-            .id("flowchart-canvas-viewport")
-            .relative()
-            .flex_1()
-            .h_full()
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_canvas_mouse_down))
-            .on_scroll(cx.listener(Self::on_canvas_scroll_wheel))
-            .child(
-                canvas(
-                    move |bounds, _window, cx| {
-                        let _ = view_entity.update(cx, |this, _cx| {
-                            this.canvas_bounds = bounds;
-                            if this.needs_initial_fit
-                                && f64::from(bounds.size.width) > 40.0
-                                && f64::from(bounds.size.height) > 40.0
-                            {
-                                this.needs_initial_fit = false;
-                                this.fit_view();
-                            }
-                        });
-                        bounds
-                    },
-                    move |bounds, _, window, cx| {
-                        let paint_state = CanvasPaintState {
-                            flow: &live,
-                            camera,
-                            selection: &selection,
-                            editing_step: editing_step.as_deref(),
-                            hovered_step: hovered_step.as_deref(),
-                            hovered_arrow: hovered_arrow
-                                .as_ref()
-                                .map(|(id, side)| (id.as_str(), *side)),
-                            autoconnect_target: autoconnect_target.as_deref(),
-                            connection_preview: connection_preview.clone(),
-                            marquee_world,
-                            palette_ghost,
-                            live_bend_drag: live_bend_drag
-                                .as_ref()
-                                .map(|(id, path)| (id.as_str(), path.clone())),
-                            show_minimap,
-                            show_rulers,
-                            show_grid,
-                        };
-                        paint_canvas(bounds, &paint_state, window, cx);
-                    },
-                )
-                .size_full(),
-            )
-            .children(inline_overlay.map(|rect| {
-                let pad = f64::from(SPACE_1);
-                div()
-                    .absolute()
-                    .left(px((rect.x + pad) as f32))
-                    .top(px((rect.y + pad) as f32))
-                    .w(px((rect.width - pad * 2.0).max(80.0) as f32))
-                    .h(px((rect.height - pad * 2.0).max(36.0) as f32))
-                    .bg(rgb(CARD))
-                    .rounded(px(RADIUS_SM))
-                    .border_2()
-                    .border_color(rgb(RING))
-                    .shadow(shadow_popover())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        Textarea::new(&self.inline_editor)
-                            .appearance(false)
-                            .h_full(),
-                    )
-            }))
     }
 
     /// Render the Visio-style bottom page tab strip and status/zoom bar.

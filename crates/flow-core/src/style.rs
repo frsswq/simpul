@@ -28,6 +28,7 @@ pub const JUMP_SIZE: f64 = 8.0;
 
 pub const MIN_STEP_WIDTH: f64 = 40.0;
 pub const MIN_STEP_HEIGHT: f64 = 24.0;
+pub const MIN_LANE_HEIGHT: f64 = 80.0;
 pub const SUBPROCESS_BAR: f64 = 0.14;
 pub const SNAP_GRID: f64 = 10.0;
 pub const PX_PER_INCH: f64 = 96.0;

@@ -262,8 +262,11 @@ impl FlowchartEditor {
             RibbonTab::Home => {
                 let can_undo = self.history.can_undo();
                 let can_redo = self.history.can_redo();
-                let has_selection = !self.selection.is_empty();
-                let has_step_sel = self.single_selected_step_id().is_some();
+                let has_selection = !self.selection.is_empty()
+                    || (self.selected_lane.is_some() && self.flow().lanes.len() > 1);
+                let has_step_sel = self.single_selected_step_id().is_some()
+                    || self.selected_lane.is_some()
+                    || self.single_selected_line_id().is_some();
 
                 row = row
                     .child(ribbon_group(

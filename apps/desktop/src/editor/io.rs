@@ -135,6 +135,7 @@ impl FlowchartEditor {
                     self.mode = EditorMode::Idle;
                     let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
                     self.selection.clear();
+                    self.selected_lane = None;
                     self.history.reset(flow.clone());
                     self.doc_gen = self.doc_gen.wrapping_add(1);
                     self.current_file = Some(path.clone());

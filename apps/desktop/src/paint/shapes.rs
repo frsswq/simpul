@@ -5,7 +5,7 @@ use flow_core::style::{
     TEXT_SPACING,
 };
 use flow_core::{
-    End, Point, Rect, Side, Step, StepKind, document_box, end_point, number_box, shows_number,
+    End, Flow, Point, Rect, Side, Step, StepKind, document_box, end_point, number_box, shows_number,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels, TextAlign,
@@ -19,6 +19,7 @@ use super::{
 use crate::camera::Camera;
 use crate::canvas_geom::{
     AutoConnectGeometry, ResizeHandle, autoconnect_geometry, autoconnect_menu_items,
+    is_side_occupied,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -352,15 +353,19 @@ fn paint_document_shape(viewport: Bounds<Pixels>, camera: Camera, doc: Rect, win
     }
 }
 
-/// Paint Visio `AutoConnect` hover arrows around `step` and the 4-shape mini menu on `active_side`.
+/// Paint Visio `AutoConnect` hover arrows around `step` on available sides, plus the 4-shape mini menu on `active_side`.
 pub(super) fn paint_autoconnect(
     viewport: Bounds<Pixels>,
     camera: Camera,
+    flow: &Flow,
     step: &Step,
     active_side: Option<Side>,
     window: &mut Window,
 ) {
     for side in Side::ALL {
+        if is_side_occupied(flow, &step.id, side) {
+            continue;
+        }
         let geom = autoconnect_geometry(step, side, camera.zoom);
         let arrow_bounds = rect_to_screen(viewport, camera, geom.arrow_rect);
         let x = arrow_bounds.origin.x;

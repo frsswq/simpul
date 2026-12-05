@@ -92,6 +92,11 @@ pub const RULER_BG: u32 = 0xFAFAFA;
 pub const RULER_TICK: u32 = 0x8A8886;
 pub const SLIDER_TRACK: u32 = 0xB3B0AD;
 
+/// Visio-style swimlane ownership, selection, and insertion feedback tokens.
+pub const CONTAINER_ACTIVE: u32 = 0x70AD47;
+pub const LANE_SELECTED: u32 = 0x605E5C;
+pub const LANE_INSERT: u32 = 0xD83B01;
+
 // ============================================================================
 // 2. Single-Root Derived Radius Scale (shadcn `--radius` convention)
 // ============================================================================

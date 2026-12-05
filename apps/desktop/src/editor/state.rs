@@ -42,6 +42,14 @@ impl Default for ChromeState {
     }
 }
 
+/// Target entity currently being edited inline on the canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InlineEditTarget {
+    Step(String),
+    Lane(String),
+    Line(String),
+}
+
 /// Mutually exclusive editor interaction mode.
 ///
 /// Putting `InlineEditing` inside the same enum as pointer interactions prevents
@@ -52,7 +60,7 @@ pub(super) enum EditorMode {
     #[default]
     Idle,
     InlineEditing {
-        step_id: String,
+        target: InlineEditTarget,
     },
     Panning {
         last_screen: Point,
@@ -68,6 +76,18 @@ pub(super) enum EditorMode {
         handle: ResizeHandle,
         start_rect: Rect,
         live_rect: Rect,
+    },
+    ResizingLane {
+        lane_id: String,
+        start_height: f64,
+        start_world_y: f64,
+        live_height: f64,
+    },
+    ReorderingLane {
+        lane_id: String,
+        start_world_y: f64,
+        target_index: usize,
+        moved: bool,
     },
     ConnectingLine {
         from: End,
@@ -97,6 +117,12 @@ pub(super) enum EditorMode {
         cursor_world: Option<Point>,
         dragged: bool,
     },
+    DraggingPaletteLane {
+        start_screen: Point,
+        cursor_world: Option<Point>,
+        insert_index: Option<usize>,
+        dragged: bool,
+    },
     DraggingMinimap,
 }
 
@@ -109,30 +135,49 @@ impl EditorMode {
         matches!(self, Self::InlineEditing { .. })
     }
 
+    pub(super) fn editing_target(&self) -> Option<&InlineEditTarget> {
+        match self {
+            Self::InlineEditing { target } => Some(target),
+            _ => None,
+        }
+    }
+
     pub(super) fn editing_step_id(&self) -> Option<&str> {
         match self {
-            Self::InlineEditing { step_id } => Some(step_id.as_str()),
+            Self::InlineEditing {
+                target: InlineEditTarget::Step(step_id),
+            } => Some(step_id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn editing_lane_id(&self) -> Option<&str> {
+        match self {
+            Self::InlineEditing {
+                target: InlineEditTarget::Lane(lane_id),
+            } => Some(lane_id.as_str()),
             _ => None,
         }
     }
 
     /// Take the active `InlineEditing` target and transition back to `Idle`.
-    pub(super) fn take_inline_editing(&mut self) -> Option<String> {
+    pub(super) fn take_inline_editing(&mut self) -> Option<InlineEditTarget> {
         if matches!(self, Self::InlineEditing { .. }) {
             let prev = std::mem::replace(self, Self::Idle);
-            if let Self::InlineEditing { step_id } = prev {
-                return Some(step_id);
+            if let Self::InlineEditing { target } = prev {
+                return Some(target);
             }
         }
         None
     }
 
-    /// Reconcile the active mode against the current flow's valid step and line IDs.
+    /// Reconcile the active mode against the current flow's valid lane, step, and line IDs.
     ///
     /// Returns `true` if the mode had to be reset to `Idle` because a referenced target
     /// no longer exists.
     pub(super) fn reconcile(
         &mut self,
+        valid_lanes: &HashSet<&str>,
         valid_steps: &HashSet<&str>,
         valid_lines: &HashSet<&str>,
     ) -> bool {
@@ -141,9 +186,16 @@ impl EditorMode {
             | Self::Panning { .. }
             | Self::MarqueeSelect { .. }
             | Self::DraggingPaletteShape { .. }
+            | Self::DraggingPaletteLane { .. }
             | Self::DraggingMinimap => true,
-            Self::InlineEditing { step_id } | Self::ResizingStep { step_id, .. } => {
-                valid_steps.contains(step_id.as_str())
+            Self::InlineEditing { target } => match target {
+                InlineEditTarget::Step(step_id) => valid_steps.contains(step_id.as_str()),
+                InlineEditTarget::Lane(lane_id) => valid_lanes.contains(lane_id.as_str()),
+                InlineEditTarget::Line(line_id) => valid_lines.contains(line_id.as_str()),
+            },
+            Self::ResizingStep { step_id, .. } => valid_steps.contains(step_id.as_str()),
+            Self::ResizingLane { lane_id, .. } | Self::ReorderingLane { lane_id, .. } => {
+                valid_lanes.contains(lane_id.as_str())
             }
             Self::DraggingSteps {
                 initial_positions, ..
@@ -446,11 +498,27 @@ impl PaneVisibility {
 pub(super) fn check_editor_invariants(
     flow: &Flow,
     selection: &HashSet<String>,
+    selected_lane: Option<&str>,
     mode: &EditorMode,
     hover: &HoverState,
 ) -> Result<(), String> {
+    let valid_lanes: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
     let valid_steps: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
     let valid_lines: HashSet<&str> = flow.lines.iter().map(|l| l.id.as_str()).collect();
+
+    if let Some(lane_id) = selected_lane {
+        if !valid_lanes.contains(lane_id) {
+            return Err(format!(
+                "SelectionExistsInFlow violated: selected lane \"{lane_id}\" missing from flow"
+            ));
+        }
+        if !selection.is_empty() {
+            return Err(
+                "SelectionExistsInFlow violated: lane selection and item selection must be mutually exclusive"
+                    .to_owned(),
+            );
+        }
+    }
 
     for id in selection {
         if !valid_steps.contains(id.as_str()) && !valid_lines.contains(id.as_str()) {
@@ -465,11 +533,42 @@ pub(super) fn check_editor_invariants(
         | EditorMode::Panning { .. }
         | EditorMode::MarqueeSelect { .. }
         | EditorMode::DraggingPaletteShape { .. }
+        | EditorMode::DraggingPaletteLane { .. }
         | EditorMode::DraggingMinimap => {}
-        EditorMode::InlineEditing { step_id } | EditorMode::ResizingStep { step_id, .. } => {
+        EditorMode::InlineEditing { target } => match target {
+            InlineEditTarget::Step(step_id) => {
+                if !valid_steps.contains(step_id.as_str()) {
+                    return Err(format!(
+                        "ModeTargetExistsInFlow violated: step \"{step_id}\" missing from flow"
+                    ));
+                }
+            }
+            InlineEditTarget::Lane(lane_id) => {
+                if !valid_lanes.contains(lane_id.as_str()) {
+                    return Err(format!(
+                        "ModeTargetExistsInFlow violated: lane \"{lane_id}\" missing from flow"
+                    ));
+                }
+            }
+            InlineEditTarget::Line(line_id) => {
+                if !valid_lines.contains(line_id.as_str()) {
+                    return Err(format!(
+                        "ModeTargetExistsInFlow violated: line \"{line_id}\" missing from flow"
+                    ));
+                }
+            }
+        },
+        EditorMode::ResizingStep { step_id, .. } => {
             if !valid_steps.contains(step_id.as_str()) {
                 return Err(format!(
                     "ModeTargetExistsInFlow violated: step \"{step_id}\" missing from flow"
+                ));
+            }
+        }
+        EditorMode::ResizingLane { lane_id, .. } | EditorMode::ReorderingLane { lane_id, .. } => {
+            if !valid_lanes.contains(lane_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: lane \"{lane_id}\" missing from flow"
                 ));
             }
         }
@@ -532,27 +631,34 @@ pub(super) fn check_editor_invariants(
     Ok(())
 }
 
-/// Reconcile selection, editor mode, and hover state against the current `Flow`.
+/// Reconcile selection, lane selection, editor mode, and hover state against the current `Flow`.
 ///
-/// Returns `true` if `InlineEditing` was cancelled because its step was removed.
+/// Returns `true` if `InlineEditing` was cancelled because its target was removed.
 pub(super) fn reconcile_editor_state(
     flow: &Flow,
     selection: &mut HashSet<String>,
+    selected_lane: &mut Option<String>,
     mode: &mut EditorMode,
     hover: &mut HoverState,
 ) -> bool {
+    let valid_lanes: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
     let valid_steps: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
     let valid_lines: HashSet<&str> = flow.lines.iter().map(|l| l.id.as_str()).collect();
 
     selection.retain(|id| valid_steps.contains(id.as_str()) || valid_lines.contains(id.as_str()));
+    if let Some(lane_id) = selected_lane.as_deref()
+        && (!valid_lanes.contains(lane_id) || !selection.is_empty())
+    {
+        *selected_lane = None;
+    }
     let was_editing = mode.is_editing();
-    let mode_reset = mode.reconcile(&valid_steps, &valid_lines);
+    let mode_reset = mode.reconcile(&valid_lanes, &valid_steps, &valid_lines);
     hover.reconcile(&valid_steps);
 
     debug_assert!(
-        check_editor_invariants(flow, selection, mode, hover).is_ok(),
+        check_editor_invariants(flow, selection, selected_lane.as_deref(), mode, hover).is_ok(),
         "Editor state invariant violated after reconcile: {:?}",
-        check_editor_invariants(flow, selection, mode, hover)
+        check_editor_invariants(flow, selection, selected_lane.as_deref(), mode, hover)
     );
 
     was_editing && mode_reset

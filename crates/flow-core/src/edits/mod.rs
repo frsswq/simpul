@@ -1,9 +1,18 @@
 //! Pure functional flowchart edits returning new `Flow` values for undo/redo.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+mod lanes;
+mod ports;
 
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub use self::lanes::{
+    add_lane, insert_lane_at, lane_at, min_lane_height, move_lane, new_flow, remove_lane,
+    rename_lane, reorder_lane, resize_lane, set_lanes,
+};
+pub use self::ports::{best_sides_between, reorient_unpinned_lines};
+use crate::edits::lanes::ensure_lane_fits_step;
 use crate::geometry::frame_of;
-use crate::model::{End, Flow, Lane, Line, Point, Rect, Side, Step, StepKind};
+use crate::model::{End, Flow, Line, Point, Rect, Side, Step, StepKind};
 use crate::style::{MIN_STEP_HEIGHT, MIN_STEP_WIDTH};
 use crate::template::template_for;
 
@@ -14,7 +23,7 @@ const QUICK_GAP: f64 = 60.0;
 const BODY_PADDING_X: f64 = 12.0;
 const BODY_PADDING_Y: f64 = 8.0;
 /// Minimum clearance kept below a step before growing its lane height.
-const LANE_BOTTOM_PADDING: f64 = 16.0;
+pub(super) const LANE_BOTTOM_PADDING: f64 = 16.0;
 
 fn min_step_x(flow: &Flow) -> f64 {
     template_for(&flow.template).frame.lane_header_width + BODY_PADDING_X
@@ -32,32 +41,7 @@ fn clamp_step_origin(flow: &Flow, position: Point) -> Point {
     )
 }
 
-/// If `step_id` extends past the bottom of its lane, grow that lane's height and shift
-/// lower lanes downward so steps stay cleanly inside their lanes.
-fn ensure_lane_fits_step(flow: &Flow, step_id: &str) -> Flow {
-    let Some(step) = flow.steps.iter().find(|s| s.id == step_id) else {
-        return flow.clone();
-    };
-    let frame = frame_of(flow);
-    let Some(lane_box) = frame.lanes.iter().find(|l| l.id == step.lane) else {
-        return flow.clone();
-    };
-    let needed_bottom = step.y + step.height + LANE_BOTTOM_PADDING;
-    if needed_bottom <= lane_box.rect.bottom() {
-        return flow.clone();
-    }
-    let extra = (needed_bottom - lane_box.rect.bottom()).ceil();
-    let mut next_lanes = flow.lanes.clone();
-    for lane in &mut next_lanes {
-        if lane.id == step.lane {
-            lane.height += extra;
-            break;
-        }
-    }
-    set_lanes(flow, next_lanes)
-}
-
-fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let used: HashSet<&str> = taken.into_iter().collect();
     let mut index = 1usize;
     loop {
@@ -192,47 +176,47 @@ pub fn resize_step(flow: &Flow, id: &str, rect: Rect) -> Flow {
             step.pinned = true;
         }
     }
-    ensure_lane_fits_step(&out, id)
-}
-
-/// Find the lane covering vertical page coordinate `y`, or the nearest lane.
-pub fn lane_at(flow: &Flow, y: f64) -> Option<&Lane> {
-    let frame = frame_of(flow);
-    let found = frame
-        .lanes
-        .iter()
-        .find(|lane| y >= lane.rect.y && y < lane.rect.bottom());
-    let chosen = found.or_else(|| {
-        let first_top = frame.lanes.first().map_or(0.0, |l| l.rect.y);
-        if y < first_top {
-            frame.lanes.first()
-        } else {
-            frame.lanes.last()
-        }
-    })?;
-    flow.lanes.iter().find(|lane| lane.id == chosen.id)
+    let fitted = ensure_lane_fits_step(&out, id);
+    let moved = HashSet::from([id.to_owned()]);
+    reorient_unpinned_lines(&fitted, &moved)
 }
 
 /// Move a step to a new top-left position clamped inside the lane body, reassign its lane,
-/// grow the lane if near the bottom edge, and pin it (Rules B7, F3).
+/// grow the lane if near the bottom edge, dynamically reorient unpinned connectors, and pin it.
 pub fn move_step(flow: &Flow, id: &str, position: Point) -> Flow {
-    let mut out = flow.clone();
-    let Some(step_height) = flow.steps.iter().find(|s| s.id == id).map(|s| s.height) else {
-        return out;
-    };
-    let clamped = clamp_step_origin(flow, position);
-    let target_lane = lane_at(flow, clamped.y + step_height / 2.0).map(|l| l.id.clone());
-    for step in &mut out.steps {
-        if step.id == id {
-            step.x = clamped.x;
-            step.y = clamped.y;
-            if let Some(ref lane_id) = target_lane {
-                step.lane.clone_from(lane_id);
-            }
-            step.pinned = true;
-        }
+    let positions = HashMap::from([(id.to_owned(), position)]);
+    move_steps(flow, &positions)
+}
+
+/// Move a batch of steps in one atomic edit, updating lane memberships, auto-growing lanes,
+/// and reorienting unpinned connectors attached to any moved step.
+pub fn move_steps<S: std::hash::BuildHasher>(
+    flow: &Flow,
+    positions: &HashMap<String, Point, S>,
+) -> Flow {
+    if positions.is_empty() {
+        return flow.clone();
     }
-    ensure_lane_fits_step(&out, id)
+    let mut out = flow.clone();
+    let mut moved_ids = HashSet::new();
+    for step in &mut out.steps {
+        let Some(&position) = positions.get(&step.id) else {
+            continue;
+        };
+        let clamped = clamp_step_origin(flow, position);
+        let target_lane = lane_at(flow, clamped.y + step.height / 2.0).map(|l| l.id.clone());
+        step.x = clamped.x;
+        step.y = clamped.y;
+        if let Some(lane_id) = target_lane {
+            step.lane = lane_id;
+        }
+        step.pinned = true;
+        moved_ids.insert(step.id.clone());
+    }
+    for id in &moved_ids {
+        out = ensure_lane_fits_step(&out, id);
+    }
+    reorient_unpinned_lines(&out, &moved_ids)
 }
 
 /// Add a new step centered at `center` (clamped inside the lane body). Returns the updated flow and new step id.
@@ -398,7 +382,7 @@ pub fn set_label(flow: &Flow, id: &str, label: Option<String>) -> Flow {
     out
 }
 
-/// Unpin a step or line; unpinning a line also resets its manual bends.
+/// Unpin a step or line; unpinning a line also resets its manual bends and reorients its sides.
 pub fn unpin(flow: &Flow, id: &str) -> Flow {
     let mut out = flow.clone();
     for step in &mut out.steps {
@@ -406,13 +390,19 @@ pub fn unpin(flow: &Flow, id: &str) -> Flow {
             step.pinned = false;
         }
     }
+    let mut reset_steps = HashSet::new();
     for line in &mut out.lines {
         if line.id == id {
             line.via.clear();
             line.pinned = false;
+            reset_steps.insert(line.from.step.clone());
         }
     }
-    out
+    if reset_steps.is_empty() {
+        out
+    } else {
+        reorient_unpinned_lines(&out, &reset_steps)
+    }
 }
 
 /// Remove steps and lines by id. Lines attached to removed steps are also removed.
@@ -432,178 +422,6 @@ pub fn set_field(flow: &Flow, key: &str, value: String) -> Flow {
     let mut out = flow.clone();
     out.fields.insert(key.to_owned(), value);
     out
-}
-
-/// Update lanes (order, names, heights), keeping steps aligned inside their lanes (Rule F2).
-///
-/// Rejects an empty lane list so `AtLeastOneLane` and `ValidStepLanes` always hold.
-pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
-    if lanes.is_empty() {
-        return flow.clone();
-    }
-    let spec = template_for(&flow.template).frame;
-    let top_of = |list: &[Lane]| -> HashMap<String, f64> {
-        let mut tops = HashMap::new();
-        let mut y = spec.title_height + spec.gap;
-        for lane in list {
-            tops.insert(lane.id.clone(), y);
-            y += lane.height;
-        }
-        tops
-    };
-
-    let before = top_of(&flow.lanes);
-    let after = top_of(&lanes);
-    let shift = |lane_id: &str| -> f64 {
-        after.get(lane_id).copied().unwrap_or(0.0) - before.get(lane_id).copied().unwrap_or(0.0)
-    };
-    let fallback = lanes.first().map_or_default(|l| l.id.clone());
-    let known: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
-
-    let lane_of_step: HashMap<&str, &str> = flow
-        .steps
-        .iter()
-        .map(|s| (s.id.as_str(), s.lane.as_str()))
-        .collect();
-
-    let steps = flow
-        .steps
-        .iter()
-        .map(|step| {
-            let mut next_step = step.clone();
-            if known.contains(step.lane.as_str()) {
-                next_step.y += shift(&step.lane);
-            } else {
-                next_step.lane.clone_from(&fallback);
-            }
-            next_step
-        })
-        .collect();
-
-    let lines = flow
-        .lines
-        .iter()
-        .map(|line| {
-            let mut next_line = line.clone();
-            if !line.via.is_empty()
-                && let (Some(&from_lane), Some(&to_lane)) = (
-                    lane_of_step.get(line.from.step.as_str()),
-                    lane_of_step.get(line.to.step.as_str()),
-                )
-            {
-                let dy_from = shift(from_lane);
-                let dy_to = shift(to_lane);
-                if (dy_from - dy_to).abs() < 0.5 {
-                    for point in &mut next_line.via {
-                        point.y += dy_from;
-                    }
-                } else {
-                    // Relative lane order changed across this connector: reset stale bends so
-                    // obstacle-aware routing computes a clean orthogonal path.
-                    next_line.via.clear();
-                    next_line.pinned = false;
-                }
-            }
-            next_line
-        })
-        .collect();
-
-    Flow {
-        id: flow.id.clone(),
-        template: flow.template.clone(),
-        fields: flow.fields.clone(),
-        lanes,
-        steps,
-        lines,
-    }
-}
-
-pub fn add_lane(flow: &Flow, name: &str) -> Flow {
-    let spec = template_for(&flow.template).frame;
-    let id = new_id("lane-", flow.lanes.iter().map(|l| l.id.as_str()));
-    let mut lanes = flow.lanes.clone();
-    lanes.push(Lane {
-        id,
-        name: name.to_owned(),
-        height: spec.lane_height,
-    });
-    set_lanes(flow, lanes)
-}
-
-pub fn rename_lane(flow: &Flow, id: &str, name: String) -> Flow {
-    let lanes = flow
-        .lanes
-        .iter()
-        .map(|lane| {
-            let mut next = lane.clone();
-            if next.id == id {
-                next.name.clone_from(&name);
-            }
-            next
-        })
-        .collect();
-    set_lanes(flow, lanes)
-}
-
-pub fn move_lane(flow: &Flow, index: usize, delta: isize) -> Flow {
-    let Some(target) = index.checked_add_signed(delta) else {
-        return flow.clone();
-    };
-    if index >= flow.lanes.len() || target >= flow.lanes.len() || index == target {
-        return flow.clone();
-    }
-    let mut lanes = flow.lanes.clone();
-    let lane = lanes.remove(index);
-    lanes.insert(target, lane);
-    set_lanes(flow, lanes)
-}
-
-/// Remove a lane along with its steps and connected lines (Rule F2).
-pub fn remove_lane(flow: &Flow, id: &str) -> Flow {
-    if flow.lanes.len() <= 1 {
-        return flow.clone();
-    }
-    let gone: HashSet<String> = flow
-        .steps
-        .iter()
-        .filter(|step| step.lane == id)
-        .map(|step| step.id.clone())
-        .collect();
-    let pruned = remove_items(flow, &gone);
-    let kept_lanes = flow
-        .lanes
-        .iter()
-        .filter(|lane| lane.id != id)
-        .cloned()
-        .collect();
-    set_lanes(&pruned, kept_lanes)
-}
-
-/// Create a new empty flow from a template (Rule F1).
-pub fn new_flow(template_id: &str) -> Flow {
-    let template = template_for(template_id);
-    let mut fields = BTreeMap::new();
-    for field in template.fields {
-        fields.insert(field.key.to_owned(), String::new());
-    }
-    let lanes = template
-        .default_lanes
-        .iter()
-        .enumerate()
-        .map(|(index, &name)| Lane {
-            id: format!("lane-{index}"),
-            name: name.to_owned(),
-            height: template.frame.lane_height,
-        })
-        .collect();
-    Flow {
-        id: "flow-new".to_owned(),
-        template: template.id.to_owned(),
-        fields,
-        lanes,
-        steps: Vec::new(),
-        lines: Vec::new(),
-    }
 }
 
 /// Next step identifier that will be assigned to a newly added step.
@@ -678,7 +496,8 @@ fn overlaps(a: &Step, b: &Step, gap: f64) -> bool {
 
 /// Visio-style `AutoConnect` quick add (Rules D4, D5, D8).
 ///
-/// Left/right stay in the same lane 60 px away; top/bottom go to the adjacent lane center.
+/// Left/right stay in the same lane 60 px away; top/bottom go to the adjacent lane center,
+/// or expand within the current lane when no adjacent lane exists in that direction.
 /// Shifts horizontally if overlapping an existing step. Returns `(new_flow, Some(new_step_id))`.
 pub fn quick_add(flow: &Flow, from_id: &str, side: Side, kind: StepKind) -> (Flow, Option<String>) {
     let Some(from) = flow.steps.iter().find(|step| step.id == from_id) else {
@@ -707,13 +526,21 @@ pub fn quick_add(flow: &Flow, from_id: &str, side: Side, kind: StepKind) -> (Flo
         } else {
             idx.checked_sub(1)
         };
-        let Some(target_lane) = target_idx.and_then(|i| frame.lanes.get(i)) else {
-            return (flow.clone(), None);
-        };
-        (
-            target_lane.id.clone(),
-            Point::new(a.x, target_lane.rect.y + target_lane.rect.height / 2.0),
-        )
+        if let Some(target_lane) = target_idx.and_then(|i| frame.lanes.get(i)) {
+            (
+                target_lane.id.clone(),
+                Point::new(a.x, target_lane.rect.y + target_lane.rect.height / 2.0),
+            )
+        } else {
+            let sign = if side == Side::Bottom { 1.0 } else { -1.0 };
+            (
+                from.lane.clone(),
+                Point::new(
+                    a.x,
+                    a.y + sign * (from.height / 2.0 + QUICK_GAP / 2.0 + height / 2.0),
+                ),
+            )
+        }
     };
 
     let id = next_step_id(flow);
