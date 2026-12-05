@@ -1,0 +1,17 @@
+[package]
+name = "flow-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native desktop swimlane flowchart editor built with GPUI and gpui-component."
+
+[dependencies]
+anyhow.workspace = true
+flow-core = { path = "../flow-core" }
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+
+[lints]
+workspace = true

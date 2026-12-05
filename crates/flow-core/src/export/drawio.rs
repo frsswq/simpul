@@ -1,0 +1,391 @@
+//! Export a flowchart to draw.io XML (`.drawio`) using `quick-xml`.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use quick_xml::Writer;
+
+use crate::geometry::{
+    document_box, frame_of, logo_place, route_all_lines, shows_number, step_by_id,
+};
+use crate::logo::{Logo, logo_svg};
+use crate::model::{Flow, Point, Side, StepKind};
+use crate::style::{
+    CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
+    LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
+    STROKE, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
+};
+use crate::template::template_for;
+
+fn box_style() -> String {
+    format!(
+        "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={FONT};"
+    )
+}
+
+fn step_style(kind: StepKind) -> String {
+    let base = box_style();
+    match kind {
+        StepKind::Process => format!("{base}fontSize={STEP_FONT_SIZE};"),
+        StepKind::Decision => {
+            format!("{base}shape=mxgraph.flowchart.decision;fontSize={STEP_FONT_SIZE};")
+        }
+        StepKind::Subprocess => format!("{base}shape=process;size=0.14;fontSize={STEP_FONT_SIZE};"),
+        StepKind::Start | StepKind::End => {
+            format!("{base}shape=mxgraph.dfd.start;fontSize={STEP_FONT_SIZE};")
+        }
+    }
+}
+
+fn number_style() -> String {
+    format!(
+        "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={INK};dashed=0;strokeWidth={STROKE};fontFamily={FONT};fontStyle=1;fontSize={NUMBER_FONT_SIZE};fontColor={INK};align=center;verticalAlign=middle;"
+    )
+}
+
+fn document_style() -> String {
+    format!(
+        "{}shape=document;boundedLbl=1;fontSize={DOCUMENT_FONT_SIZE};align=center;verticalAlign=middle;",
+        box_style()
+    )
+}
+
+fn line_style() -> String {
+    format!(
+        "edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=0;jettySize=20;endArrow=open;strokeWidth={STROKE};jumpStyle=arc;jumpSize={JUMP_SIZE};fontFamily={FONT};fontSize={LINE_FONT_SIZE};"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_vertex(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    id: &str,
+    parent: &str,
+    value: &str,
+    style: &str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> std::io::Result<()> {
+    let x_s = num(x);
+    let y_s = num(y);
+    let w_s = num(width);
+    let h_s = num(height);
+    writer
+        .create_element("mxCell")
+        .with_attributes([
+            ("id", id),
+            ("value", value),
+            ("style", style),
+            ("vertex", "1"),
+            ("parent", parent),
+        ])
+        .write_inner_content(|w| {
+            w.create_element("mxGeometry")
+                .with_attributes([
+                    ("x", x_s.as_str()),
+                    ("y", y_s.as_str()),
+                    ("width", w_s.as_str()),
+                    ("height", h_s.as_str()),
+                    ("as", "geometry"),
+                ])
+                .write_empty()?;
+            Ok(())
+        })?;
+    Ok(())
+}
+
+/// Serialize `flow` as guaranteed well-formed draw.io XML matching the consultant template style.
+pub fn write_drawio(flow: &Flow) -> String {
+    let frame = frame_of(flow);
+    let template = template_for(&flow.template);
+    let steps = step_by_id(flow);
+    let paths = route_all_lines(flow);
+
+    let title = flow
+        .fields
+        .get(template.title_field)
+        .map_or("", String::as_str);
+    let code = flow
+        .fields
+        .get(template.code_field)
+        .map_or("", String::as_str);
+    let diagram_name = if title.is_empty() { "Flowchart" } else { title };
+
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let _ = writer
+        .create_element("mxfile")
+        .with_attribute(("host", "flowchart-editor"))
+        .write_inner_content(|w| {
+            w.create_element("diagram")
+                .with_attributes([("id", flow.id.as_str()), ("name", diagram_name)])
+                .write_inner_content(|w| {
+                    w.create_element("mxGraphModel")
+                        .with_attributes([
+                            ("grid", "1"),
+                            ("gridSize", "10"),
+                            ("guides", "1"),
+                            ("connect", "1"),
+                            ("arrows", "1"),
+                            ("page", "0"),
+                            ("math", "0"),
+                            ("shadow", "0"),
+                        ])
+                        .write_inner_content(|w| {
+                            w.create_element("root").write_inner_content(|w| {
+                                w.create_element("mxCell")
+                                    .with_attribute(("id", "0"))
+                                    .write_empty()?;
+                                w.create_element("mxCell")
+                                    .with_attributes([("id", "1"), ("parent", "0")])
+                                    .write_empty()?;
+
+                                let title_style = format!(
+                                    "whiteSpace=nowrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};overflow=hidden;spacingLeft={};spacingRight={};fontFamily={TITLE_FONT};fontStyle=1;fontSize={TITLE_FONT_SIZE};align=center;verticalAlign=middle;",
+                                    num(frame.logo.width + 40.0),
+                                    num(frame.code.width + 40.0),
+                                );
+                                write_vertex(
+                                    w,
+                                    "title",
+                                    "1",
+                                    title,
+                                    &title_style,
+                                    0.0,
+                                    0.0,
+                                    frame.title.width,
+                                    frame.title.height,
+                                )?;
+
+                                let logo_box_style = format!(
+                                    "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};"
+                                );
+                                write_vertex(
+                                    w,
+                                    "logo",
+                                    "1",
+                                    "",
+                                    &logo_box_style,
+                                    0.0,
+                                    0.0,
+                                    frame.logo.width,
+                                    frame.logo.height,
+                                )?;
+
+                                let mark = logo_place(frame.logo, &template.logo);
+                                let logo_img_style = format!(
+                                    "shape=image;imageAspect=1;aspect=fixed;image={};",
+                                    logo_data_uri(&template.logo)
+                                );
+                                write_vertex(
+                                    w,
+                                    "logo-image",
+                                    "1",
+                                    "",
+                                    &logo_img_style,
+                                    mark.x,
+                                    mark.y,
+                                    mark.width,
+                                    mark.height,
+                                )?;
+
+                                let code_style = format!(
+                                    "whiteSpace=nowrap;rounded=0;fillColor=none;strokeColor=none;dashed=0;overflow=hidden;spacingRight=20;fontFamily={TITLE_FONT};fontStyle=1;fontSize={CODE_FONT_SIZE};align=right;verticalAlign=middle;"
+                                );
+                                write_vertex(
+                                    w,
+                                    "code",
+                                    "1",
+                                    code,
+                                    &code_style,
+                                    frame.code.x,
+                                    0.0,
+                                    frame.code.width,
+                                    frame.code.height,
+                                )?;
+
+                                let mut lane_top: HashMap<&str, f64> = HashMap::new();
+                                for lane in &frame.lanes {
+                                    lane_top.insert(lane.id.as_str(), lane.rect.y);
+                                    let lane_style = format!(
+                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={LANE_FONT};fontStyle=1;fontSize={LANE_FONT_SIZE};",
+                                        num(lane.header.width),
+                                    );
+                                    write_vertex(
+                                        w,
+                                        &format!("lane-{}", lane.id),
+                                        "1",
+                                        &lane.name,
+                                        &lane_style,
+                                        0.0,
+                                        lane.rect.y,
+                                        lane.rect.width,
+                                        lane.rect.height,
+                                    )?;
+                                }
+
+                                let num_style = number_style();
+                                let doc_style = document_style();
+                                for step in &flow.steps {
+                                    let (parent, dy) = match lane_top.get(step.lane.as_str()) {
+                                        Some(&top) => (format!("lane-{}", step.lane), top),
+                                        None => ("1".to_owned(), 0.0),
+                                    };
+                                    let step_cell_id = format!("step-{}", step.id);
+                                    write_vertex(
+                                        w,
+                                        &step_cell_id,
+                                        &parent,
+                                        &step.text,
+                                        &step_style(step.kind),
+                                        step.x,
+                                        step.y - dy,
+                                        step.width,
+                                        step.height,
+                                    )?;
+                                    if shows_number(step) {
+                                        write_vertex(
+                                            w,
+                                            &format!("number-{}", step.id),
+                                            &step_cell_id,
+                                            &step.number,
+                                            &num_style,
+                                            0.0,
+                                            0.0,
+                                            16.0,
+                                            14.0,
+                                        )?;
+                                    }
+                                    if let Some(ref document) = step.document {
+                                        let doc = document_box(step);
+                                        write_vertex(
+                                            w,
+                                            &format!("document-{}", step.id),
+                                            &parent,
+                                            document,
+                                            &doc_style,
+                                            doc.x,
+                                            doc.y - dy,
+                                            doc.width,
+                                            doc.height,
+                                        )?;
+                                    }
+                                }
+
+                                let edge_base = line_style();
+                                for (index, line) in flow.lines.iter().enumerate() {
+                                    let (Some(from), Some(to)) = (
+                                        steps.get(line.from.step.as_str()),
+                                        steps.get(line.to.step.as_str()),
+                                    ) else {
+                                        continue;
+                                    };
+                                    let path = &paths[index];
+                                    let (exit_x, exit_y) = fraction(line.from.side, line.from.at);
+                                    let (entry_x, entry_y) = fraction(line.to.side, line.to.at);
+                                    let edge_style = format!(
+                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;",
+                                        num(exit_x),
+                                        num(exit_y),
+                                        num(entry_x),
+                                        num(entry_y),
+                                    );
+                                    let cell_id = format!("line-{}", line.id);
+                                    let src_id = format!("step-{}", from.id);
+                                    let tgt_id = format!("step-{}", to.id);
+                                    let label_val = line.label.as_deref().unwrap_or("");
+                                    let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
+
+                                    w.create_element("mxCell")
+                                        .with_attributes([
+                                            ("id", cell_id.as_str()),
+                                            ("value", label_val),
+                                            ("style", edge_style.as_str()),
+                                            ("edge", "1"),
+                                            ("parent", "1"),
+                                            ("source", src_id.as_str()),
+                                            ("target", tgt_id.as_str()),
+                                        ])
+                                        .write_inner_content(|w| {
+                                            let mut geom = w.create_element("mxGeometry");
+                                            if let Some(ref lx) = label_x {
+                                                geom = geom.with_attribute(("x", lx.as_str()));
+                                            }
+                                            geom.with_attributes([
+                                                ("relative", "1"),
+                                                ("as", "geometry"),
+                                            ])
+                                            .write_inner_content(|w| {
+                                                w.create_element("Array")
+                                                    .with_attribute(("as", "points"))
+                                                    .write_inner_content(|w| {
+                                                        if path.len() > 2 {
+                                                            for pt in &path[1..path.len() - 1] {
+                                                                let px_s = num(pt.x);
+                                                                let py_s = num(pt.y);
+                                                                w.create_element("mxPoint")
+                                                                    .with_attributes([
+                                                                        ("x", px_s.as_str()),
+                                                                        ("y", py_s.as_str()),
+                                                                    ])
+                                                                    .write_empty()?;
+                                                            }
+                                                        }
+                                                        Ok(())
+                                                    })?;
+                                                Ok(())
+                                            })?;
+                                            Ok(())
+                                        })?;
+                                }
+                                Ok(())
+                            })?;
+                            Ok(())
+                        })?;
+                    Ok(())
+                })?;
+            Ok(())
+        });
+
+    let bytes = writer.into_inner().into_inner();
+    let mut xml = String::from_utf8(bytes).unwrap_or_default();
+    xml.push('\n');
+    xml
+}
+
+fn label_offset(path: &[Point]) -> f64 {
+    let lengths: Vec<f64> = path
+        .windows(2)
+        .map(|pair| (pair[1].x - pair[0].x).abs() + (pair[1].y - pair[0].y).abs())
+        .collect();
+    let total: f64 = lengths.iter().sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let first = lengths.first().copied().unwrap_or(0.0);
+    let along = 24.0_f64.min(first / 2.0);
+    -1.0 + (2.0 * along) / total
+}
+
+fn logo_data_uri(logo: &Logo) -> String {
+    let svg = logo_svg(logo);
+    format!("data:image/svg+xml,{}", STANDARD.encode(svg.as_bytes()))
+}
+
+const fn fraction(side: Side, at: f64) -> (f64, f64) {
+    match side {
+        Side::Left => (0.0, at),
+        Side::Right => (1.0, at),
+        Side::Top => (at, 0.0),
+        Side::Bottom => (at, 1.0),
+    }
+}
+
+fn num(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    format!("{normalized}")
+}
