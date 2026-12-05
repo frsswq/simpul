@@ -61,7 +61,7 @@ xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
     geom=""
     for _ in $(seq 1 40); do
         sleep 0.25
-        line="$(xwininfo -root -tree 2>/dev/null | grep "\"Simpul\"" | head -n 1 || true)"
+        line="$(xwininfo -root -tree 2>/dev/null | grep -E "Simpul\"" | head -n 1 || true)"
         if [[ -n "$line" ]]; then
             geom="$(echo "$line" | grep -oE "[0-9]+x[0-9]+\+[0-9]+\+[0-9]+" | head -n 1 || true)"
             if [[ -n "$geom" ]]; then

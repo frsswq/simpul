@@ -53,9 +53,7 @@ pub const SIDEBAR_BORDER: u32 = 0xD2D0CE;
 
 /// Primary brand action surface (`--primary` / `--primary-foreground` / hover).
 pub const PRIMARY: u32 = 0x2B579A;
-#[allow(dead_code)]
 pub const PRIMARY_FOREGROUND: u32 = 0xFFFFFF;
-#[allow(dead_code)]
 pub const PRIMARY_HOVER: u32 = 0x22467E;
 
 /// Active selection / highlighted control surface (`--accent` / `--accent-foreground`).
@@ -131,22 +129,18 @@ pub const SPACE_3_5: f32 = 14.0; // inspector section stack rhythm
 
 /// Control heights (compact desktop density analogous to shadcn `mira` / `nova`).
 pub const CTRL_XS: f32 = 20.0; // status bar icon buttons and zoom +/-
-pub const CTRL_SM: f32 = 24.0; // QAT buttons, header pills, pane close/collapse buttons
-pub const CTRL_RIBBON_SM: f32 = 22.0; // stacked 2-row ribbon command buttons
+pub const CTRL_SM: f32 = 24.0; // pane close/collapse buttons
+pub const TOOLBAR_BTN_SIZE: f32 = 28.0; // unified top toolbar icon buttons
 pub const CTRL_MD: f32 = 34.0; // stencil rows and standard list items
-pub const CTRL_RIBBON_LG: f32 = 48.0; // vertical large ribbon command buttons
 
 /// Closed icon scale.
-pub const ICON_SM: f32 = 13.0; // status bar, header pills, small ribbon actions
-pub const ICON_MD: f32 = 14.0; // QAT buttons, pane chevrons, rail button
-pub const ICON_LG: f32 = 18.0; // large vertical ribbon actions
-pub const ICON_APP: f32 = 22.0; // top-left quick-access app icon
+pub const ICON_SM: f32 = 13.0; // status bar, small controls
+pub const ICON_MD: f32 = 15.0; // unified top toolbar icons, pane chevrons
+pub const ICON_APP: f32 = 22.0; // top-left app icon
 pub const ICON_STENCIL: f32 = 22.0; // stencil shape thumbnails
 
 /// Fixed workspace shell dimensions.
-pub const QAT_HEIGHT: f32 = 36.0;
-pub const TAB_BAR_HEIGHT: f32 = 28.0;
-pub const RIBBON_CARD_HEIGHT: f32 = 76.0;
+pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const SHAPES_PANE_WIDTH: f32 = 216.0;
 pub const SHAPES_RAIL_WIDTH: f32 = 48.0;
 pub const PROPERTIES_PANE_WIDTH: f32 = 276.0;
@@ -175,14 +169,6 @@ pub const TYPE_PANE_TITLE: TypeStyle = TypeStyle {
     line_height: 20.0,
     weight: FontWeight::SEMIBOLD,
     color: PRIMARY,
-    tabular_nums: false,
-};
-
-pub const TYPE_DOC_TITLE: TypeStyle = TypeStyle {
-    size: 12.0,
-    line_height: 16.0,
-    weight: FontWeight::MEDIUM,
-    color: FOREGROUND,
     tabular_nums: false,
 };
 
@@ -283,27 +269,7 @@ pub fn typeset(style: TypeStyle, text: impl Into<gpui::SharedString>) -> impl In
 // 6. Layered Elevation Shadows (shadcn `@theme` shadow tiers)
 // ============================================================================
 
-/// Subtle multi-layer elevation for the floating ribbon command card.
-pub fn shadow_ribbon_card() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: rgba(0x0000_000A).into(),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(2.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: rgba(0x0000_0006).into(),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(6.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-    ]
-}
-
-/// Elevation for floating overlays (inline editor, popovers).
+/// Elevation for floating overlays (inline editor, dropdown menus, popovers).
 pub fn shadow_popover() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: rgba(0x0000_0016).into(),
@@ -326,10 +292,11 @@ pub fn field_label(label: &str) -> impl IntoElement {
     typeset(TYPE_LABEL, label.to_owned())
 }
 
-pub fn ribbon_divider() -> impl IntoElement {
+pub fn toolbar_divider() -> impl IntoElement {
     div()
         .w(px(1.0))
-        .my(px(SPACE_1))
-        .bg(rgb(BORDER_SUBTLE))
+        .h(px(18.0))
+        .mx(px(SPACE_1))
+        .bg(rgb(BORDER))
         .flex_shrink_0()
 }

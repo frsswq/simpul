@@ -15,7 +15,8 @@ use flow_core::{
     move_lane, move_step, new_flow, path_through, quick_add, reconnect_line, remove_items,
     remove_lane, renumber, reorder_lane, resize_lane, resize_step, route_orthogonal_avoiding,
     sample_flow, set_bends, set_document, shows_number, simplify, step_visual_bottom,
-    svg_path_with_hops, toggle_step_number, unpin, update_step_kind, write_drawio, write_vsdx,
+    svg_path_with_hops, toggle_step_number, unpin, update_step_kind, write_drawio, write_pdf,
+    write_png, write_svg, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -354,7 +355,7 @@ fn verify_edits_and_history() -> Result<(), String> {
         "lane did not expand to fit attached document callout",
     )?;
 
-    // Verify Decision numbering can be toggled on and off cleanly.
+    // Verify Decision numbering starts ON by default and can be toggled off and back on.
     let (dec_flow, dec_id) = add_step(&dyn_flow, StepKind::Decision, Point::new(420.0, 200.0));
     let dec_default = dec_flow
         .steps
@@ -362,20 +363,10 @@ fn verify_edits_and_history() -> Result<(), String> {
         .find(|s| s.id == dec_id)
         .ok_or_else(|| "missing decision step".to_owned())?;
     check(
-        !shows_number(dec_default),
-        "new Decision shape should start unnumbered",
+        shows_number(dec_default),
+        "new Decision shape should start numbered by default",
     )?;
-    let dec_on = toggle_step_number(&dec_flow, &dec_id);
-    let dec_step_on = dec_on
-        .steps
-        .iter()
-        .find(|s| s.id == dec_id)
-        .ok_or_else(|| "missing toggled-on decision step".to_owned())?;
-    check(
-        shows_number(dec_step_on),
-        "toggle_step_number ON did not enable Decision numbering",
-    )?;
-    let dec_off = toggle_step_number(&dec_on, &dec_id);
+    let dec_off = toggle_step_number(&dec_flow, &dec_id);
     let dec_step_off = dec_off
         .steps
         .iter()
@@ -384,6 +375,16 @@ fn verify_edits_and_history() -> Result<(), String> {
     check(
         !shows_number(dec_step_off),
         "toggle_step_number OFF did not disable Decision numbering",
+    )?;
+    let dec_on = toggle_step_number(&dec_off, &dec_id);
+    let dec_step_on = dec_on
+        .steps
+        .iter()
+        .find(|s| s.id == dec_id)
+        .ok_or_else(|| "missing toggled-on decision step".to_owned())?;
+    check(
+        shows_number(dec_step_on),
+        "toggle_step_number ON did not re-enable Decision numbering",
     )?;
 
     let switched_to_end = update_step_kind(&with_doc_proc, &id_b, StepKind::End);
@@ -430,6 +431,25 @@ fn verify_edits_and_history() -> Result<(), String> {
         "lossless .drawio round-trip did not match original flow",
     )?;
 
+    // Verify SVG, PNG, and PDF exports produce valid output.
+    let svg_xml = write_svg(&sample);
+    check(
+        svg_xml.starts_with("<svg ") && svg_xml.contains("Request Review"),
+        "write_svg did not produce expected SVG document",
+    )?;
+    let png_bytes = write_png(&sample).map_err(|e| format!("write_png failed: {e}"))?;
+    check(
+        png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") && png_bytes.len() > 2048,
+        "write_png did not produce a valid non-empty PNG",
+    )?;
+    let pdf_bytes = write_pdf(&sample).map_err(|e| format!("write_pdf failed: {e}"))?;
+    check(
+        pdf_bytes.starts_with(b"%PDF-1.4\n")
+            && pdf_bytes.windows(5).rev().any(|window| window == b"%%EOF")
+            && pdf_bytes.len() > 2048,
+        "write_pdf did not produce a valid PDF 1.4 document",
+    )?;
+
     let reordered = move_lane(&with_lane, 0, 1);
     reordered.check_invariants()?;
     let mut single_lane = reordered;
@@ -448,15 +468,15 @@ fn verify_edits_and_history() -> Result<(), String> {
     let numbered = renumber(&sample_flow());
     numbered.check_invariants()?;
     for step in &numbered.steps {
-        if step.kind == StepKind::Process {
+        if matches!(step.kind, StepKind::Process | StepKind::Decision) {
             check(
                 !step.number.is_empty(),
-                "process step missing number after renumber",
+                "process/decision step missing number after renumber",
             )?;
         } else {
             check(
                 step.number.is_empty(),
-                "non-process step received number after renumber",
+                "non-numbered step received number after renumber",
             )?;
         }
     }

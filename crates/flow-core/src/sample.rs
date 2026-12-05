@@ -10,8 +10,10 @@ use crate::template::SOP_TEMPLATE;
 const LANE: f64 = SOP_TEMPLATE.frame.lane_height;
 const TOP: f64 = SOP_TEMPLATE.frame.title_height + SOP_TEMPLATE.frame.gap;
 
+#[allow(clippy::too_many_arguments)]
 fn make_step(
     id: &str,
+    number: &str,
     kind: StepKind,
     text: &str,
     lane: usize,
@@ -22,11 +24,7 @@ fn make_step(
     let (width, height) = kind.default_size();
     Step {
         id: id.to_owned(),
-        number: if kind == StepKind::Process {
-            id.to_owned()
-        } else {
-            String::new()
-        },
+        number: number.to_owned(),
         kind,
         text: text.to_owned(),
         lane: format!("l{lane}"),
@@ -83,9 +81,10 @@ pub fn sample_flow() -> Flow {
 
     let l0_top = TOP;
     let l0_steps = vec![
-        make_step("1", StepKind::Start, "Start", 0, l0_top, 160.0, None),
+        make_step("1", "", StepKind::Start, "Start", 0, l0_top, 160.0, None),
         make_step(
             "2",
+            "1",
             StepKind::Process,
             "Prepare request",
             0,
@@ -100,6 +99,7 @@ pub fn sample_flow() -> Flow {
     let l1_steps = vec![
         make_step(
             "3",
+            "2",
             StepKind::Process,
             "Review request",
             1,
@@ -107,7 +107,16 @@ pub fn sample_flow() -> Flow {
             480.0,
             None,
         ),
-        make_step("4", StepKind::Decision, "Complete?", 1, l1_top, 680.0, None),
+        make_step(
+            "4",
+            "3",
+            StepKind::Decision,
+            "Complete?",
+            1,
+            l1_top,
+            680.0,
+            None,
+        ),
     ];
     let l1_height = lane_height_for(l1_top, &l1_steps);
 
@@ -115,6 +124,7 @@ pub fn sample_flow() -> Flow {
     let l2_steps = vec![
         make_step(
             "5",
+            "4",
             StepKind::Process,
             "Approve request",
             2,
@@ -122,7 +132,7 @@ pub fn sample_flow() -> Flow {
             880.0,
             Some("Approval memo"),
         ),
-        make_step("6", StepKind::End, "End", 2, l2_top, 1080.0, None),
+        make_step("6", "", StepKind::End, "End", 2, l2_top, 1080.0, None),
     ];
     let l2_height = lane_height_for(l2_top, &l2_steps);
 

@@ -6,7 +6,9 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use flow_core::{parse_flow_json, sample_flow, write_drawio, write_flow_json, write_vsdx};
+use flow_core::{
+    parse_flow_json, sample_flow, write_drawio, write_flow_json, write_pdf, write_png, write_vsdx,
+};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
@@ -86,6 +88,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let json = write_flow_json(&flow)?;
     let drawio = write_drawio(&flow);
     let vsdx = write_vsdx(&flow)?;
+    let png = write_png(&flow)?;
+    let pdf = write_pdf(&flow)?;
 
     let parsed = parse_flow_json(&json)?;
     if parsed != flow {
@@ -97,13 +101,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let json_path = out_dir.join("sample.json");
     let drawio_path = out_dir.join("sample.drawio");
     let vsdx_path = out_dir.join("sample.vsdx");
+    let png_path = out_dir.join("sample.png");
+    let pdf_path = out_dir.join("sample.pdf");
 
     fs::write(&json_path, &json)?;
     fs::write(&drawio_path, &drawio)?;
     fs::write(&vsdx_path, &vsdx)?;
+    fs::write(&png_path, &png)?;
+    fs::write(&pdf_path, &pdf)?;
 
     println!("Wrote and verified {}", json_path.display());
     println!("Wrote and verified {}", drawio_path.display());
     println!("Wrote and verified {}", vsdx_path.display());
+    println!("Wrote and verified {}", png_path.display());
+    println!("Wrote and verified {}", pdf_path.display());
     Ok(())
 }

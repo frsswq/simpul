@@ -29,12 +29,13 @@ use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 
 use self::actions::default_command_registry;
 pub use self::actions::{
-    CancelAction, DeleteSelected, EditSelectedStep, ExportDrawio, ExportVsdx, NewFlow, OpenFlow,
-    Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
+    CancelAction, DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx,
+    NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn,
+    ZoomOut,
 };
 use self::state::{
-    CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, RibbonTab,
-    StatusMessage, reconcile_editor_state,
+    CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, StatusMessage,
+    ToolbarMenu, reconcile_editor_state,
 };
 use crate::camera::Camera;
 
@@ -73,6 +74,7 @@ pub struct FlowchartEditor {
 
     // File tracking & subscriptions
     current_file: Option<PathBuf>,
+    last_window_title: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -245,6 +247,7 @@ impl FlowchartEditor {
             syncing_inputs: false,
             needs_inspector_sync: false,
             current_file: None,
+            last_window_title: String::new(),
             _subscriptions: subscriptions,
         };
 
@@ -265,7 +268,7 @@ impl FlowchartEditor {
     fn show_rulers(&self) -> bool {
         self.slots
             .get(&CHROME_SLOT)
-            .is_none_or(|chrome| chrome.show_rulers)
+            .is_some_and(|chrome| chrome.show_rulers)
     }
 
     fn show_grid(&self) -> bool {
@@ -274,16 +277,16 @@ impl FlowchartEditor {
             .is_none_or(|chrome| chrome.show_grid)
     }
 
-    fn ribbon_tab(&self) -> RibbonTab {
+    fn toolbar_menu(&self) -> ToolbarMenu {
         self.slots
             .get(&CHROME_SLOT)
-            .map_or(RibbonTab::Home, |chrome| chrome.ribbon_tab)
+            .map_or(ToolbarMenu::Closed, |chrome| chrome.toolbar_menu)
     }
 
     fn shapes_pane(&self) -> PaneVisibility {
         self.slots
             .get(&CHROME_SLOT)
-            .map_or(PaneVisibility::Expanded, |chrome| chrome.shapes_pane)
+            .map_or(PaneVisibility::Collapsed, |chrome| chrome.shapes_pane)
     }
 
     fn properties_pane(&self) -> PaneVisibility {
@@ -510,7 +513,28 @@ impl Render for FlowchartEditor {
             self.needs_inspector_sync = false;
             self.sync_inspector_inputs(window, cx);
         }
-        v_flex()
+        let doc_label = self
+            .current_file
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                self.flow()
+                    .fields
+                    .get("title")
+                    .filter(|t| !t.trim().is_empty())
+                    .cloned()
+            })
+            .unwrap_or_else(|| "Untitled Flowchart".to_owned());
+        let next_title = format!("{doc_label} - Simpul");
+        if self.last_window_title != next_title {
+            window.set_window_title(&next_title);
+            self.last_window_title = next_title;
+        }
+
+        let mut root = v_flex()
+            .relative()
             .key_context("FlowchartEditor")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -525,6 +549,8 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_save_json))
             .on_action(cx.listener(Self::action_export_drawio))
             .on_action(cx.listener(Self::action_export_vsdx))
+            .on_action(cx.listener(Self::action_export_pdf))
+            .on_action(cx.listener(Self::action_export_png))
             .on_action(cx.listener(Self::action_zoom_in))
             .on_action(cx.listener(Self::action_zoom_out))
             .on_action(cx.listener(Self::action_zoom_fit))
@@ -547,7 +573,7 @@ impl Render for FlowchartEditor {
             .on_mouse_move(cx.listener(Self::on_global_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_global_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_global_mouse_up))
-            .child(self.render_ribbon(cx))
+            .child(self.render_toolbar(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -557,6 +583,11 @@ impl Render for FlowchartEditor {
                     .child(self.render_canvas_viewport(cx))
                     .child(self.render_inspector(cx)),
             )
-            .child(self.render_status_bar(cx))
+            .child(self.render_status_bar(cx));
+
+        if let Some(overlay) = self.render_export_menu(cx) {
+            root = root.child(overlay);
+        }
+        root
     }
 }

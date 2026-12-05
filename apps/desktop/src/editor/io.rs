@@ -2,12 +2,15 @@
 
 use std::path::{Path, PathBuf};
 
-use flow_core::{Flow, load_flow_bytes, template_for, write_drawio, write_flow_json, write_vsdx};
+use flow_core::{
+    Flow, load_flow_bytes, template_for, write_drawio, write_flow_json, write_pdf, write_png,
+    write_vsdx,
+};
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
 
-use super::state::{EditorMode, HoverEvent, OpenEffect, OpenEvent};
-use super::{ExportDrawio, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow};
+use super::state::{EditorMode, HoverEvent, OpenEffect, OpenEvent, ToolbarMenu};
+use super::{ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow};
 
 impl FlowchartEditor {
     pub(super) fn action_open(
@@ -224,6 +227,7 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         let flow = self.flow().clone();
         let dir = self.default_dialog_dir();
         let suggested = format!("{}.drawio", self.suggested_file_stem());
@@ -276,6 +280,7 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         let flow = self.flow().clone();
         let dir = self.default_dialog_dir();
         let suggested = format!("{}.vsdx", self.suggested_file_stem());
@@ -317,6 +322,124 @@ impl FlowchartEditor {
                                     true,
                                     cx,
                                 );
+                            });
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.set_status(format!("Export dialog unavailable: {err}"), true, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn action_export_pdf(
+        &mut self,
+        _: &ExportPdf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+        let flow = self.flow().clone();
+        let dir = self.default_dialog_dir();
+        let suggested = format!("{}.pdf", self.suggested_file_stem());
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |weak, cx| {
+            let Ok(result) = rx.await else {
+                return;
+            };
+            match result {
+                Ok(Some(mut path)) => {
+                    if path.extension().is_none() {
+                        path.set_extension("pdf");
+                    }
+                    match write_pdf(&flow) {
+                        Ok(bytes) => match std::fs::write(&path, bytes) {
+                            Ok(()) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.set_status(
+                                        format!("Exported PDF to {}", path.display()),
+                                        false,
+                                        cx,
+                                    );
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.set_status(
+                                        format!("Failed to write PDF file: {err}"),
+                                        true,
+                                        cx,
+                                    );
+                                });
+                            }
+                        },
+                        Err(err) => {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.set_status(format!("Failed to render PDF: {err}"), true, cx);
+                            });
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.set_status(format!("Export dialog unavailable: {err}"), true, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn action_export_png(
+        &mut self,
+        _: &ExportPng,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+        let flow = self.flow().clone();
+        let dir = self.default_dialog_dir();
+        let suggested = format!("{}.png", self.suggested_file_stem());
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |weak, cx| {
+            let Ok(result) = rx.await else {
+                return;
+            };
+            match result {
+                Ok(Some(mut path)) => {
+                    if path.extension().is_none() {
+                        path.set_extension("png");
+                    }
+                    match write_png(&flow) {
+                        Ok(bytes) => match std::fs::write(&path, bytes) {
+                            Ok(()) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.set_status(
+                                        format!("Exported PNG to {}", path.display()),
+                                        false,
+                                        cx,
+                                    );
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.set_status(
+                                        format!("Failed to write PNG file: {err}"),
+                                        true,
+                                        cx,
+                                    );
+                                });
+                            }
+                        },
+                        Err(err) => {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.set_status(format!("Failed to render PNG: {err}"), true, cx);
                             });
                         }
                     }

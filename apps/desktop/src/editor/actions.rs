@@ -10,7 +10,7 @@ use gpui::{Context, Window, actions};
 use simpul_kernel::{CommandRegistry, CommandSpec};
 
 use super::FlowchartEditor;
-use super::state::{EditorMode, HoverEvent, InlineEditTarget};
+use super::state::{EditorMode, HoverEvent, InlineEditTarget, ToolbarMenu};
 
 actions!(
     flowchart,
@@ -23,6 +23,8 @@ actions!(
         SaveFlow,
         ExportDrawio,
         ExportVsdx,
+        ExportPdf,
+        ExportPng,
         ZoomIn,
         ZoomOut,
         ZoomFit,
@@ -65,6 +67,18 @@ pub(super) fn default_command_registry() -> CommandRegistry {
         CommandSpec {
             id: "file.export_vsdx",
             title: "Export .vsdx",
+            category: "File",
+            shortcut: None,
+        },
+        CommandSpec {
+            id: "file.export_pdf",
+            title: "Export .pdf",
+            category: "File",
+            shortcut: None,
+        },
+        CommandSpec {
+            id: "file.export_png",
+            title: "Export .png",
             category: "File",
             shortcut: None,
         },
@@ -130,6 +144,11 @@ pub(super) fn default_command_registry() -> CommandRegistry {
 
 impl FlowchartEditor {
     pub(super) fn action_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toolbar_menu() != ToolbarMenu::Closed {
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+            cx.notify();
+            return;
+        }
         if self.mode.is_editing() {
             return;
         }
@@ -141,6 +160,11 @@ impl FlowchartEditor {
     }
 
     pub(super) fn action_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toolbar_menu() != ToolbarMenu::Closed {
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+            cx.notify();
+            return;
+        }
         if self.mode.is_editing() {
             return;
         }
@@ -157,6 +181,11 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.toolbar_menu() != ToolbarMenu::Closed {
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+            cx.notify();
+            return;
+        }
         if self.mode.is_editing() {
             return;
         }
@@ -275,6 +304,11 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.toolbar_menu() != ToolbarMenu::Closed {
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+            cx.notify();
+            return;
+        }
         if self.mode.is_editing() {
             self.commit_inline_edit(None, window, cx);
             return;

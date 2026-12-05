@@ -3,12 +3,13 @@ name = "flow-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure Rust swimlane flowchart model, layout, routing, hops, undo history, and exporters (.json, .drawio, .vsdx)."
+description = "Pure Rust swimlane flowchart model, layout, routing, hops, undo history, and exporters (.json, .drawio, .vsdx, .png, .pdf)."
 
 [dependencies]
 base64.workspace = true
 flate2.workspace = true
 quick-xml.workspace = true
+resvg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

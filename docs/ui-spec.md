@@ -65,10 +65,9 @@ Enable OpenType kerning and tabular lining numerals (`kern = 1`, `tnum = 1`) via
 | Token | Size / Leading | Weight | OpenType | Role |
 | --- | --- | --- | --- | --- |
 | `TYPE_PANE_TITLE` | `15 px / 20 px` | Semibold | `kern, liga` | `Shapes` and `Properties` task pane titles. |
-| `TYPE_DOC_TITLE` | `12 px / 16 px` | Medium | `kern, liga` | Header document title (`<Title> - Simpul`). |
 | `TYPE_SECTION` | `11.5 px / 16 px` | Semibold | `kern, liga` | Stencil banner and inspector section headings. |
-| `TYPE_CONTROL` | `12 px / 16 px` | Normal / Medium | `kern, liga` | Ribbon tabs, stencil items, header buttons. |
-| `TYPE_RIBBON_ITEM` | `11 px / 14 px` | Normal | `kern, liga` | Ribbon command labels, page tab, status text. |
+| `TYPE_CONTROL` | `12 px / 16 px` | Normal / Medium | `kern, liga` | Export button, dropdown menu items, stencil items, header buttons. |
+| `TYPE_RIBBON_ITEM` | `11 px / 14 px` | Normal | `kern, liga` | Stencil labels, page tab, status text. |
 | `TYPE_LABEL` | `11 px / 15 px` | Normal | `kern, liga` | Inspector field labels. |
 | `TYPE_CAPTION` | `10 px / 13 px` | Normal | `kern, liga` | Ribbon group captions and pane footers. |
 | `TYPE_NUMERIC` | `11 px / 14 px` | Normal | `kern, tnum` | Zoom percentage, page number, and counts. |
@@ -76,23 +75,21 @@ Enable OpenType kerning and tabular lining numerals (`kern = 1`, `tnum = 1`) via
 
 ## 5. Control Heights, Icon Scale, and Elevation
 
-Keep interactive controls aligned to a compact desktop height scale (`CTRL_XS` = 20 px, `CTRL_RIBBON_SM` = 22 px, `CTRL_SM` = 24 px, `CTRL_MD` = 34 px, `CTRL_RIBBON_LG` = 48 px) and a closed icon scale (`ICON_SM` = 13 px, `ICON_MD` = 14 px, `ICON_LG` = 18 px, `ICON_APP` = 22 px, `ICON_STENCIL` = 22 px).
+Keep interactive controls aligned to a compact desktop height scale (`CTRL_XS` = 20 px, `CTRL_SM` = 24 px, `TOOLBAR_BTN_SIZE` = 28 px, `CTRL_MD` = 34 px) and a closed icon scale (`ICON_SM` = 13 px, `ICON_MD` = 15 px, `ICON_APP` = 22 px, `ICON_STENCIL` = 22 px).
 
-Use two elevation tiers for chrome surfaces:
-- `shadow_ribbon_card()`: subtle 2-layer elevation lifting the white ribbon command card off `BACKGROUND`.
-- `shadow_popover()`: soft drop shadow on floating overlays such as the inline text editor.
+Use one elevation tier for floating chrome overlays:
+- `shadow_popover()`: soft drop shadow on floating overlays such as the Export dropdown menu and the inline text editor.
 
 ## 6. Workspace Shell Regions
 
-Keep the window structure fixed to six clear regions:
+Keep the window structure fixed to five clear regions:
 
-1. **Quick-Access Header (`QAT_HEIGHT` = 36 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), Quick Access icon buttons (`Save`, `Undo`, `Redo`), document name without file extension, `Properties` pane toggle, and primary `Export .vsdx` action.
-2. **Tabbed Ribbon (`TAB_BAR_HEIGHT` = 28 px, `RIBBON_CARD_HEIGHT` = 76 px):** `Home`, `Design`, and `View` tabs over an elevated rounded command card with `ribbon_divider()` separators and `TYPE_CAPTION` group labels.
-   Undo and Redo stay in the Quick-Access Header instead of repeating inside the `Home` tab.
-3. **Collapsible `Shapes` Stencil Pane (`SHAPES_RAIL_WIDTH` = 48 px default / `SHAPES_PANE_WIDTH` = 216 px expanded):** Opens collapsed by default as a slim Visio-style icon rail with an expand chevron and directly draggable icons for the four flowchart shapes (`Process`, `Decision`, `Subprocess`, `Start/End`) plus `Swimlane`, and expands to a labeled 2-column stencil grid when needed.
-4. **Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with optional inch/quarter-inch gridlines, optional top/left inch rulers (`RULER_THICKNESS` = 20 px), and floating Pan & Zoom minimap when enabled.
-5. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, using icon-first controls (`Change Shape` 4-icon strip, header icon actions for `Reset Position` / `Reset Connector` / `Delete Shape`, and icon buttons for Swimlane reorder/delete/insert) with hover tooltips.
-6. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
+1. **Unified Top Toolbar (`TOOLBAR_HEIGHT` = 44 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Grid`, `Ruler`), `Properties` pane toggle, and a primary `Export` dropdown menu (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `PNG .png`).
+   The native window titlebar displays `<Document Name> - Simpul`.
+2. **Collapsible `Shapes` Stencil Pane (`SHAPES_RAIL_WIDTH` = 48 px default / `SHAPES_PANE_WIDTH` = 216 px expanded):** Opens collapsed by default as a slim Visio-style icon rail with an expand chevron and directly draggable icons for the four flowchart shapes (`Process`, `Decision`, `Subprocess`, `Start/End`) plus `Swimlane`, and expands to a labeled 2-column stencil grid when needed.
+3. **Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with inch/quarter-inch gridlines (on by default), optional top/left inch rulers (`RULER_THICKNESS` = 20 px, off by default), and floating Pan & Zoom minimap when enabled.
+4. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, using icon-first controls (`Change Shape` 4-icon strip, header icon actions for `Reset Position` / `Reset Connector` / `Delete Shape`, and icon buttons for Swimlane reorder/delete/insert) with hover tooltips.
+5. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
 
 ### Canvas Pointer Cursors
 

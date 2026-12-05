@@ -5,7 +5,7 @@
 # Simpul
 
 Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
-It provides Visio-style direct manipulation and exports to `.json`, `.drawio`, and `.vsdx` with matching layout and styles.
+It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, `.png`, and `.json` with matching layout and styles.
 
 ## Architecture
 
@@ -113,7 +113,6 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 The following behaviors from the specification are not implemented yet:
 
 - Automatic layout ("Tidy") that rearranges unpinned steps while preserving pinned steps (Rule B7).
-- PDF export (Rule G5).
 - Dropping a shape directly onto an existing connector to split the connector into two lines.
 - Dynamic alignment guides and snapping to neighbor step centers and edges during drag.
 - `Ctrl` + drag to duplicate steps and arrow-key nudging of selected steps.

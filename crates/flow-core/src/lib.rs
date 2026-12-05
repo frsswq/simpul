@@ -24,6 +24,7 @@ pub use edits::{
     update_step_number, update_step_text,
 };
 pub use export::drawio::{read_drawio, write_drawio};
+pub use export::render::{RenderError, write_pdf, write_png, write_svg};
 pub use export::vsdx::{STARTER_VSDX, VsdxError, read_vsdx, write_vsdx, write_vsdx_with_starter};
 pub use geometry::{
     Frame, LaneBox, document_box, end_point, frame_of, line_label_point, line_path, logo_place,

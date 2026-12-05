@@ -64,9 +64,9 @@ fn next_allocated_number(flow: &Flow) -> String {
     (max_num + 1).to_string()
 }
 
-/// Highest existing step number + 1 for new Process steps; other shapes start unnumbered (toggleable).
+/// Highest existing step number + 1 for new Process and Decision steps; Subprocess starts unnumbered (toggleable).
 fn next_number(flow: &Flow, kind: StepKind) -> String {
-    if kind != StepKind::Process {
+    if !matches!(kind, StepKind::Process | StepKind::Decision) {
         return String::new();
     }
     next_allocated_number(flow)
@@ -147,7 +147,7 @@ pub fn renumber(flow: &Flow) -> Flow {
     let mut numbers: HashMap<&str, String> = HashMap::new();
     let mut counter = 0usize;
     for step in order {
-        let should_number = step.kind == StepKind::Process
+        let should_number = matches!(step.kind, StepKind::Process | StepKind::Decision)
             || (step.kind.allows_document() && !step.number.trim().is_empty());
         if should_number {
             counter += 1;

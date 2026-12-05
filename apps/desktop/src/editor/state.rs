@@ -19,7 +19,7 @@ pub(super) struct ChromeState {
     pub show_minimap: bool,
     pub show_rulers: bool,
     pub show_grid: bool,
-    pub ribbon_tab: RibbonTab,
+    pub toolbar_menu: ToolbarMenu,
     pub shapes_pane: PaneVisibility,
     pub properties_pane: PaneVisibility,
     pub status: Option<StatusMessage>,
@@ -29,9 +29,9 @@ impl Default for ChromeState {
     fn default() -> Self {
         Self {
             show_minimap: false,
-            show_rulers: true,
+            show_rulers: false,
             show_grid: true,
-            ribbon_tab: RibbonTab::Home,
+            toolbar_menu: ToolbarMenu::Closed,
             shapes_pane: PaneVisibility::Collapsed,
             properties_pane: PaneVisibility::Collapsed,
             status: Some(StatusMessage {
@@ -451,24 +451,20 @@ pub(super) struct StatusMessage {
     pub is_error: bool,
 }
 
-/// Active Visio-style ribbon tab.
+/// Explicit state of the top toolbar dropdown menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum RibbonTab {
+pub(super) enum ToolbarMenu {
     #[default]
-    Home,
-    Design,
-    View,
+    Closed,
+    Export,
 }
 
-impl RibbonTab {
-    pub(super) const ALL: [Self; 3] = [Self::Home, Self::Design, Self::View];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Home => "Home",
-            Self::Design => "Design",
-            Self::View => "View",
-        }
+impl ToolbarMenu {
+    pub(super) fn toggle_export(&mut self) {
+        *self = match *self {
+            Self::Closed => Self::Export,
+            Self::Export => Self::Closed,
+        };
     }
 }
 
