@@ -10,8 +10,30 @@ BINARY_PATH="$1"
 OUT_DIR="$2"
 ARCH="$3"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${4:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)}"
-VERSION="${VERSION:-0.1.0}"
+BASE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
+BASE_VERSION="${BASE_VERSION:-0.1.0}"
+BUILD_NUMBER=""
+
+if (( $# == 4 )) && [[ -n "$4" ]]; then
+    VERSION="$4"
+else
+    TAG="$(git -C "$ROOT" describe --tags --exact-match HEAD 2>/dev/null || true)"
+    if [[ "$TAG" == v* ]]; then
+        VERSION="${TAG#v}"
+    else
+        COUNT="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || true)"
+        SHA="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)"
+        if [[ -n "$COUNT" && -n "$SHA" ]]; then
+            BUILD_NUMBER="$COUNT"
+            VERSION="${BASE_VERSION}-b${COUNT}-${SHA}"
+        else
+            VERSION="$BASE_VERSION"
+        fi
+    fi
+fi
+
+SHORT_VERSION="${VERSION%%-*}"
+BUNDLE_VERSION="${BUILD_NUMBER:-$SHORT_VERSION}"
 
 if [[ ! -f "$BINARY_PATH" ]]; then
     echo "Missing binary: $BINARY_PATH" >&2
@@ -49,9 +71,9 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>${VERSION}</string>
+  <string>${SHORT_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
+  <string>${BUNDLE_VERSION}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
@@ -61,8 +83,10 @@ PLIST
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 
-ZIP_PATH="$OUT_DIR/Simpul-macos-${ARCH}.zip"
-DMG_PATH="$OUT_DIR/Simpul-macos-${ARCH}.dmg"
+ZIP_NAME="Simpul-${VERSION}-macos-${ARCH}.zip"
+DMG_NAME="Simpul-${VERSION}-macos-${ARCH}.dmg"
+ZIP_PATH="$OUT_DIR/$ZIP_NAME"
+DMG_PATH="$OUT_DIR/$DMG_NAME"
 rm -f "$ZIP_PATH" "$DMG_PATH"
 
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
@@ -71,9 +95,9 @@ DMG_STAGE="$STAGE_DIR/dmg"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/Simpul.app"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "Simpul" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+hdiutil create -volname "Simpul ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
 
 (
     cd "$OUT_DIR"
-    shasum -a 256 "Simpul-macos-${ARCH}.zip" "Simpul-macos-${ARCH}.dmg" > "SHA256SUMS-macos-${ARCH}.txt"
+    shasum -a 256 "$ZIP_NAME" "$DMG_NAME" > "SHA256SUMS-macos-${ARCH}.txt"
 )

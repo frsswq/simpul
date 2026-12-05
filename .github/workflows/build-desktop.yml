@@ -3,6 +3,7 @@ name: Build Desktop
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +25,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -46,8 +48,8 @@ jobs:
         with:
           name: simpul-windows-x64
           path: |
-            dist/simpul.exe
-            dist/Simpul-windows-x64.zip
+            dist/simpul-*.exe
+            dist/Simpul-*-windows-x64.zip
             dist/SHA256SUMS-windows-x64.txt
           if-no-files-found: error
 
@@ -67,6 +69,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -90,7 +93,7 @@ jobs:
         with:
           name: simpul-macos-${{ matrix.arch }}
           path: |
-            dist/Simpul-macos-${{ matrix.arch }}.zip
-            dist/Simpul-macos-${{ matrix.arch }}.dmg
+            dist/Simpul-*-macos-${{ matrix.arch }}.zip
+            dist/Simpul-*-macos-${{ matrix.arch }}.dmg
             dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
           if-no-files-found: error
