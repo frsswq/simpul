@@ -58,8 +58,6 @@ pub(super) struct RawConnect {
     pub from_sheet: usize,
     pub from_cell: String,
     pub to_sheet: usize,
-    pub to_cell: String,
-    pub to_part: usize,
 }
 
 pub(super) struct ParsedPage {
@@ -366,8 +364,6 @@ fn parse_page_contents(xml: &str) -> Result<(Vec<RawShape>, Vec<RawConnect>), Vs
                         from_sheet,
                         from_cell,
                         to_sheet,
-                        to_cell: attr_string(&e, b"ToCell").unwrap_or_default(),
-                        to_part: attr_usize(&e, b"ToPart").unwrap_or(0),
                     });
                 }
             }

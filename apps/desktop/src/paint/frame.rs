@@ -207,7 +207,7 @@ pub(super) fn paint_swimlane_overlays(
         ));
     }
 
-    // 2. Selected swimlane bold neutral-grey border + subtle bottom divider resize grip pill
+    // 2. Selected swimlane bold neutral-grey border (lane height is auto-computed from grid tracks)
     if let Some(sel_id) = selected_lane
         && let Some(lane) = frame.lanes.iter().find(|l| l.id == sel_id)
     {
@@ -217,25 +217,6 @@ pub(super) fn paint_swimlane_overlays(
             Corners::all(px(0.0)),
             gpui::transparent_black(),
             Edges::all(px(2.5)),
-            rgb(LANE_SELECTED),
-            BorderStyle::Solid,
-        ));
-
-        let mid = to_screen(
-            viewport,
-            camera,
-            Point::new(lane.rect.x + lane.rect.width / 2.0, lane.rect.bottom()),
-        );
-        let grip_w = px(32.0);
-        let grip_h = px(5.0);
-        window.paint_quad(quad(
-            Bounds::new(
-                point(mid.x - grip_w * 0.5, mid.y - grip_h * 0.5),
-                size(grip_w, grip_h),
-            ),
-            Corners::all(px(2.5)),
-            color_paper(),
-            Edges::all(px(1.5)),
             rgb(LANE_SELECTED),
             BorderStyle::Solid,
         ));

@@ -12,9 +12,10 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::geometry::{
-    document_box, end_point, frame_of, logo_place, number_box, route_all_lines, shows_number,
+    ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
+    logo_place, number_box_rect, shows_number,
 };
-use crate::model::{End, Flow, Point, Rect, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, Point, Rect, Side, StepKind};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE,
     PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT,
@@ -122,7 +123,8 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let doc_master = require_master(&masters, DOCUMENT_MASTER)?.clone();
     let connector_master = require_master(&masters, CONNECTOR_MASTER)?.clone();
 
-    let frame = frame_of(flow);
+    let layout = layout_flow(flow);
+    let frame = &layout.frame;
     let page_width = (frame.width + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
     let page_height = (frame.height + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
     let mut page = PageWriter::new(page_height, PAGE_MARGIN_PX);
@@ -163,6 +165,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let mut step_sheet_ids: Vec<usize> = Vec::with_capacity(flow.steps.len());
     let mut step_sheet_by_id: HashMap<&str, usize> = HashMap::with_capacity(flow.steps.len());
     let mut badge_sheet_ids: Vec<Option<usize>> = Vec::with_capacity(flow.steps.len());
+    let mut doc_back_sheet_ids: Vec<Option<usize>> = Vec::with_capacity(flow.steps.len());
     let mut doc_sheet_ids: Vec<Option<usize>> = Vec::with_capacity(flow.steps.len());
 
     for step in &flow.steps {
@@ -170,8 +173,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         step_sheet_ids.push(sid);
         step_sheet_by_id.insert(step.id.as_str(), sid);
         badge_sheet_ids.push(shows_number(step).then(&mut alloc));
-        doc_sheet_ids
-            .push((step.kind.allows_document() && step.document.is_some()).then(&mut alloc));
+        let has_doc = step.kind.allows_document() && step.document.is_some();
+        doc_back_sheet_ids
+            .push((has_doc && step.document_style == DocumentStyle::Multiple).then(&mut alloc));
+        doc_sheet_ids.push(has_doc.then(&mut alloc));
     }
 
     let mut line_sheet_ids: Vec<usize> = Vec::with_capacity(flow.lines.len());
@@ -199,6 +204,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             if let Some(bid) = badge_sheet_ids[idx] {
                 all_list_members.push(bid);
                 lane_members.entry(lsheet).or_default().push(bid);
+            }
+            if let Some(dbid) = doc_back_sheet_ids[idx] {
+                all_list_members.push(dbid);
+                lane_members.entry(lsheet).or_default().push(dbid);
             }
             if let Some(did) = doc_sheet_ids[idx] {
                 all_list_members.push(did);
@@ -365,18 +374,19 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     )?;
 
     // 5. Emit native Visio master shapes for steps (`Process`, `Decision`, `Subprocess`, `Start/End`).
-    let ends = connection_rows(flow);
+    let ends = connection_rows(flow, &layout);
     for (idx, step) in flow.steps.iter().enumerate() {
+        let Some(rect) = layout.step_rect(&step.id) else {
+            continue;
+        };
         let sid = step_sheet_ids[idx];
         let master = step_master(&masters, step.kind)?;
-        let local_step = Step {
-            x: 0.0,
-            y: 0.0,
-            ..step.clone()
-        };
-        let connections: Vec<Point> = ends
-            .get(step.id.as_str())
-            .map_or_default(|list| list.iter().map(|end| end_point(&local_step, end)).collect());
+        let local_rect = Rect::new(0.0, 0.0, rect.width, rect.height);
+        let connections: Vec<Point> = ends.get(step.id.as_str()).map_or_default(|list| {
+            list.iter()
+                .map(|&side| end_point_rect(local_rect, side))
+                .collect()
+        });
         let name = if step.number.is_empty() {
             format!("Step {}", step.id)
         } else {
@@ -393,6 +403,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         if let Some(bid) = badge_sheet_ids[idx] {
             callouts.push(bid);
         }
+        if let Some(dbid) = doc_back_sheet_ids[idx] {
+            callouts.push(dbid);
+        }
         if let Some(did) = doc_sheet_ids[idx] {
             callouts.push(did);
         }
@@ -400,17 +413,20 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             rel_clauses.push(format!("DEPENDSON(3,{})", sheet_refs(&callouts)));
         }
         let rel_str = (!rel_clauses.is_empty()).then(|| sum_depends(&rel_clauses));
-        let pinned_s = if step.pinned { "1" } else { "0" };
+        let col_s = step.col.to_string();
+        let track_s = step.track.to_string();
         let props = [
             ("StepId", step.id.as_str()),
             ("SimpulKind", kind_tag(step.kind)),
-            ("SimpulPinned", pinned_s),
+            ("SimpulCol", col_s.as_str()),
+            ("SimpulTrack", track_s.as_str()),
+            ("SimpulDocStyle", step.document_style.as_str()),
         ];
 
         page.master_shape(
             sid,
             master,
-            step.rect(),
+            rect,
             ShapeStyle {
                 fill: Some(PAPER),
                 line: Some(INK),
@@ -434,6 +450,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
 
     // 6. Emit callout-linked step number badges and native `Document` master callouts.
     for (idx, step) in flow.steps.iter().enumerate() {
+        let Some(rect) = layout.step_rect(&step.id) else {
+            continue;
+        };
         let sid = step_sheet_ids[idx];
         let lane_clause = lane_sheet_by_id.get(step.lane.as_str()).map(|lsheet| {
             format!("DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lsheet}!SheetRef())")
@@ -447,7 +466,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             let props = [("SimpulRole", "number"), ("ParentStepId", step.id.as_str())];
             page.box_shape(
                 bid,
-                number_box(step),
+                number_box_rect(rect),
                 ShapeStyle {
                     fill: Some(PAPER),
                     line: Some(INK),
@@ -469,6 +488,29 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             )?;
         }
 
+        if let Some(dbid) = doc_back_sheet_ids[idx] {
+            let props = [
+                ("SimpulRole", "document-back"),
+                ("ParentStepId", step.id.as_str()),
+            ];
+            page.master_shape(
+                dbid,
+                &doc_master,
+                document_stack_back_rect(rect),
+                ShapeStyle {
+                    fill: Some(PAPER),
+                    line: Some(INK),
+                    weight: STROKE,
+                    text: None,
+                    font: FONT,
+                    size: DOCUMENT_FONT_SIZE,
+                    relationships: Some(&callout_rel),
+                    props: &props,
+                    ..ShapeStyle::default()
+                },
+            )?;
+        }
+
         if let (Some(did), Some(document)) = (doc_sheet_ids[idx], step.document.as_deref()) {
             let props = [
                 ("SimpulRole", "document"),
@@ -477,7 +519,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             page.master_shape(
                 did,
                 &doc_master,
-                document_box(step),
+                document_box_rect(rect),
                 ShapeStyle {
                     fill: Some(PAPER),
                     line: Some(INK),
@@ -500,7 +542,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     }
 
     // 7. Emit native `Dynamic connector` shapes with glue and page-level crossing jumps.
-    let paths = route_all_lines(flow);
+    let paths = &layout.line_paths;
     for (index, line) in flow.lines.iter().enumerate() {
         let (Some(&from_sheet), Some(&to_sheet)) = (
             step_sheet_by_id.get(line.from.step.as_str()),
@@ -508,9 +550,14 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         ) else {
             continue;
         };
-        let row_of = |end: &End| -> usize {
-            ends.get(end.step.as_str())
-                .and_then(|list| list.iter().position(|known| same_end(known, end)))
+        let (from_side, to_side) = layout
+            .resolved_ends
+            .get(index)
+            .copied()
+            .unwrap_or((Side::Right, Side::Left));
+        let row_of = |step_id: &str, side: Side| -> usize {
+            ends.get(step_id)
+                .and_then(|list| list.iter().position(|&known| known == side))
                 .unwrap_or(0)
         };
         let same_lane_sheet = match (
@@ -526,19 +573,24 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             }
             None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
         };
-        let pinned_s = if line.pinned { "1" } else { "0" };
-        let props = [("LineId", line.id.as_str()), ("SimpulPinned", pinned_s)];
+        let mut props: Vec<(&str, &str)> = vec![("LineId", line.id.as_str())];
+        if let Some(side) = line.from.side {
+            props.push(("SimpulFromSide", side.as_str()));
+        }
+        if let Some(side) = line.to.side {
+            props.push(("SimpulToSide", side.as_str()));
+        }
 
         page.line(
             line_sheet_ids[index],
             &paths[index],
             Glue {
                 sheet: from_sheet,
-                row: row_of(&line.from),
+                row: row_of(&line.from.step, from_side),
             },
             Glue {
                 sheet: to_sheet,
-                row: row_of(&line.to),
+                row: row_of(&line.to.step, to_side),
             },
             &connector_master,
             line.label.as_deref(),
@@ -560,17 +612,21 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     zip_parts(&clean)
 }
 
-fn same_end(a: &End, b: &End) -> bool {
-    a.side == b.side && (a.at - b.at).abs() < 1e-6
-}
-
-fn connection_rows(flow: &Flow) -> HashMap<&str, Vec<&End>> {
-    let mut rows: HashMap<&str, Vec<&End>> = HashMap::new();
-    for line in &flow.lines {
-        for end in [&line.from, &line.to] {
-            let list = rows.entry(end.step.as_str()).or_default();
-            if !list.iter().any(|known| same_end(known, end)) {
-                list.push(end);
+fn connection_rows<'a>(flow: &'a Flow, layout: &ComputedLayout) -> HashMap<&'a str, Vec<Side>> {
+    let mut rows: HashMap<&'a str, Vec<Side>> = HashMap::new();
+    for (idx, line) in flow.lines.iter().enumerate() {
+        let (from_side, to_side) = layout
+            .resolved_ends
+            .get(idx)
+            .copied()
+            .unwrap_or((Side::Right, Side::Left));
+        for (step_id, side) in [
+            (line.from.step.as_str(), from_side),
+            (line.to.step.as_str(), to_side),
+        ] {
+            let list = rows.entry(step_id).or_default();
+            if !list.contains(&side) {
+                list.push(side);
             }
         }
     }

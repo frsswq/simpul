@@ -1,11 +1,40 @@
-//! Frame, lane, step, document, and connector geometry calculations.
+//! Deterministic grid layout projection: frames, columns, tracks, step rects, documents,
+//! and obstacle-avoiding orthogonal connector paths.
 
 use std::collections::HashMap;
 
+use crate::edits::resolve_all_line_sides;
 use crate::logo::Logo;
-use crate::model::{End, Flow, Line, Point, Rect, Side, Step};
-use crate::route::{OccupiedSegment, orthogonal_path, path_through, route_orthogonal_avoiding};
+use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step};
+use crate::route::{OccupiedSegment, orthogonal_path, route_orthogonal_avoiding};
 use crate::template::template_for;
+
+/// Canonical grid cell width matching Process/Decision/Subprocess shapes.
+pub const CELL_WIDTH: f64 = 120.0;
+/// Canonical grid cell height matching Process/Decision/Subprocess shapes.
+pub const CELL_HEIGHT: f64 = 80.0;
+/// Default horizontal corridor gap between adjacent grid columns.
+pub const COL_GAP: f64 = 80.0;
+/// Wider corridor gap after a column that contains a bottom-right document callout.
+pub const COL_GAP_WITH_DOC: f64 = 96.0;
+/// Default vertical corridor gap between stacked tracks inside a swimlane.
+pub const TRACK_GAP: f64 = 56.0;
+/// Wider vertical corridor gap below a track that contains a document callout.
+pub const TRACK_GAP_WITH_DOC: f64 = 68.0;
+/// Top padding inside each swimlane above track 0.
+pub const LANE_PAD_TOP: f64 = 36.0;
+/// Bottom padding inside each swimlane below its lowest track.
+pub const LANE_PAD_BOTTOM: f64 = 36.0;
+/// Bottom padding inside a swimlane whose lowest track contains a document callout.
+pub const LANE_PAD_BOTTOM_WITH_DOC: f64 = 52.0;
+/// Left inset from the swimlane header edge to column 0.
+pub const BODY_PAD_LEFT: f64 = 48.0;
+/// Attached document callout box width and height.
+pub const DOC_WIDTH: f64 = 88.0;
+pub const DOC_HEIGHT: f64 = 50.0;
+/// Offset of the back sheet for stacked multi-document callouts.
+pub const DOC_STACK_DX: f64 = 4.0;
+pub const DOC_STACK_DY: f64 = -4.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaneBox {
@@ -25,6 +54,145 @@ pub struct Frame {
     pub lanes: Vec<LaneBox>,
 }
 
+/// Geometry of one global column in the grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnBand {
+    pub col: u16,
+    pub x: f64,
+    pub width: f64,
+    pub gap_after: f64,
+}
+
+impl ColumnBand {
+    pub fn right(self) -> f64 {
+        self.x + self.width
+    }
+
+    pub fn center_x(self) -> f64 {
+        self.x + self.width / 2.0
+    }
+}
+
+/// Computed vertical layout of one swimlane, including its internal tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneLayout {
+    pub id: String,
+    pub name: String,
+    pub rect: Rect,
+    pub header: Rect,
+    /// Top Y coordinate of each 80 px track band inside this lane.
+    pub track_ys: Vec<f64>,
+}
+
+/// Full deterministic pixel projection of a grid `Flow`.
+///
+/// The desktop canvas, `.drawio` exporter, `.vsdx` exporter, and SVG/PDF/PNG renderer all
+/// consume this layout so every surface stays pixel-identical.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComputedLayout {
+    pub frame: Frame,
+    pub columns: Vec<ColumnBand>,
+    pub lanes: Vec<LaneLayout>,
+    pub step_rects: HashMap<String, Rect>,
+    pub resolved_ends: Vec<(Side, Side)>,
+    pub line_paths: Vec<Vec<Point>>,
+}
+
+impl ComputedLayout {
+    /// Look up the computed bounding box of `step_id`.
+    pub fn step_rect(&self, step_id: &str) -> Option<Rect> {
+        self.step_rects.get(step_id).copied()
+    }
+
+    /// Number of occupied columns (0 if the flow has no steps).
+    pub fn col_count(&self) -> u16 {
+        self.columns.len() as u16
+    }
+
+    /// X coordinate of column `col`, including virtual trailing columns beyond `self.columns`.
+    pub fn col_x(&self, flow: &Flow, col: u16) -> f64 {
+        if let Some(band) = self.columns.get(usize::from(col)) {
+            return band.x;
+        }
+        let spec = template_for(&flow.template).frame;
+        if let Some(last) = self.columns.last() {
+            let extra = u32::from(col).saturating_sub(u32::from(last.col));
+            if extra == 0 {
+                last.x
+            } else {
+                last.x + last.width + last.gap_after + f64::from(extra - 1) * (CELL_WIDTH + COL_GAP)
+            }
+        } else {
+            spec.lane_header_width + BODY_PAD_LEFT + f64::from(col) * (CELL_WIDTH + COL_GAP)
+        }
+    }
+
+    /// Bounding rectangle of the 120 x 80 cell at `(lane_id, track, col)`.
+    ///
+    /// Supports virtual trailing columns (`col >= columns.len()`) for interactive grid editing.
+    pub fn cell_rect(&self, flow: &Flow, lane_id: &str, track: u16, col: u16) -> Option<Rect> {
+        let lane = self.lanes.iter().find(|l| l.id == lane_id)?;
+        let y = lane.track_ys.get(usize::from(track)).copied()?;
+        let x = self.col_x(flow, col);
+        Some(Rect::new(x, y, CELL_WIDTH, CELL_HEIGHT))
+    }
+
+    /// Compute the grid slot under `world_pt`, or `None` if outside the swimlane body.
+    pub fn slot_at_point(
+        &self,
+        flow: &Flow,
+        world_pt: Point,
+        max_visible_cols: u16,
+    ) -> Option<GridSlot> {
+        let spec = template_for(&flow.template).frame;
+        let first_lane = self.lanes.first()?;
+        let last_lane = self.lanes.last()?;
+        if world_pt.x < spec.lane_header_width
+            || world_pt.y < first_lane.rect.y
+            || world_pt.y > last_lane.rect.bottom()
+        {
+            return None;
+        }
+
+        let lane = self
+            .lanes
+            .iter()
+            .find(|l| world_pt.y >= l.rect.y && world_pt.y <= l.rect.bottom())
+            .or_else(|| self.lanes.last())?;
+
+        // Choose nearest existing track inside this lane.
+        let mut best_track = 0u16;
+        let mut best_dy = f64::INFINITY;
+        for (idx, &ty) in lane.track_ys.iter().enumerate() {
+            let cy = ty + CELL_HEIGHT / 2.0;
+            let dy = (world_pt.y - cy).abs();
+            if dy < best_dy {
+                best_dy = dy;
+                best_track = idx as u16;
+            }
+        }
+
+        // Choose nearest column up to `max_visible_cols`.
+        let visible = max_visible_cols.max(self.col_count()).max(1);
+        let mut best_col = 0u16;
+        let mut best_dx = f64::INFINITY;
+        for c in 0..visible {
+            let cx = self.col_x(flow, c) + CELL_WIDTH / 2.0;
+            let dx = (world_pt.x - cx).abs();
+            if dx < best_dx {
+                best_dx = dx;
+                best_col = c;
+            }
+        }
+
+        Some(GridSlot {
+            lane: lane.id.clone(),
+            track: best_track,
+            col: best_col,
+        })
+    }
+}
+
 pub fn step_by_id(flow: &Flow) -> HashMap<&str, &Step> {
     flow.steps
         .iter()
@@ -32,71 +200,69 @@ pub fn step_by_id(flow: &Flow) -> HashMap<&str, &Step> {
         .collect()
 }
 
-/// Page coordinates of a line end on a step.
-pub fn end_point(step: &Step, end: &End) -> Point {
-    match end.side {
-        Side::Left => Point::new(step.x, step.y + step.height * end.at),
-        Side::Right => Point::new(step.x + step.width, step.y + step.height * end.at),
-        Side::Top => Point::new(step.x + step.width * end.at, step.y),
-        Side::Bottom => Point::new(step.x + step.width * end.at, step.y + step.height),
+/// Page coordinates of the midpoint connection port on `side` of `rect`.
+pub fn end_point_rect(rect: Rect, side: Side) -> Point {
+    match side {
+        Side::Left => Point::new(rect.x, rect.y + rect.height / 2.0),
+        Side::Right => Point::new(rect.right(), rect.y + rect.height / 2.0),
+        Side::Top => Point::new(rect.x + rect.width / 2.0, rect.y),
+        Side::Bottom => Point::new(rect.x + rect.width / 2.0, rect.bottom()),
     }
 }
 
-/// Full orthogonal polyline of a single line (without obstacle context).
-pub fn line_path<S: std::hash::BuildHasher>(
-    line: &Line,
-    steps: &HashMap<&str, &Step, S>,
-) -> Vec<Point> {
-    let Some(from) = steps.get(line.from.step.as_str()) else {
-        return Vec::new();
-    };
-    let Some(to) = steps.get(line.to.step.as_str()) else {
-        return Vec::new();
-    };
-    let a = end_point(from, &line.from);
-    let b = end_point(to, &line.to);
-    if line.via.is_empty() {
-        orthogonal_path(a, line.from.side, b, line.to.side, None)
+/// Document box (88 x 50 px) overlapping the bottom-right corner of a step rectangle.
+pub fn document_box_rect(step_rect: Rect) -> Rect {
+    Rect::new(
+        step_rect.x + step_rect.width - DOC_WIDTH / 3.0,
+        step_rect.y + step_rect.height - DOC_HEIGHT / 3.0,
+        DOC_WIDTH,
+        DOC_HEIGHT,
+    )
+}
+
+/// Back sheet box for a stacked multi-document callout (`DocumentStyle::Multiple`).
+pub fn document_stack_back_rect(step_rect: Rect) -> Rect {
+    let front = document_box_rect(step_rect);
+    Rect::new(
+        front.x + DOC_STACK_DX,
+        front.y + DOC_STACK_DY,
+        front.width,
+        front.height,
+    )
+}
+
+/// True when a step displays its top-left number badge (toggleable on Process, Decision, Subprocess).
+pub fn shows_number(step: &Step) -> bool {
+    step.kind.allows_document() && !step.number.trim().is_empty()
+}
+
+/// Visual bottom coordinate of a step rectangle, including any attached document callout.
+pub fn step_visual_bottom_rect(step: &Step, step_rect: Rect) -> f64 {
+    let base = step_rect.bottom();
+    if step.kind.allows_document() && step.document.is_some() {
+        base.max(document_box_rect(step_rect).bottom())
     } else {
-        path_through(a, line.from.side, &line.via, b, line.to.side)
+        base
     }
 }
 
-/// Route all lines in `flow` sequentially with obstacle avoidance around steps and
-/// shared-track separation against earlier lines.
-///
-/// The editor, `.drawio` exporter, and `.vsdx` exporter all call this so all three show
-/// identical obstacle-free paths.
-pub fn route_all_lines(flow: &Flow) -> Vec<Vec<Point>> {
-    let steps = step_by_id(flow);
-    let obstacles: Vec<Rect> = flow.steps.iter().map(Step::rect).collect();
-    let mut occupied: Vec<OccupiedSegment> = Vec::new();
-    let mut paths: Vec<Vec<Point>> = Vec::with_capacity(flow.lines.len());
-
-    for line in &flow.lines {
-        let path = if let (Some(from), Some(to)) = (
-            steps.get(line.from.step.as_str()),
-            steps.get(line.to.step.as_str()),
-        ) {
-            let a = end_point(from, &line.from);
-            let b = end_point(to, &line.to);
-            if line.via.is_empty() {
-                route_orthogonal_avoiding(a, line.from.side, b, line.to.side, &obstacles, &occupied)
-            } else {
-                path_through(a, line.from.side, &line.via, b, line.to.side)
-            }
-        } else {
-            Vec::new()
-        };
-
-        for pair in path.windows(2) {
-            if let Some(seg) = OccupiedSegment::from_points(pair[0], pair[1]) {
-                occupied.push(seg);
-            }
+/// Visual right coordinate of a step rectangle, including any attached document callout.
+pub fn step_visual_right_rect(step: &Step, step_rect: Rect) -> f64 {
+    let base = step_rect.right();
+    if step.kind.allows_document() && step.document.is_some() {
+        let mut right = base.max(document_box_rect(step_rect).right());
+        if step.document_style == DocumentStyle::Multiple {
+            right = right.max(document_stack_back_rect(step_rect).right());
         }
-        paths.push(path);
+        right
+    } else {
+        base
     }
-    paths
+}
+
+/// Top-left number box (16 x 14 px) of a numbered step rectangle.
+pub const fn number_box_rect(step_rect: Rect) -> Rect {
+    Rect::new(step_rect.x, step_rect.y, 16.0, 14.0)
 }
 
 /// Position of a line label a little way along the first segment (max 24 px or half segment).
@@ -111,38 +277,6 @@ pub fn line_label_point(points: &[Point]) -> Option<Point> {
         a.x + ((b.x - a.x) / denom) * along,
         a.y + ((b.y - a.y) / denom) * along,
     ))
-}
-
-/// Document box (88 x 50 px) overlapping the bottom-right corner of a step.
-pub fn document_box(step: &Step) -> Rect {
-    let width = 88.0;
-    let height = 50.0;
-    Rect::new(
-        step.x + step.width - width / 3.0,
-        step.y + step.height - height / 3.0,
-        width,
-        height,
-    )
-}
-
-/// True when a step displays its top-left number badge (toggleable on Process, Decision, Subprocess).
-pub fn shows_number(step: &Step) -> bool {
-    step.kind.allows_document() && !step.number.trim().is_empty()
-}
-
-/// Visual bottom coordinate of `step`, including its attached document callout when present.
-pub fn step_visual_bottom(step: &Step) -> f64 {
-    let base = step.y + step.height;
-    if step.kind.allows_document() && step.document.is_some() {
-        base.max(document_box(step).bottom())
-    } else {
-        base
-    }
-}
-
-/// Top-left number box (16 x 14 px) of a process step.
-pub const fn number_box(step: &Step) -> Rect {
-    Rect::new(step.x, step.y, 16.0, 14.0)
 }
 
 /// Logo bounding box centered inside `box_rect` with a 12 px margin.
@@ -160,60 +294,13 @@ pub fn logo_place(box_rect: Rect, logo: &Logo) -> Rect {
     )
 }
 
-/// Compute the full template frame (title bar, logo box, code box, and stacked lanes).
-pub fn frame_of(flow: &Flow) -> Frame {
-    let spec = template_for(&flow.template).frame;
-    let routed = route_all_lines(flow);
-
-    let mut right = spec.lane_header_width + 400.0;
-    for step in &flow.steps {
-        right = right.max(step.x + step.width);
-        if step.kind.allows_document() && step.document.is_some() {
-            let doc = document_box(step);
-            right = right.max(doc.right());
-        }
-    }
-    for path in &routed {
-        for point in path {
-            right = right.max(point.x);
-        }
-    }
-
-    let width = right + spec.margin;
-    let mut y = spec.title_height + spec.gap;
-    let mut lanes = Vec::with_capacity(flow.lanes.len());
-    for lane in &flow.lanes {
-        lanes.push(LaneBox {
-            id: lane.id.clone(),
-            name: lane.name.clone(),
-            rect: Rect::new(0.0, y, width, lane.height),
-            header: Rect::new(0.0, y, spec.lane_header_width, lane.height),
-        });
-        y += lane.height;
-    }
-
-    Frame {
-        width,
-        height: y,
-        title: Rect::new(0.0, 0.0, width, spec.title_height),
-        logo: Rect::new(0.0, 0.0, spec.logo_width, spec.title_height),
-        code: Rect::new(
-            width - spec.code_width,
-            0.0,
-            spec.code_width,
-            spec.title_height,
-        ),
-        lanes,
-    }
-}
-
-/// Return the side of `step` closest to `point`.
-pub fn nearest_side(step: &Step, point: Point) -> Side {
+/// Return the side of `rect` closest to `point`.
+pub fn nearest_side_rect(rect: Rect, point: Point) -> Side {
     let distances = [
-        (Side::Left, (point.x - step.x).abs()),
-        (Side::Right, (step.x + step.width - point.x).abs()),
-        (Side::Top, (point.y - step.y).abs()),
-        (Side::Bottom, (step.y + step.height - point.y).abs()),
+        (Side::Left, (point.x - rect.x).abs()),
+        (Side::Right, (rect.right() - point.x).abs()),
+        (Side::Top, (point.y - rect.y).abs()),
+        (Side::Bottom, (rect.bottom() - point.y).abs()),
     ];
     let mut best = distances[0];
     for candidate in &distances[1..] {
@@ -222,4 +309,229 @@ pub fn nearest_side(step: &Step, point: Point) -> Side {
         }
     }
     best.0
+}
+
+/// Compute the complete deterministic layout and routed connectors for `flow`.
+pub fn layout_flow(flow: &Flow) -> ComputedLayout {
+    let spec = template_for(&flow.template).frame;
+
+    // 1. Determine occupied columns and whether each column holds a document callout.
+    let col_count = flow
+        .steps
+        .iter()
+        .map(|s| usize::from(s.col) + 1)
+        .max()
+        .unwrap_or(0);
+    let mut col_has_doc = vec![false; col_count];
+    for step in &flow.steps {
+        if step.kind.allows_document()
+            && step.document.is_some()
+            && let Some(flag) = col_has_doc.get_mut(usize::from(step.col))
+        {
+            *flag = true;
+        }
+    }
+
+    let mut columns = Vec::with_capacity(col_count);
+    let mut cur_x = spec.lane_header_width + BODY_PAD_LEFT;
+    for (idx, &has_doc) in col_has_doc.iter().enumerate() {
+        let gap_after = if has_doc { COL_GAP_WITH_DOC } else { COL_GAP };
+        columns.push(ColumnBand {
+            col: idx as u16,
+            x: cur_x,
+            width: CELL_WIDTH,
+            gap_after,
+        });
+        cur_x += CELL_WIDTH + gap_after;
+    }
+
+    // 2. Determine track counts and document presence per (lane, track).
+    let mut lane_track_counts: HashMap<&str, usize> =
+        flow.lanes.iter().map(|l| (l.id.as_str(), 1usize)).collect();
+    let mut track_has_doc: HashMap<(&str, usize), bool> = HashMap::new();
+    for step in &flow.steps {
+        let count = lane_track_counts.entry(step.lane.as_str()).or_insert(1);
+        *count = (*count).max(usize::from(step.track) + 1);
+        if step.kind.allows_document() && step.document.is_some() {
+            track_has_doc.insert((step.lane.as_str(), usize::from(step.track)), true);
+        }
+    }
+
+    let mut cur_y = spec.title_height + spec.gap;
+    let mut lanes_layout = Vec::with_capacity(flow.lanes.len());
+    let mut lane_index_map: HashMap<&str, usize> = HashMap::with_capacity(flow.lanes.len());
+    for (idx, lane) in flow.lanes.iter().enumerate() {
+        lane_index_map.insert(lane.id.as_str(), idx);
+        let t_count = lane_track_counts
+            .get(lane.id.as_str())
+            .copied()
+            .unwrap_or(1)
+            .max(1);
+        let mut track_ys = Vec::with_capacity(t_count);
+        let mut y_inner = cur_y + LANE_PAD_TOP;
+        for t in 0..t_count {
+            track_ys.push(y_inner);
+            let has_doc = track_has_doc
+                .get(&(lane.id.as_str(), t))
+                .copied()
+                .unwrap_or(false);
+            if t + 1 < t_count {
+                let gap = if has_doc {
+                    TRACK_GAP_WITH_DOC
+                } else {
+                    TRACK_GAP
+                };
+                y_inner += CELL_HEIGHT + gap;
+            } else {
+                let pad_bottom = if has_doc {
+                    LANE_PAD_BOTTOM_WITH_DOC
+                } else {
+                    LANE_PAD_BOTTOM
+                };
+                y_inner += CELL_HEIGHT + pad_bottom;
+            }
+        }
+        let lane_height = (y_inner - cur_y).max(spec.lane_height);
+        lanes_layout.push(LaneLayout {
+            id: lane.id.clone(),
+            name: lane.name.clone(),
+            rect: Rect::new(0.0, cur_y, 0.0, lane_height),
+            header: Rect::new(0.0, cur_y, spec.lane_header_width, lane_height),
+            track_ys,
+        });
+        cur_y += lane_height;
+    }
+
+    // 3. Place each step centered inside its `(lane, track, col)` cell.
+    let mut step_rects = HashMap::with_capacity(flow.steps.len());
+    for step in &flow.steps {
+        let Some(&l_idx) = lane_index_map.get(step.lane.as_str()) else {
+            continue;
+        };
+        let Some(col_band) = columns.get(usize::from(step.col)) else {
+            continue;
+        };
+        let Some(&track_y) = lanes_layout[l_idx].track_ys.get(usize::from(step.track)) else {
+            continue;
+        };
+        let (w, h) = step.kind.default_size();
+        let x = col_band.x + (CELL_WIDTH - w) / 2.0;
+        let y = track_y + (CELL_HEIGHT - h) / 2.0;
+        step_rects.insert(step.id.clone(), Rect::new(x, y, w, h));
+    }
+
+    // 4. Resolve connector ports and route all connectors with obstacle avoidance.
+    let resolved_ends = resolve_all_line_sides(flow);
+    let obstacles: Vec<Rect> = flow
+        .steps
+        .iter()
+        .filter_map(|s| step_rects.get(&s.id).copied())
+        .collect();
+    let mut occupied: Vec<OccupiedSegment> = Vec::new();
+    let mut line_paths: Vec<Vec<Point>> = Vec::with_capacity(flow.lines.len());
+
+    for (idx, line) in flow.lines.iter().enumerate() {
+        let (from_side, to_side) = resolved_ends
+            .get(idx)
+            .copied()
+            .unwrap_or((Side::Right, Side::Left));
+        let path = if let (Some(&from_rect), Some(&to_rect)) = (
+            step_rects.get(&line.from.step),
+            step_rects.get(&line.to.step),
+        ) {
+            let a = end_point_rect(from_rect, from_side);
+            let b = end_point_rect(to_rect, to_side);
+            route_orthogonal_avoiding(a, from_side, b, to_side, &obstacles, &occupied)
+        } else {
+            Vec::new()
+        };
+
+        for pair in path.windows(2) {
+            if let Some(seg) = OccupiedSegment::from_points(pair[0], pair[1]) {
+                occupied.push(seg);
+            }
+        }
+        line_paths.push(path);
+    }
+
+    // 5. Compute tight frame width covering all steps, document callouts, and routed paths
+    // (minimum 4 grid columns wide on an empty sheet so initial empty cells stay inside the frame).
+    let min_empty_right = spec.lane_header_width + BODY_PAD_LEFT + 4.0 * CELL_WIDTH + 3.0 * COL_GAP;
+    let mut right = if flow.steps.is_empty() {
+        min_empty_right
+    } else {
+        spec.lane_header_width + 400.0
+    };
+    for step in &flow.steps {
+        if let Some(&rect) = step_rects.get(&step.id) {
+            right = right.max(step_visual_right_rect(step, rect));
+        }
+    }
+    for path in &line_paths {
+        for point in path {
+            right = right.max(point.x);
+        }
+    }
+    let width = right + spec.margin;
+
+    let mut frame_lanes = Vec::with_capacity(lanes_layout.len());
+    for lane in &mut lanes_layout {
+        lane.rect.width = width;
+        frame_lanes.push(LaneBox {
+            id: lane.id.clone(),
+            name: lane.name.clone(),
+            rect: lane.rect,
+            header: lane.header,
+        });
+    }
+
+    let frame = Frame {
+        width,
+        height: cur_y,
+        title: Rect::new(0.0, 0.0, width, spec.title_height),
+        logo: Rect::new(0.0, 0.0, spec.logo_width, spec.title_height),
+        code: Rect::new(
+            width - spec.code_width,
+            0.0,
+            spec.code_width,
+            spec.title_height,
+        ),
+        lanes: frame_lanes,
+    };
+
+    ComputedLayout {
+        frame,
+        columns,
+        lanes: lanes_layout,
+        step_rects,
+        resolved_ends,
+        line_paths,
+    }
+}
+
+/// Convenience wrapper returning only the computed frame for `flow`.
+pub fn frame_of(flow: &Flow) -> Frame {
+    layout_flow(flow).frame
+}
+
+/// Convenience wrapper returning all routed orthogonal polylines for `flow`.
+pub fn route_all_lines(flow: &Flow) -> Vec<Vec<Point>> {
+    layout_flow(flow).line_paths
+}
+
+/// Simple orthogonal polyline for a single line without obstacle context.
+pub fn line_path_in_layout(
+    line: &Line,
+    resolved: (Side, Side),
+    layout: &ComputedLayout,
+) -> Vec<Point> {
+    let Some(from_rect) = layout.step_rect(&line.from.step) else {
+        return Vec::new();
+    };
+    let Some(to_rect) = layout.step_rect(&line.to.step) else {
+        return Vec::new();
+    };
+    let a = end_point_rect(from_rect, resolved.0);
+    let b = end_point_rect(to_rect, resolved.1);
+    orthogonal_path(a, resolved.0, b, resolved.1, None)
 }

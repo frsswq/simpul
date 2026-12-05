@@ -1,4 +1,5 @@
-//! Custom GPUI `canvas()` painting routines for the swimlane flowchart viewport and minimap.
+//! Custom GPUI `canvas()` painting routines for the strict-grid swimlane flowchart viewport
+//! and minimap.
 
 mod connectors;
 mod frame;
@@ -8,8 +9,8 @@ mod shapes;
 use std::collections::HashSet;
 
 use flow_core::{
-    Flow, Frame, Point, Rect, Side, StepKind, frame_of, line_hops, route_all_lines, step_by_id,
-    template_for,
+    ComputedLayout, Flow, Frame, GridSlot, Point, Rect, Side, StepKind, layout_flow, line_hops,
+    step_by_id, template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
@@ -19,8 +20,11 @@ use gpui::{
 
 use self::connectors::{paint_connector, paint_preview_line};
 use self::frame::{paint_frame, paint_swimlane_overlays};
-use self::rulers::{paint_page_sheet, paint_rulers};
-use self::shapes::{StepPaintFlags, paint_autoconnect, paint_shape_outline, paint_step};
+use self::rulers::{
+    paint_connect_source_ring, paint_grid_cursor, paint_grid_slots, paint_page_sheet,
+    paint_slot_drop_preview,
+};
+use self::shapes::{StepPaintFlags, paint_autoconnect, paint_step};
 use crate::camera::{Camera, snap_px};
 use crate::theme;
 
@@ -56,27 +60,34 @@ pub fn color_muted_border() -> Hsla {
     rgb(theme::PAGE_BORDER).into()
 }
 
+/// Preview of a snapped grid slot drop target during step move or palette drag.
+#[derive(Debug, Clone)]
+pub struct SlotDropPreview {
+    pub slot: GridSlot,
+    pub kind: Option<StepKind>,
+    pub is_swap: bool,
+}
+
 /// Snapshot of editor overlay state painted onto the canvas in one pass.
 pub struct CanvasPaintState<'a> {
     pub flow: &'a Flow,
     pub camera: Camera,
     pub selection: &'a HashSet<String>,
     pub selected_lane: Option<&'a str>,
+    pub cursor_slot: Option<&'a GridSlot>,
     pub active_container_lanes: &'a HashSet<String>,
     pub dragging_over_lane: bool,
     pub lane_insert_index: Option<usize>,
-    pub drag_ruler_bounds: Option<Rect>,
     pub editing_step: Option<&'a str>,
     pub editing_lane: Option<&'a str>,
     pub hovered_step: Option<&'a str>,
     pub hovered_arrow: Option<(&'a str, Side)>,
     pub autoconnect_target: Option<&'a str>,
+    pub connect_source_step: Option<&'a str>,
     pub connection_preview: Option<ConnectionPreview>,
     pub marquee_world: Option<Rect>,
-    pub palette_ghost: Option<(StepKind, Point)>,
-    pub live_bend_drag: Option<(&'a str, Vec<Point>)>,
+    pub slot_drop_preview: Option<SlotDropPreview>,
     pub show_minimap: bool,
-    pub show_rulers: bool,
     pub show_grid: bool,
 }
 
@@ -167,38 +178,50 @@ pub(super) fn rect_to_screen(
     )
 }
 
-/// Paint the entire flowchart canvas, including elevated page sheet, rulers, template frame,
-/// swimlane highlights, shapes, connectors, overlays, and minimap.
+/// Paint the entire strict-grid flowchart canvas, including elevated page sheet, template frame,
+/// cell slot outlines, column headers, swimlane highlights, connectors, shapes, overlays, and minimap.
 pub fn paint_canvas(
     viewport: Bounds<Pixels>,
     state: &CanvasPaintState<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let frame = frame_of(state.flow);
+    let layout = layout_flow(state.flow);
+    let frame = &layout.frame;
     let template = template_for(&state.flow.template);
 
-    // 1. Neutral Visio pasteboard and elevated white page sheet with optional graph gridlines
+    // 1. Neutral pasteboard and elevated white page sheet
     window.paint_quad(fill(viewport, color_canvas_bg()));
-    paint_page_sheet(viewport, state.camera, &frame, state.show_grid, window);
+    paint_page_sheet(viewport, state.camera, &layout, window);
 
     // 2. Template frame (title bar, logo box, vector logo, code, swimlanes, vertical headers)
     paint_frame(
         viewport,
         state.camera,
         state.flow,
-        &frame,
+        frame,
         template,
         state.editing_lane,
         window,
         cx,
     );
 
-    // 3. Visio swimlane highlights (owning/target green border, selected grey border, insertion bar)
+    // 3. Strict grid cell outlines and interactive column headers (`+` / `Col N` / `x`)
+    paint_grid_slots(
+        viewport,
+        state.camera,
+        state.flow,
+        &layout,
+        state.show_grid,
+        window,
+        cx,
+    );
+
+    // 4. Swimlane highlights (owning/target green border, selected grey border, insertion bar)
     paint_swimlane_overlays(
         viewport,
         state.camera,
-        &frame,
+        frame,
         state.selected_lane,
         state.active_container_lanes,
         state.dragging_over_lane,
@@ -206,19 +229,21 @@ pub fn paint_canvas(
         window,
     );
 
-    // 4. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, labels, and grips
+    // 5. Active grid cell cursor highlight
+    paint_grid_cursor(
+        viewport,
+        state.camera,
+        state.flow,
+        &layout,
+        state.cursor_slot,
+        window,
+        cx,
+    );
+
+    // 6. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, and labels
     let steps_map = step_by_id(state.flow);
-    let mut paths = route_all_lines(state.flow);
-    if let Some((drag_id, ref drag_path)) = state.live_bend_drag
-        && let Some(idx) = state.flow.lines.iter().position(|l| l.id == drag_id)
-    {
-        paths[idx].clone_from(drag_path);
-    }
-    let hops = if state.live_bend_drag.is_some() {
-        vec![Vec::new(); paths.len()]
-    } else {
-        line_hops(&paths)
-    };
+    let paths = &layout.line_paths;
+    let hops = line_hops(paths);
 
     for (index, line) in state.flow.lines.iter().enumerate() {
         let selected = state.selection.contains(&line.id);
@@ -234,8 +259,11 @@ pub fn paint_canvas(
         );
     }
 
-    // 5. Steps (shapes, text, number boxes, documents, selection handles, connection points, pins)
+    // 7. Steps (canonical shapes, text, number boxes, single/stacked documents, connection ports)
     for step in &state.flow.steps {
+        let Some(rect) = layout.step_rect(&step.id) else {
+            continue;
+        };
         let selected = state.selection.contains(&step.id);
         let editing = state.editing_step == Some(step.id.as_str());
         let is_target = state.autoconnect_target == Some(step.id.as_str())
@@ -246,12 +274,14 @@ pub fn paint_canvas(
                 == Some(step.id.as_str());
         let show_ports = selected
             || state.hovered_step == Some(step.id.as_str())
-            || state.connection_preview.is_some();
+            || state.connection_preview.is_some()
+            || state.connect_source_step.is_some();
 
         paint_step(
             viewport,
             state.camera,
             step,
+            rect,
             StepPaintFlags {
                 selected,
                 editing,
@@ -261,12 +291,18 @@ pub fn paint_canvas(
             window,
             cx,
         );
+
+        if state.connect_source_step == Some(step.id.as_str()) {
+            paint_connect_source_ring(viewport, state.camera, rect, window);
+        }
     }
 
-    // 6. AutoConnect hover arrows (available sides only) and 4-shape mini menu
-    if let Some(hovered_id) = state.hovered_step
+    // 8. AutoConnect hover arrows (available sides only) and 4-shape mini menu
+    if state.connect_source_step.is_none()
+        && let Some(hovered_id) = state.hovered_step
         && state.editing_step != Some(hovered_id)
         && let Some(step) = steps_map.get(hovered_id)
+        && let Some(step_rect) = layout.step_rect(hovered_id)
     {
         let active_side = state
             .hovered_arrow
@@ -275,34 +311,35 @@ pub fn paint_canvas(
             viewport,
             state.camera,
             state.flow,
+            &layout,
             step,
+            step_rect,
             active_side,
             window,
         );
     }
 
-    // 7. Live connection drag preview
+    // 9. Live connection drag preview
     if let Some(ref preview) = state.connection_preview {
         paint_preview_line(viewport, state.camera, &preview.path, window);
     }
 
-    // 8. Palette drag ghost preview
-    if let Some((kind, world_center)) = state.palette_ghost {
-        let (w, h) = kind.default_size();
-        let rect = Rect::new(world_center.x - w / 2.0, world_center.y - h / 2.0, w, h);
-        paint_shape_outline(
+    // 10. Snapped grid drop target preview (step move or palette shape drop)
+    if let Some(ref drop_preview) = state.slot_drop_preview {
+        paint_slot_drop_preview(
             viewport,
             state.camera,
-            rect,
-            kind,
-            color_accent_soft(),
-            color_accent(),
-            1.5,
+            state.flow,
+            &layout,
+            &drop_preview.slot,
+            drop_preview.kind,
+            drop_preview.is_swap,
             window,
+            cx,
         );
     }
 
-    // 9. Marquee selection box
+    // 11. Marquee selection box
     if let Some(marquee) = state.marquee_world {
         let bounds = rect_to_screen(viewport, state.camera, marquee);
         window.paint_quad(quad(
@@ -315,14 +352,9 @@ pub fn paint_canvas(
         ));
     }
 
-    // 10. Overview minimap overlay (Rule F5: hidden by default)
+    // 12. Overview minimap overlay (hidden by default)
     if state.show_minimap {
-        paint_minimap(viewport, state.camera, state.flow, &frame, &paths, window);
-    }
-
-    // 11. Visio-style horizontal and vertical inch rulers along viewport edges
-    if state.show_rulers {
-        paint_rulers(viewport, state.camera, state.drag_ruler_bounds, window, cx);
+        paint_minimap(viewport, state.camera, state.flow, &layout, window);
     }
 }
 
@@ -330,10 +362,10 @@ fn paint_minimap(
     viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
-    frame: &Frame,
-    paths: &[Vec<Point>],
+    layout: &ComputedLayout,
     window: &mut Window,
 ) {
+    let frame = &layout.frame;
     let tf = minimap_transform(viewport, frame);
     window.paint_quad(quad(
         tf.bounds,
@@ -357,7 +389,7 @@ fn paint_minimap(
     ));
 
     // Lines
-    for path in paths {
+    for path in &layout.line_paths {
         if path.len() < 2 {
             continue;
         }
@@ -377,8 +409,11 @@ fn paint_minimap(
 
     // Steps
     for step in &flow.steps {
-        let tl = tf.world_to_screen(Point::new(step.x, step.y));
-        let br = tf.world_to_screen(Point::new(step.x + step.width, step.y + step.height));
+        let Some(rect) = layout.step_rect(&step.id) else {
+            continue;
+        };
+        let tl = tf.world_to_screen(Point::new(rect.x, rect.y));
+        let br = tf.world_to_screen(Point::new(rect.right(), rect.bottom()));
         window.paint_quad(fill(
             Bounds::new(
                 tl,

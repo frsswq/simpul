@@ -5,7 +5,8 @@ use flow_core::style::{
     TEXT_SPACING,
 };
 use flow_core::{
-    End, Flow, Point, Rect, Side, Step, StepKind, document_box, end_point, number_box, shows_number,
+    ComputedLayout, DocumentStyle, Flow, Rect, Side, Step, StepKind, document_box_rect,
+    document_stack_back_rect, end_point_rect, number_box_rect, shows_number,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels, TextAlign,
@@ -18,8 +19,7 @@ use super::{
 };
 use crate::camera::Camera;
 use crate::canvas_geom::{
-    AutoConnectGeometry, ResizeHandle, autoconnect_geometry, autoconnect_menu_items,
-    is_side_occupied,
+    AutoConnectGeometry, autoconnect_geometry, autoconnect_menu_items, is_side_occupied,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +34,7 @@ pub(super) fn paint_step(
     viewport: Bounds<Pixels>,
     camera: Camera,
     step: &Step,
+    rect: Rect,
     flags: StepPaintFlags,
     window: &mut Window,
     cx: &mut App,
@@ -53,7 +54,7 @@ pub(super) fn paint_step(
     paint_shape_outline(
         viewport,
         camera,
-        step.rect(),
+        rect,
         step.kind,
         color_paper(),
         border_color,
@@ -61,14 +62,14 @@ pub(super) fn paint_step(
         window,
     );
 
-    // Red AutoConnect target highlight box (Rule D3)
+    // Red AutoConnect / Connect target highlight box
     if is_target {
         let pad = 5.0;
         let highlight = Rect::new(
-            step.x - pad,
-            step.y - pad,
-            step.width + pad * 2.0,
-            step.height + pad * 2.0,
+            rect.x - pad,
+            rect.y - pad,
+            rect.width + pad * 2.0,
+            rect.height + pad * 2.0,
         );
         let bounds = rect_to_screen(viewport, camera, highlight);
         window.paint_quad(quad(
@@ -85,22 +86,22 @@ pub(super) fn paint_step(
     if !editing && !step.text.is_empty() {
         let inset_rect = match step.kind {
             StepKind::Decision => Rect::new(
-                step.x + step.width * 0.16,
-                step.y + step.height * 0.18,
-                step.width * 0.68,
-                step.height * 0.64,
+                rect.x + rect.width * 0.16,
+                rect.y + rect.height * 0.18,
+                rect.width * 0.68,
+                rect.height * 0.64,
             ),
             StepKind::Subprocess => Rect::new(
-                step.x + step.width * SUBPROCESS_BAR + 3.0,
-                step.y + 3.0,
-                step.width * (1.0 - 2.0 * SUBPROCESS_BAR) - 6.0,
-                step.height - 6.0,
+                rect.x + rect.width * SUBPROCESS_BAR + 3.0,
+                rect.y + 3.0,
+                rect.width * (1.0 - 2.0 * SUBPROCESS_BAR) - 6.0,
+                rect.height - 6.0,
             ),
             _ => Rect::new(
-                step.x + TEXT_SPACING + 2.0,
-                step.y + 3.0,
-                step.width - (TEXT_SPACING + 2.0) * 2.0,
-                step.height - 6.0,
+                rect.x + TEXT_SPACING + 2.0,
+                rect.y + 3.0,
+                rect.width - (TEXT_SPACING + 2.0) * 2.0,
+                rect.height - 6.0,
             ),
         };
         let text_bounds = rect_to_screen(viewport, camera, inset_rect);
@@ -117,9 +118,9 @@ pub(super) fn paint_step(
         );
     }
 
-    // Top-left number box (Process steps only, Rule B2)
+    // Top-left number box
     if shows_number(step) {
-        let nb = number_box(step);
+        let nb = number_box_rect(rect);
         let nb_bounds = rect_to_screen(viewport, camera, nb);
         window.paint_quad(quad(
             nb_bounds,
@@ -144,11 +145,14 @@ pub(super) fn paint_step(
         }
     }
 
-    // Document overlay (88 x 50 wavy-bottom sheet at bottom-right; disallowed on Start/End)
+    // Document overlay (88 x 50 wavy-bottom sheet at bottom-right; single or stacked multiple)
     if step.kind.allows_document()
         && let Some(ref doc_text) = step.document
     {
-        let doc = document_box(step);
+        if step.document_style == DocumentStyle::Multiple {
+            paint_document_shape(viewport, camera, document_stack_back_rect(rect), window);
+        }
+        let doc = document_box_rect(rect);
         paint_document_shape(viewport, camera, doc, window);
         let text_rect = Rect::new(
             doc.x + TEXT_SPACING,
@@ -169,53 +173,15 @@ pub(super) fn paint_step(
         );
     }
 
-    // Small pin indicator at top-right when pinned (Rule B7)
-    if step.pinned {
-        let pin_pos = to_screen(viewport, camera, Point::new(step.x + step.width, step.y));
-        let r = px(3.5);
-        window.paint_quad(quad(
-            Bounds::new(point(pin_pos.x - r, pin_pos.y - r), size(r * 2.0, r * 2.0)),
-            Corners::all(r),
-            color_accent(),
-            Edges::all(px(1.0)),
-            color_paper(),
-            BorderStyle::Solid,
-        ));
-    }
-
-    // 4 midpoint connection dots when hovered or connecting (Rule C1)
+    // 4 midpoint connection dots when hovered, selected, or connecting
     if show_ports && !editing {
         for side in Side::ALL {
-            let pt = end_point(
-                step,
-                &End {
-                    step: step.id.clone(),
-                    side,
-                    at: 0.5,
-                },
-            );
+            let pt = end_point_rect(rect, side);
             let sp = to_screen(viewport, camera, pt);
             let r = px(4.0);
             window.paint_quad(quad(
                 Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
                 Corners::all(r),
-                color_paper(),
-                Edges::all(px(1.5)),
-                color_accent(),
-                BorderStyle::Solid,
-            ));
-        }
-    }
-
-    // 8 resize handles on selected step (Rule B6)
-    if selected && !editing {
-        let rect = step.rect();
-        for handle in ResizeHandle::ALL {
-            let pos = to_screen(viewport, camera, handle.position(rect));
-            let hs = px(4.0);
-            window.paint_quad(quad(
-                Bounds::new(point(pos.x - hs, pos.y - hs), size(hs * 2.0, hs * 2.0)),
-                Corners::all(px(1.0)),
                 color_paper(),
                 Edges::all(px(1.5)),
                 color_accent(),
@@ -360,15 +326,17 @@ pub(super) fn paint_autoconnect(
     viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
+    layout: &ComputedLayout,
     step: &Step,
+    step_rect: Rect,
     active_side: Option<Side>,
     window: &mut Window,
 ) {
     for side in Side::ALL {
-        if is_side_occupied(flow, &step.id, side) {
+        if is_side_occupied(flow, layout, &step.id, side) {
             continue;
         }
-        let geom = autoconnect_geometry(step, side, camera.zoom);
+        let geom = autoconnect_geometry(step_rect, side, camera.zoom);
         let arrow_bounds = rect_to_screen(viewport, camera, geom.arrow_rect);
         let x = arrow_bounds.origin.x;
         let y = arrow_bounds.origin.y;

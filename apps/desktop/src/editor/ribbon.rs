@@ -8,13 +8,13 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
-    ICON_CHEVRON_DOWN, ICON_DRAWIO, ICON_EXPORT, ICON_GRID, ICON_IMAGE, ICON_NEW, ICON_NUMBER,
-    ICON_OPEN, ICON_PDF, ICON_REDO, ICON_RULER, ICON_SAVE, ICON_SLIDERS, ICON_TEXT, ICON_TRASH,
+    ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_DRAWIO, ICON_EXPORT, ICON_GRID, ICON_IMAGE, ICON_NEW,
+    ICON_NUMBER, ICON_OPEN, ICON_PDF, ICON_REDO, ICON_SAVE, ICON_SLIDERS, ICON_TEXT, ICON_TRASH,
     ICON_UNDO, app_icon_image, svg_icon,
 };
 use super::state::ToolbarMenu;
 use super::{
-    DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx,
+    CompactGrid, DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx,
     FlowchartEditor, NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, Undo,
 };
 use crate::theme::{
@@ -147,7 +147,7 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-grid",
                         ICON_GRID,
-                        "Toggle Grid",
+                        "Toggle Grid Slots & Columns",
                         true,
                         self.show_grid(),
                         cx.listener(|this, _, _, cx| {
@@ -158,16 +158,13 @@ impl FlowchartEditor {
                         }),
                     ))
                     .child(toolbar_icon_btn(
-                        "tb-ruler",
-                        ICON_RULER,
-                        "Toggle Rulers",
+                        "tb-compact",
+                        ICON_COMPACT,
+                        "Compact Grid (Remove Empty Columns & Rows)",
                         true,
-                        self.show_rulers(),
-                        cx.listener(|this, _, _, cx| {
-                            this.update_chrome(|chrome| {
-                                chrome.show_rulers = !chrome.show_rulers;
-                            });
-                            cx.notify();
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.action_compact_grid(&CompactGrid, window, cx);
                         }),
                     )),
             )

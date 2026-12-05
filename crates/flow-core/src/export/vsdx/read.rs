@@ -1,4 +1,4 @@
-//! Native Microsoft Visio `.vsdx` importer reconstructing a validated `Flow`
+//! Native Microsoft Visio `.vsdx` importer reconstructing a validated strict-grid `Flow`
 //! from Visio CFF containers, swimlanes, master shapes, callouts, and `<Connects>`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -6,22 +6,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::edits::best_sides_between;
-use crate::geometry::route_all_lines;
-use crate::model::{Flow, Lane, Line, Point, Step, StepKind};
+use crate::model::{DocumentStyle, End, Flow, Lane, Line, Rect, Side, StepKind};
 use crate::parse::{FlowError, parse_flow_json};
+use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
 
 use super::package::{extract_solution_xml, part_text, unzip_parts};
 use super::parse::{ParsedPage, parse_first_page};
 use super::resolve::{
-    ResolvedShape, clean_visio_text, compute_frame_offset, extract_connector_bends,
-    extract_group_heading, find_callout_target, group_connects, infer_step_kind, is_cff_container,
-    is_connector, is_structural_chrome, is_swimlane, is_swimlane_list, nearest_lane_band,
-    points_match, resolve_connector_end, resolve_shape, round2, unique_id,
+    ResolvedShape, clean_visio_text, compute_frame_offset, extract_group_heading,
+    find_callout_target, group_connects, infer_step_kind, is_cff_container, is_connector,
+    is_structural_chrome, is_swimlane, is_swimlane_list, nearest_lane_band, resolve_shape, round2,
+    unique_id,
 };
 
-/// Read any Microsoft Visio `.vsdx` archive natively into a validated `Flow`.
+/// Read any Microsoft Visio `.vsdx` archive natively into a validated strict-grid `Flow`.
 ///
 /// Native Visio shapes, CFF swimlanes, master types, and `<Connects>` are always the
 /// source of truth so edits made in Microsoft Visio are preserved. Falls back to legacy
@@ -56,8 +55,6 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
         .iter()
         .map(|raw| resolve_shape(raw, &page.masters, page.page_height_in))
         .collect();
-    let by_sheet: HashMap<usize, &ResolvedShape<'_>> =
-        resolved.iter().map(|s| (s.raw.id, s)).collect();
 
     let mut flow_id = "imported".to_owned();
     let mut template_id = "sop".to_owned();
@@ -188,6 +185,9 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
             continue;
         }
         let role = shape.raw.props.get("SimpulRole").map(String::as_str);
+        if role == Some("document-back") {
+            continue;
+        }
         if role == Some("number") {
             badge_shapes.push(shape);
             continue;
@@ -214,17 +214,11 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
     let mut lane_bands: Vec<(String, f64, f64)> = Vec::new();
 
     if lane_sheets.is_empty() {
-        let max_bottom = step_shapes
-            .iter()
-            .map(|s| s.rect.y + dy + s.rect.height)
-            .fold(top_y + template.frame.lane_height, f64::max);
-        let height = round2((max_bottom - top_y + 32.0).max(template.frame.lane_height));
         lanes.push(Lane {
             id: "l0".to_owned(),
             name: "Process".to_owned(),
-            height,
         });
-        lane_bands.push(("l0".to_owned(), top_y, top_y + height));
+        lane_bands.push(("l0".to_owned(), top_y, top_y + template.frame.lane_height));
     } else {
         let mut cursor_y = top_y;
         for (idx, lane) in lane_sheets.iter().enumerate() {
@@ -252,11 +246,7 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
             if name.is_empty() {
                 name = format!("Lane {}", idx + 1);
             }
-            lanes.push(Lane {
-                id: lane_id,
-                name,
-                height,
-            });
+            lanes.push(Lane { id: lane_id, name });
         }
     }
 
@@ -276,7 +266,8 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
     let mut step_sheet_to_id: HashMap<usize, String> = HashMap::new();
     let mut step_id_to_idx: HashMap<String, usize> = HashMap::new();
     let mut step_sheet_to_idx: HashMap<usize, usize> = HashMap::new();
-    let mut steps: Vec<Step> = Vec::with_capacity(step_shapes.len());
+    let mut step_rects: Vec<Rect> = Vec::with_capacity(step_shapes.len());
+    let mut raw_steps: Vec<RawPlacedStep> = Vec::with_capacity(step_shapes.len());
 
     for shape in &step_shapes {
         let base_id = shape
@@ -301,23 +292,40 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
             .and_then(|ls| lane_sheet_to_id.get(ls))
             .cloned()
             .unwrap_or_else(|| nearest_lane_band(&lane_bands, y + height / 2.0));
-        let pinned = shape.raw.props.get("SimpulPinned").map(String::as_str) == Some("1");
-        let idx = steps.len();
+        let explicit_col = shape
+            .raw
+            .props
+            .get("SimpulCol")
+            .and_then(|v| v.parse::<u16>().ok());
+        let explicit_track = shape
+            .raw
+            .props
+            .get("SimpulTrack")
+            .and_then(|v| v.parse::<u16>().ok());
+        let document_style = shape
+            .raw
+            .props
+            .get("SimpulDocStyle")
+            .and_then(|v| DocumentStyle::parse_str(v))
+            .unwrap_or(DocumentStyle::Single);
+
+        let idx = raw_steps.len();
         step_sheet_to_id.insert(shape.raw.id, step_id.clone());
         step_id_to_idx.insert(step_id.clone(), idx);
         step_sheet_to_idx.insert(shape.raw.id, idx);
-        steps.push(Step {
+        step_rects.push(Rect::new(x, y, width, height));
+        raw_steps.push(RawPlacedStep {
             id: step_id,
             number: String::new(),
             kind,
             text: clean_visio_text(&shape.raw.text),
             lane,
-            x,
-            y,
-            width,
-            height,
+            center_x: x + width / 2.0,
+            center_y: y + height / 2.0,
             document: None,
-            pinned,
+            document_style,
+            explicit_col,
+            explicit_track,
         });
     }
 
@@ -326,11 +334,16 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
         if text.is_empty() {
             continue;
         }
-        if let Some(step_idx) =
-            find_callout_target(badge, &step_sheet_to_idx, &step_id_to_idx, &steps, dx, dy)
-            && !matches!(steps[step_idx].kind, StepKind::Start | StepKind::End)
+        if let Some(step_idx) = find_callout_target(
+            badge,
+            &step_sheet_to_idx,
+            &step_id_to_idx,
+            &step_rects,
+            dx,
+            dy,
+        ) && !matches!(raw_steps[step_idx].kind, StepKind::Start | StepKind::End)
         {
-            steps[step_idx].number = text;
+            raw_steps[step_idx].number = text;
         }
     }
 
@@ -339,18 +352,24 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
         if text.is_empty() {
             continue;
         }
-        if let Some(step_idx) =
-            find_callout_target(doc, &step_sheet_to_idx, &step_id_to_idx, &steps, dx, dy)
-            && steps[step_idx].kind.allows_document()
+        if let Some(step_idx) = find_callout_target(
+            doc,
+            &step_sheet_to_idx,
+            &step_id_to_idx,
+            &step_rects,
+            dx,
+            dy,
+        ) && raw_steps[step_idx].kind.allows_document()
         {
-            steps[step_idx].document = Some(text);
+            raw_steps[step_idx].document = Some(text);
         }
     }
+
+    let steps = quantize_steps_to_grid(&lanes, raw_steps);
 
     let mut used_line_ids: HashSet<String> = HashSet::new();
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut lines: Vec<Line> = Vec::new();
-    let mut candidate_auto_points: Vec<Option<Vec<Point>>> = Vec::new();
 
     for shape in &resolved {
         if !connector_sheets.contains(&shape.raw.id) {
@@ -371,48 +390,17 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
         if from_id == to_id || !seen_pairs.insert((from_id.clone(), to_id.clone())) {
             continue;
         }
-        let (Some(&from_idx), Some(&to_idx)) = (
-            step_sheet_to_idx.get(&begin_rec.to_sheet),
-            step_sheet_to_idx.get(&end_rec.to_sheet),
-        ) else {
-            continue;
-        };
-        let from_step = &steps[from_idx];
-        let to_step = &steps[to_idx];
-        let (fallback_from, fallback_to) = best_sides_between(from_step, to_step);
 
-        let from_end = resolve_connector_end(
-            begin_rec,
-            by_sheet.get(&begin_rec.to_sheet).copied(),
-            from_step,
-            shape.raw.begin_x,
-            shape.raw.begin_y,
-            page.page_height_in,
-            dx,
-            dy,
-            fallback_from,
-        );
-        let to_end = resolve_connector_end(
-            end_rec,
-            by_sheet.get(&end_rec.to_sheet).copied(),
-            to_step,
-            shape.raw.end_x,
-            shape.raw.end_y,
-            page.page_height_in,
-            dx,
-            dy,
-            fallback_to,
-        );
-
-        let bends = extract_connector_bends(shape.raw, page.page_height_in, dx, dy);
-        let pinned_prop = shape.raw.props.get("SimpulPinned").map(String::as_str);
-        let (via, pinned, deferred) = match pinned_prop {
-            Some("1") => {
-                let has_via = !bends.is_empty();
-                (bends, has_via, None)
-            }
-            _ => (Vec::new(), false, Some(bends)),
-        };
+        let from_side = shape
+            .raw
+            .props
+            .get("SimpulFromSide")
+            .and_then(|s| Side::parse_str(s));
+        let to_side = shape
+            .raw
+            .props
+            .get("SimpulToSide")
+            .and_then(|s| Side::parse_str(s));
 
         let base_id = shape
             .raw
@@ -427,16 +415,19 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
 
         lines.push(Line {
             id: line_id,
-            from: from_end,
-            to: to_end,
+            from: End {
+                step: from_id.clone(),
+                side: from_side,
+            },
+            to: End {
+                step: to_id.clone(),
+                side: to_side,
+            },
             label,
-            via,
-            pinned,
         });
-        candidate_auto_points.push(deferred);
     }
 
-    let mut flow = Flow {
+    let flow = Flow {
         id: flow_id,
         template: template_id,
         fields,
@@ -444,25 +435,6 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
         steps,
         lines,
     };
-
-    if candidate_auto_points.iter().any(Option::is_some) {
-        let auto_paths = route_all_lines(&flow);
-        for (idx, maybe_pts) in candidate_auto_points.into_iter().enumerate() {
-            if let Some(pts) = maybe_pts
-                && !pts.is_empty()
-            {
-                let expected: &[Point] = if auto_paths[idx].len() > 2 {
-                    &auto_paths[idx][1..auto_paths[idx].len() - 1]
-                } else {
-                    &[]
-                };
-                if !points_match(&pts, expected) {
-                    flow.lines[idx].via = pts;
-                    flow.lines[idx].pinned = true;
-                }
-            }
-        }
-    }
 
     flow.check_invariants().map_err(FlowError::Validation)?;
     Ok(flow)

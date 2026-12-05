@@ -1,5 +1,5 @@
-//! Pure Rust swimlane flowchart model, layout, orthogonal routing, crossing hops,
-//! undo/redo history, and `.json`/`.drawio`/`.vsdx` import/export.
+//! Pure Rust strict-grid swimlane flowchart model, deterministic layout, orthogonal routing,
+//! crossing hops, undo/redo history, and `.json`/`.drawio`/`.vsdx`/`.svg`/`.pdf`/`.png` I/O.
 
 pub mod edits;
 pub mod export;
@@ -9,6 +9,7 @@ pub mod hops;
 pub mod logo;
 pub mod model;
 pub mod parse;
+pub mod quantize;
 pub mod route;
 pub mod sample;
 pub mod style;
@@ -16,25 +17,33 @@ pub mod svg_path;
 pub mod template;
 
 pub use edits::{
-    add_lane, add_line, add_step, best_sides_between, connect_toward, insert_lane_at, lane_at,
-    min_lane_height, move_lane, move_step, move_steps, new_flow, next_step_id, quick_add,
+    add_lane, add_line, best_sides_between, chain_step, compact_grid, compact_lane_tracks,
+    connect_toward, delete_column, has_side_override, insert_column, insert_lane_at, lane_at,
+    move_lane, move_step_to_slot, move_steps_by_delta, new_flow, next_step_id, place_step,
     reconnect_line, remove_items, remove_lane, rename_lane, renumber, reorder_lane,
-    reorient_unpinned_lines, resize_lane, resize_step, set_bends, set_document, set_field,
-    set_label, set_lanes, step_toward, toggle_step_number, unpin, update_step_kind,
-    update_step_number, update_step_text,
+    reset_line_sides, resolve_all_line_sides, set_document, set_document_style, set_field,
+    set_label, set_lanes, set_line_sides, step_at_slot, step_toward, toggle_step_number,
+    update_step_kind, update_step_number, update_step_text,
 };
 pub use export::drawio::{read_drawio, write_drawio};
 pub use export::render::{RenderError, write_pdf, write_png, write_svg};
 pub use export::vsdx::{STARTER_VSDX, VsdxError, read_vsdx, write_vsdx, write_vsdx_with_starter};
 pub use geometry::{
-    Frame, LaneBox, document_box, end_point, frame_of, line_label_point, line_path, logo_place,
-    nearest_side, number_box, route_all_lines, shows_number, step_by_id, step_visual_bottom,
+    BODY_PAD_LEFT, CELL_HEIGHT, CELL_WIDTH, COL_GAP, COL_GAP_WITH_DOC, ColumnBand, ComputedLayout,
+    DOC_HEIGHT, DOC_STACK_DX, DOC_STACK_DY, DOC_WIDTH, Frame, LANE_PAD_BOTTOM,
+    LANE_PAD_BOTTOM_WITH_DOC, LANE_PAD_TOP, LaneBox, LaneLayout, TRACK_GAP, TRACK_GAP_WITH_DOC,
+    document_box_rect, document_stack_back_rect, end_point_rect, frame_of, layout_flow,
+    line_label_point, line_path_in_layout, logo_place, nearest_side_rect, number_box_rect,
+    route_all_lines, shows_number, step_by_id, step_visual_bottom_rect, step_visual_right_rect,
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, svg_path_with_hops};
 pub use logo::{Logo, BRAND_LOGO, logo_svg};
-pub use model::{End, Flow, Lane, Line, Point, Rect, Side, Step, StepKind};
+pub use model::{
+    DocumentStyle, End, Flow, GridSlot, Lane, Line, Point, Rect, Side, Step, StepKind,
+};
 pub use parse::{FlowError, load_flow_bytes, parse_flow_json, write_flow_json};
+pub use quantize::{RawPlacedStep, quantize_steps_to_grid};
 pub use route::{
     OccupiedSegment, STUB, orthogonal_path, path_through, route_orthogonal_avoiding, simplify,
 };

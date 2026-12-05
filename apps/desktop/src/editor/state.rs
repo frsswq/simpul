@@ -1,14 +1,13 @@
-//! Explicit finite state machines for editor interaction, `AutoConnect` hover, and async file open.
+//! Explicit finite state machines for strict-grid editor interaction, `AutoConnect` hover,
+//! and async file open.
 //!
 //! All transitions here are pure and independent of GPUI so their invariants match
 //! `specs/EditorStateMachine.tla` directly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use flow_core::{End, Flow, Point, Rect, Side, StepKind};
+use flow_core::{End, Flow, GridSlot, Point, Side, StepKind};
 use simpul_kernel::{Effects, Seq, Slot, Token};
-
-use crate::canvas_geom::ResizeHandle;
 
 /// Static typed slot for per-window UI chrome and panel visibility state.
 pub(super) static CHROME_SLOT: Slot<ChromeState> = Slot::new();
@@ -17,7 +16,6 @@ pub(super) static CHROME_SLOT: Slot<ChromeState> = Slot::new();
 #[derive(Debug, Clone)]
 pub(super) struct ChromeState {
     pub show_minimap: bool,
-    pub show_rulers: bool,
     pub show_grid: bool,
     pub toolbar_menu: ToolbarMenu,
     pub shapes_pane: PaneVisibility,
@@ -29,13 +27,13 @@ impl Default for ChromeState {
     fn default() -> Self {
         Self {
             show_minimap: false,
-            show_rulers: false,
             show_grid: true,
             toolbar_menu: ToolbarMenu::Closed,
             shapes_pane: PaneVisibility::Collapsed,
             properties_pane: PaneVisibility::Collapsed,
             status: Some(StatusMessage {
-                text: "Drag shapes onto the page or hover a shape for AutoConnect.".to_owned(),
+                text: "Click any grid cell or press Enter, D, Y/N, Shift+Arrows, or C to build."
+                    .to_owned(),
                 is_error: false,
             }),
         }
@@ -50,11 +48,10 @@ pub(super) enum InlineEditTarget {
     Line(String),
 }
 
-/// Mutually exclusive editor interaction mode.
+/// Mutually exclusive strict-grid editor interaction mode.
 ///
-/// Putting `InlineEditing` inside the same enum as pointer interactions prevents
-/// simultaneous inline text editing and canvas dragging, and removes separate boolean
-/// flags such as `cancelling_inline`.
+/// Freeform step resizing, lane height resizing, and manual bend dragging are eliminated
+/// structurally in favor of deterministic grid slots and automatic corridor routing.
 #[derive(Debug, Clone, Default)]
 pub(super) enum EditorMode {
     #[default]
@@ -65,23 +62,13 @@ pub(super) enum EditorMode {
     Panning {
         last_screen: Point,
     },
-    DraggingSteps {
-        start_world: Point,
-        initial_positions: HashMap<String, Point>,
-        live_positions: HashMap<String, Point>,
+    /// Dragging one or more selected steps to a discrete target grid slot (swaps on single-step drop).
+    MovingSteps {
+        anchor_id: String,
+        step_ids: HashSet<String>,
+        start_slot: GridSlot,
+        target_slot: GridSlot,
         moved: bool,
-    },
-    ResizingStep {
-        step_id: String,
-        handle: ResizeHandle,
-        start_rect: Rect,
-        live_rect: Rect,
-    },
-    ResizingLane {
-        lane_id: String,
-        start_height: f64,
-        start_world_y: f64,
-        live_height: f64,
     },
     ReorderingLane {
         lane_id: String,
@@ -89,22 +76,21 @@ pub(super) enum EditorMode {
         target_index: usize,
         moved: bool,
     },
+    /// Pointer-dragging a new connector from a step's port to a target step.
     ConnectingLine {
-        from: End,
+        from_step: String,
+        from_side: Option<Side>,
         cursor_world: Point,
+    },
+    /// Keyboard-initiated connect mode (`C`): click any target step to glue a connector.
+    ConnectingFromStep {
+        from_step: String,
     },
     ReconnectingLine {
         line_id: String,
         moving_from: bool,
         fixed_end: End,
         cursor_world: Point,
-    },
-    DraggingBend {
-        line_id: String,
-        segment: usize,
-        vertical: bool,
-        base_path: Vec<Point>,
-        live_path: Vec<Point>,
     },
     MarqueeSelect {
         start_world: Point,
@@ -114,6 +100,7 @@ pub(super) enum EditorMode {
     DraggingPaletteShape {
         kind: StepKind,
         start_screen: Point,
+        target_slot: Option<GridSlot>,
         cursor_world: Option<Point>,
         dragged: bool,
     },
@@ -193,23 +180,28 @@ impl EditorMode {
                 InlineEditTarget::Lane(lane_id) => valid_lanes.contains(lane_id.as_str()),
                 InlineEditTarget::Line(line_id) => valid_lines.contains(line_id.as_str()),
             },
-            Self::ResizingStep { step_id, .. } => valid_steps.contains(step_id.as_str()),
-            Self::ResizingLane { lane_id, .. } | Self::ReorderingLane { lane_id, .. } => {
-                valid_lanes.contains(lane_id.as_str())
+            Self::ReorderingLane { lane_id, .. } => valid_lanes.contains(lane_id.as_str()),
+            Self::MovingSteps {
+                anchor_id,
+                step_ids,
+                start_slot,
+                target_slot,
+                ..
+            } => {
+                valid_steps.contains(anchor_id.as_str())
+                    && step_ids.iter().all(|id| valid_steps.contains(id.as_str()))
+                    && valid_lanes.contains(start_slot.lane.as_str())
+                    && valid_lanes.contains(target_slot.lane.as_str())
             }
-            Self::DraggingSteps {
-                initial_positions, ..
-            } => initial_positions
-                .keys()
-                .all(|id| valid_steps.contains(id.as_str())),
-            Self::ConnectingLine { from, .. } => valid_steps.contains(from.step.as_str()),
+            Self::ConnectingLine { from_step, .. } | Self::ConnectingFromStep { from_step } => {
+                valid_steps.contains(from_step.as_str())
+            }
             Self::ReconnectingLine {
                 line_id, fixed_end, ..
             } => {
                 valid_lines.contains(line_id.as_str())
                     && valid_steps.contains(fixed_end.step.as_str())
             }
-            Self::DraggingBend { line_id, .. } => valid_lines.contains(line_id.as_str()),
         };
 
         if still_valid {
@@ -493,6 +485,7 @@ pub(super) fn check_editor_invariants(
     flow: &Flow,
     selection: &HashSet<String>,
     selected_lane: Option<&str>,
+    cursor_slot: Option<&GridSlot>,
     mode: &EditorMode,
     hover: &HoverState,
 ) -> Result<(), String> {
@@ -512,6 +505,15 @@ pub(super) fn check_editor_invariants(
                     .to_owned(),
             );
         }
+    }
+
+    if let Some(slot) = cursor_slot
+        && !valid_lanes.contains(slot.lane.as_str())
+    {
+        return Err(format!(
+            "CursorSlotValidLane violated: cursor lane \"{}\" missing from flow",
+            slot.lane
+        ));
     }
 
     for id in selection {
@@ -552,36 +554,46 @@ pub(super) fn check_editor_invariants(
                 }
             }
         },
-        EditorMode::ResizingStep { step_id, .. } => {
-            if !valid_steps.contains(step_id.as_str()) {
-                return Err(format!(
-                    "ModeTargetExistsInFlow violated: step \"{step_id}\" missing from flow"
-                ));
-            }
-        }
-        EditorMode::ResizingLane { lane_id, .. } | EditorMode::ReorderingLane { lane_id, .. } => {
+        EditorMode::ReorderingLane { lane_id, .. } => {
             if !valid_lanes.contains(lane_id.as_str()) {
                 return Err(format!(
                     "ModeTargetExistsInFlow violated: lane \"{lane_id}\" missing from flow"
                 ));
             }
         }
-        EditorMode::DraggingSteps {
-            initial_positions, ..
+        EditorMode::MovingSteps {
+            anchor_id,
+            step_ids,
+            start_slot,
+            target_slot,
+            ..
         } => {
-            for id in initial_positions.keys() {
+            if !valid_steps.contains(anchor_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: anchor step \"{anchor_id}\" missing from flow"
+                ));
+            }
+            for id in step_ids {
                 if !valid_steps.contains(id.as_str()) {
                     return Err(format!(
-                        "ModeTargetExistsInFlow violated: dragged step \"{id}\" missing from flow"
+                        "ModeTargetExistsInFlow violated: moved step \"{id}\" missing from flow"
                     ));
                 }
             }
+            if !valid_lanes.contains(start_slot.lane.as_str())
+                || !valid_lanes.contains(target_slot.lane.as_str())
+            {
+                return Err(
+                    "ModeTargetExistsInFlow violated: moving step slot references missing lane"
+                        .to_owned(),
+                );
+            }
         }
-        EditorMode::ConnectingLine { from, .. } => {
-            if !valid_steps.contains(from.step.as_str()) {
+        EditorMode::ConnectingLine { from_step, .. }
+        | EditorMode::ConnectingFromStep { from_step } => {
+            if !valid_steps.contains(from_step.as_str()) {
                 return Err(format!(
-                    "ModeTargetExistsInFlow violated: source step \"{}\" missing from flow",
-                    from.step
+                    "ModeTargetExistsInFlow violated: source step \"{from_step}\" missing from flow"
                 ));
             }
         }
@@ -597,13 +609,6 @@ pub(super) fn check_editor_invariants(
                 return Err(format!(
                     "ModeTargetExistsInFlow violated: fixed step \"{}\" missing from flow",
                     fixed_end.step
-                ));
-            }
-        }
-        EditorMode::DraggingBend { line_id, .. } => {
-            if !valid_lines.contains(line_id.as_str()) {
-                return Err(format!(
-                    "ModeTargetExistsInFlow violated: bend line \"{line_id}\" missing from flow"
                 ));
             }
         }
@@ -625,13 +630,14 @@ pub(super) fn check_editor_invariants(
     Ok(())
 }
 
-/// Reconcile selection, lane selection, editor mode, and hover state against the current `Flow`.
+/// Reconcile selection, lane selection, grid cursor, editor mode, and hover state against `Flow`.
 ///
 /// Returns `true` if `InlineEditing` was cancelled because its target was removed.
 pub(super) fn reconcile_editor_state(
     flow: &Flow,
     selection: &mut HashSet<String>,
     selected_lane: &mut Option<String>,
+    cursor_slot: &mut Option<GridSlot>,
     mode: &mut EditorMode,
     hover: &mut HoverState,
 ) -> bool {
@@ -645,14 +651,34 @@ pub(super) fn reconcile_editor_state(
     {
         *selected_lane = None;
     }
+    if let Some(slot) = cursor_slot.as_ref()
+        && !valid_lanes.contains(slot.lane.as_str())
+    {
+        *cursor_slot = None;
+    }
     let was_editing = mode.is_editing();
     let mode_reset = mode.reconcile(&valid_lanes, &valid_steps, &valid_lines);
     hover.reconcile(&valid_steps);
 
     debug_assert!(
-        check_editor_invariants(flow, selection, selected_lane.as_deref(), mode, hover).is_ok(),
+        check_editor_invariants(
+            flow,
+            selection,
+            selected_lane.as_deref(),
+            cursor_slot.as_ref(),
+            mode,
+            hover,
+        )
+        .is_ok(),
         "Editor state invariant violated after reconcile: {:?}",
-        check_editor_invariants(flow, selection, selected_lane.as_deref(), mode, hover)
+        check_editor_invariants(
+            flow,
+            selection,
+            selected_lane.as_deref(),
+            cursor_slot.as_ref(),
+            mode,
+            hover,
+        )
     );
 
     was_editing && mode_reset

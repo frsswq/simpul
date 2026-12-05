@@ -1,19 +1,18 @@
-//! Pointer drag progression, mouse-up commits, scroll zoom, and live connection preview.
+//! Pointer drag progression, strict-grid mouse-up commits, scroll zoom, and live connection preview.
 
 use std::collections::HashSet;
 
-use flow_core::style::SNAP_GRID;
 use flow_core::{
-    End, Flow, Point, Rect, Side, add_line, add_step, end_point, insert_lane_at, min_lane_height,
-    move_steps, nearest_side, orthogonal_path, reconnect_line, reorder_lane, resize_lane,
-    resize_step, set_bends, step_by_id,
+    ComputedLayout, End, Flow, Point, Rect, Side, add_line, end_point_rect, insert_column,
+    insert_lane_at, layout_flow, move_step_to_slot, move_steps_by_delta, nearest_side_rect,
+    orthogonal_path, place_step, reconnect_line, reorder_lane, step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window};
 
 use super::super::FlowchartEditor;
 use super::super::state::EditorMode;
 use crate::canvas_geom::{
-    apply_segment_drag, autoconnect_geometry, hit_connection_point, hit_step, is_side_occupied,
+    autoconnect_geometry, hit_connection_point, hit_grid_slot, hit_step, is_side_occupied,
     lane_insert_index_at, lane_reorder_target_index,
 };
 use crate::paint::ConnectionPreview;
@@ -28,16 +27,16 @@ impl FlowchartEditor {
         let in_canvas = self.canvas_bounds.contains(&event.position);
         let world_pt = self.screen_to_world(event.position);
         let flow_snapshot = self.flow().clone();
+        let layout = layout_flow(&flow_snapshot);
 
         match &mut self.mode {
-            EditorMode::Idle => {
+            EditorMode::Idle | EditorMode::ConnectingFromStep { .. } => {
                 if in_canvas {
                     self.update_autoconnect_hover(world_pt, cx);
                     self.refresh_hover_cursor(event.position, cx);
                 }
             }
             EditorMode::InlineEditing { .. } => {
-                // A press outside the text box commits and then acts on this target.
                 if in_canvas {
                     self.refresh_hover_cursor(event.position, cx);
                 }
@@ -49,44 +48,19 @@ impl FlowchartEditor {
                 *last_screen = curr;
                 cx.notify();
             }
-            EditorMode::DraggingSteps {
-                start_world,
-                initial_positions,
-                live_positions,
+            EditorMode::MovingSteps {
+                start_slot,
+                target_slot,
                 moved,
-            } => {
-                let dx = world_pt.x - start_world.x;
-                let dy = world_pt.y - start_world.y;
-                if dx.hypot(dy) > 2.0 {
-                    *moved = true;
-                }
-                for (id, &orig) in initial_positions.iter() {
-                    let nx = ((orig.x + dx) / SNAP_GRID).round() * SNAP_GRID;
-                    let ny = ((orig.y + dy) / SNAP_GRID).round() * SNAP_GRID;
-                    live_positions.insert(id.clone(), Point::new(nx, ny));
-                }
-                cx.notify();
-            }
-            EditorMode::ResizingStep {
-                handle,
-                start_rect,
-                live_rect,
                 ..
             } => {
-                *live_rect = handle.apply(*start_rect, world_pt);
-                cx.notify();
-            }
-            EditorMode::ResizingLane {
-                lane_id,
-                start_height,
-                start_world_y,
-                live_height,
-            } => {
-                let min_h = min_lane_height(&flow_snapshot, lane_id);
-                let delta = world_pt.y - *start_world_y;
-                let snapped = ((*start_height + delta) / SNAP_GRID).round() * SNAP_GRID;
-                *live_height = snapped.max(min_h);
-                cx.notify();
+                if let Some(slot) = hit_grid_slot(&flow_snapshot, &layout, world_pt) {
+                    if slot != *start_slot {
+                        *moved = true;
+                    }
+                    *target_slot = slot;
+                    cx.notify();
+                }
             }
             EditorMode::ReorderingLane {
                 lane_id,
@@ -97,22 +71,12 @@ impl FlowchartEditor {
                 if (world_pt.y - *start_world_y).abs() > 6.0 {
                     *moved = true;
                 }
-                *target_index = lane_reorder_target_index(&flow_snapshot, lane_id, world_pt.y);
+                *target_index = lane_reorder_target_index(&layout, lane_id, world_pt.y);
                 cx.notify();
             }
             EditorMode::ConnectingLine { cursor_world, .. }
             | EditorMode::ReconnectingLine { cursor_world, .. } => {
                 *cursor_world = world_pt;
-                cx.notify();
-            }
-            EditorMode::DraggingBend {
-                segment,
-                vertical,
-                base_path,
-                live_path,
-                ..
-            } => {
-                *live_path = apply_segment_drag(base_path, *segment, *vertical, world_pt);
                 cx.notify();
             }
             EditorMode::MarqueeSelect { current_world, .. } => {
@@ -121,6 +85,7 @@ impl FlowchartEditor {
             }
             EditorMode::DraggingPaletteShape {
                 start_screen,
+                target_slot,
                 cursor_world,
                 dragged,
                 ..
@@ -130,6 +95,11 @@ impl FlowchartEditor {
                     *dragged = true;
                 }
                 *cursor_world = in_canvas.then_some(world_pt);
+                *target_slot = if in_canvas {
+                    hit_grid_slot(&flow_snapshot, &layout, world_pt)
+                } else {
+                    None
+                };
                 if in_canvas {
                     self.update_autoconnect_hover(world_pt, cx);
                 }
@@ -146,7 +116,7 @@ impl FlowchartEditor {
                     *dragged = true;
                 }
                 *cursor_world = in_canvas.then_some(world_pt);
-                *insert_index = in_canvas.then(|| lane_insert_index_at(&flow_snapshot, world_pt.y));
+                *insert_index = in_canvas.then(|| lane_insert_index_at(&layout, world_pt.y));
                 cx.notify();
             }
             EditorMode::DraggingMinimap => {
@@ -162,11 +132,13 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_idle() || self.mode.is_editing() {
+        if self.mode.is_idle()
+            || self.mode.is_editing()
+            || matches!(self.mode, EditorMode::ConnectingFromStep { .. })
+        {
             return;
         }
         self.finish_pointer_interaction(event, window, cx);
-        // The drag cursor ends with the drag; show the cursor of the target under the pointer.
         if self.mode.is_idle() && self.canvas_bounds.contains(&event.position) {
             self.refresh_hover_cursor(event.position, cx);
         }
@@ -186,34 +158,47 @@ impl FlowchartEditor {
         match prev {
             EditorMode::Idle
             | EditorMode::InlineEditing { .. }
+            | EditorMode::ConnectingFromStep { .. }
             | EditorMode::Panning { .. }
             | EditorMode::DraggingMinimap => {}
-            EditorMode::DraggingSteps {
-                live_positions,
+            EditorMode::MovingSteps {
+                anchor_id,
+                step_ids,
+                start_slot,
+                target_slot,
                 moved,
-                ..
             } => {
-                if moved && !live_positions.is_empty() {
-                    self.apply_edit_and_sync(|flow| move_steps(flow, &live_positions), window, cx);
-                }
-            }
-            EditorMode::ResizingStep {
-                step_id, live_rect, ..
-            } => {
-                self.apply_edit_and_sync(|flow| resize_step(flow, &step_id, live_rect), window, cx);
-            }
-            EditorMode::ResizingLane {
-                lane_id,
-                start_height,
-                live_height,
-                ..
-            } => {
-                if (live_height - start_height).abs() >= 1.0 {
-                    self.apply_edit_and_sync(
-                        |flow| resize_lane(flow, &lane_id, live_height),
-                        window,
-                        cx,
-                    );
+                if moved && target_slot != start_slot {
+                    if step_ids.len() <= 1 {
+                        self.cursor_slot = Some(target_slot.clone());
+                        self.apply_edit_and_sync(
+                            |flow| move_step_to_slot(flow, &anchor_id, target_slot.clone()),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        let flow = self.flow();
+                        let start_lane_idx = flow
+                            .lanes
+                            .iter()
+                            .position(|l| l.id == start_slot.lane)
+                            .unwrap_or(0) as isize;
+                        let target_lane_idx = flow
+                            .lanes
+                            .iter()
+                            .position(|l| l.id == target_slot.lane)
+                            .unwrap_or(0) as isize;
+                        let d_lane = target_lane_idx - start_lane_idx;
+                        let d_col =
+                            isize::try_from(i64::from(target_slot.col) - i64::from(start_slot.col))
+                                .unwrap_or(0);
+                        self.cursor_slot = Some(target_slot);
+                        self.apply_edit_and_sync(
+                            |flow| move_steps_by_delta(flow, &step_ids, d_lane, d_col),
+                            window,
+                            cx,
+                        );
+                    }
                 }
             }
             EditorMode::ReorderingLane {
@@ -230,9 +215,13 @@ impl FlowchartEditor {
                     );
                 }
             }
-            EditorMode::ConnectingLine { from, .. } => {
-                if let Some(target_end) = self.resolve_drop_end(world_pt, &from.step) {
-                    let (next, added_id) = add_line(self.flow(), from, target_end);
+            EditorMode::ConnectingLine { from_step, .. } => {
+                let layout = layout_flow(self.flow());
+                if let Some((target_step, _)) =
+                    self.resolve_drop_target(&layout, world_pt, &from_step)
+                {
+                    let (next, added_id) =
+                        add_line(self.flow(), End::auto(&from_step), End::auto(&target_step));
                     if let Some(line_id) = added_id
                         && self.history.push(next)
                     {
@@ -249,25 +238,20 @@ impl FlowchartEditor {
                 fixed_end,
                 ..
             } => {
-                if let Some(target_end) = self.resolve_drop_end(world_pt, &fixed_end.step) {
+                let layout = layout_flow(self.flow());
+                if let Some((target_step, _)) =
+                    self.resolve_drop_target(&layout, world_pt, &fixed_end.step)
+                {
                     let (new_from, new_to) = if moving_from {
-                        (target_end, fixed_end)
+                        (End::auto(target_step), fixed_end)
                     } else {
-                        (fixed_end, target_end)
+                        (fixed_end, End::auto(target_step))
                     };
                     self.apply_edit_and_sync(
                         |flow| reconnect_line(flow, &line_id, new_from.clone(), new_to.clone()),
                         window,
                         cx,
                     );
-                }
-            }
-            EditorMode::DraggingBend {
-                line_id, live_path, ..
-            } => {
-                if live_path.len() >= 2 {
-                    let via = &live_path[1..live_path.len() - 1];
-                    self.apply_edit_and_sync(|flow| set_bends(flow, &line_id, via), window, cx);
                 }
             }
             EditorMode::MarqueeSelect {
@@ -288,28 +272,38 @@ impl FlowchartEditor {
                         self.selection.clear();
                     }
                     self.selected_lane = None;
+                    let layout = layout_flow(self.flow());
                     for step in &self.history.current().steps {
-                        if step.rect().intersects(rect) {
+                        if layout
+                            .step_rect(&step.id)
+                            .is_some_and(|r| r.intersects(rect))
+                        {
                             self.selection.insert(step.id.clone());
                         }
                     }
                     self.sync_inspector_inputs(window, cx);
                 }
             }
-            EditorMode::DraggingPaletteShape { kind, dragged, .. } => {
+            EditorMode::DraggingPaletteShape {
+                kind,
+                target_slot,
+                dragged,
+                ..
+            } => {
                 if !dragged {
                     self.quick_kind = kind;
                 } else if in_canvas {
-                    // Rule D7: if dropped on an available AutoConnect arrow, quick-add joined to that step.
                     let flow = self.flow().clone();
+                    let layout = layout_flow(&flow);
+                    // If dropped on an available AutoConnect arrow, chain directly onto that step.
                     if let Some(hovered_id) = self.hover.step_id().map(str::to_owned)
-                        && let Some(step) = flow.steps.iter().find(|s| s.id == hovered_id)
+                        && let Some(step_rect) = layout.step_rect(&hovered_id)
                     {
                         for side in Side::ALL {
-                            if is_side_occupied(&flow, &hovered_id, side) {
+                            if is_side_occupied(&flow, &layout, &hovered_id, side) {
                                 continue;
                             }
-                            let geom = autoconnect_geometry(step, side, self.camera.zoom);
+                            let geom = autoconnect_geometry(step_rect, side, self.camera.zoom);
                             if geom.bridge_rect.contains(world_pt) {
                                 self.trigger_autoconnect(&hovered_id, side, Some(kind), window, cx);
                                 cx.notify();
@@ -317,18 +311,26 @@ impl FlowchartEditor {
                             }
                         }
                     }
-                    // Otherwise drop directly onto canvas at pointer location.
-                    let snapped = Point::new(
-                        (world_pt.x / SNAP_GRID).round() * SNAP_GRID,
-                        (world_pt.y / SNAP_GRID).round() * SNAP_GRID,
-                    );
-                    let (next, new_id) = add_step(self.flow(), kind, snapped);
-                    if self.history.push(next) {
-                        self.selected_lane = None;
-                        self.selection = HashSet::from([new_id.clone()]);
-                        self.reconcile_after_flow_change(Some(window), cx);
-                        self.sync_inspector_inputs(window, cx);
-                        self.begin_inline_edit(&new_id, window, cx);
+                    // Otherwise snap strictly into the target grid cell (inserting a column if occupied).
+                    if let Some(slot) =
+                        target_slot.or_else(|| hit_grid_slot(&flow, &layout, world_pt))
+                    {
+                        let base = if step_at_slot(&flow, &slot).is_some() {
+                            insert_column(&flow, slot.col)
+                        } else {
+                            flow
+                        };
+                        let (next, added) = place_step(&base, kind, slot.clone());
+                        if let Some(new_id) = added
+                            && self.history.push(next)
+                        {
+                            self.selected_lane = None;
+                            self.selection = HashSet::from([new_id.clone()]);
+                            self.cursor_slot = Some(slot);
+                            self.reconcile_after_flow_change(Some(window), cx);
+                            self.sync_inspector_inputs(window, cx);
+                            self.begin_inline_edit(&new_id, window, cx);
+                        }
                     }
                 }
             }
@@ -360,29 +362,29 @@ impl FlowchartEditor {
         cx.notify();
     }
 
-    fn resolve_drop_end(&self, world_pt: Point, excluded_step: &str) -> Option<End> {
+    fn resolve_drop_target(
+        &self,
+        layout: &ComputedLayout,
+        world_pt: Point,
+        excluded_step: &str,
+    ) -> Option<(String, Side)> {
         let flow = self.flow();
         for step in flow.steps.iter().rev() {
             if step.id == excluded_step {
                 continue;
             }
-            if let Some(side) = hit_connection_point(step, world_pt, self.camera.zoom) {
-                return Some(End {
-                    step: step.id.clone(),
-                    side,
-                    at: 0.5,
-                });
+            if let Some(rect) = layout.step_rect(&step.id)
+                && let Some(side) = hit_connection_point(rect, world_pt, self.camera.zoom)
+            {
+                return Some((step.id.clone(), side));
             }
         }
-        if let Some(step) = hit_step(flow, world_pt)
+        if let Some(step) = hit_step(flow, layout, world_pt)
             && step.id != excluded_step
+            && let Some(rect) = layout.step_rect(&step.id)
         {
-            let side = nearest_side(step, world_pt);
-            return Some(End {
-                step: step.id.clone(),
-                side,
-                at: 0.5,
-            });
+            let side = nearest_side_rect(rect, world_pt);
+            return Some((step.id.clone(), side));
         }
         None
     }
@@ -410,20 +412,25 @@ impl FlowchartEditor {
         &self,
         live: &Flow,
     ) -> Option<ConnectionPreview> {
-        let steps_map = step_by_id(live);
+        let layout = layout_flow(live);
         match &self.mode {
-            EditorMode::ConnectingLine { from, cursor_world } => {
-                let from_step = steps_map.get(from.step.as_str())?;
-                let start = end_point(from_step, from);
-                let target_end = self.resolve_drop_end(*cursor_world, &from.step);
-                let (end_pt, to_side, target_step) = if let Some(te) = target_end {
-                    let ts = steps_map.get(te.step.as_str())?;
-                    (end_point(ts, &te), te.side, Some(te.step))
+            EditorMode::ConnectingLine {
+                from_step,
+                from_side,
+                cursor_world,
+            } => {
+                let from_rect = layout.step_rect(from_step)?;
+                let side = from_side.unwrap_or_else(|| nearest_side_rect(from_rect, *cursor_world));
+                let start = end_point_rect(from_rect, side);
+                let target = self.resolve_drop_target(&layout, *cursor_world, from_step);
+                let (end_pt, to_side, target_step) = if let Some((ts_id, ts_side)) = target {
+                    let ts_rect = layout.step_rect(&ts_id)?;
+                    (end_point_rect(ts_rect, ts_side), ts_side, Some(ts_id))
                 } else {
-                    (*cursor_world, from.side.opposite(), None)
+                    (*cursor_world, side.opposite(), None)
                 };
                 Some(ConnectionPreview {
-                    path: orthogonal_path(start, from.side, end_pt, to_side, None),
+                    path: orthogonal_path(start, side, end_pt, to_side, None),
                     target_step,
                 })
             }
@@ -433,19 +440,22 @@ impl FlowchartEditor {
                 cursor_world,
                 ..
             } => {
-                let fixed_step = steps_map.get(fixed_end.step.as_str())?;
-                let fixed_pt = end_point(fixed_step, fixed_end);
-                let target_end = self.resolve_drop_end(*cursor_world, &fixed_end.step);
-                let (drag_pt, drag_side, target_step) = if let Some(te) = target_end {
-                    let ts = steps_map.get(te.step.as_str())?;
-                    (end_point(ts, &te), te.side, Some(te.step))
+                let fixed_rect = layout.step_rect(&fixed_end.step)?;
+                let fixed_side = fixed_end
+                    .side
+                    .unwrap_or_else(|| nearest_side_rect(fixed_rect, *cursor_world));
+                let fixed_pt = end_point_rect(fixed_rect, fixed_side);
+                let target = self.resolve_drop_target(&layout, *cursor_world, &fixed_end.step);
+                let (drag_pt, drag_side, target_step) = if let Some((ts_id, ts_side)) = target {
+                    let ts_rect = layout.step_rect(&ts_id)?;
+                    (end_point_rect(ts_rect, ts_side), ts_side, Some(ts_id))
                 } else {
-                    (*cursor_world, fixed_end.side.opposite(), None)
+                    (*cursor_world, fixed_side.opposite(), None)
                 };
                 let path = if *moving_from {
-                    orthogonal_path(drag_pt, drag_side, fixed_pt, fixed_end.side, None)
+                    orthogonal_path(drag_pt, drag_side, fixed_pt, fixed_side, None)
                 } else {
-                    orthogonal_path(fixed_pt, fixed_end.side, drag_pt, drag_side, None)
+                    orthogonal_path(fixed_pt, fixed_side, drag_pt, drag_side, None)
                 };
                 Some(ConnectionPreview { path, target_step })
             }

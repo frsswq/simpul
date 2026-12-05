@@ -1,143 +1,119 @@
-//! Pure geometric hit-testing and direct-manipulation helpers for the canvas.
+//! Pure geometric hit-testing and strict-grid interaction helpers for the canvas.
 
 use flow_core::{
-    Flow, Point, Rect, Side, Step, StepKind, document_box, end_point, frame_of, route_all_lines,
-    style::{MIN_STEP_HEIGHT, MIN_STEP_WIDTH, SNAP_GRID},
+    CELL_WIDTH, ComputedLayout, Flow, GridSlot, Point, Rect, Side, Step, StepKind,
+    document_box_rect, end_point_rect,
 };
 
-/// The 8 resize handles shown around a selected step (Rule B6).
+/// Interactive action button in the column header bar above the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResizeHandle {
-    NorthWest,
-    North,
-    NorthEast,
-    East,
-    SouthEast,
-    South,
-    SouthWest,
-    West,
+pub enum ColumnHeaderHit {
+    InsertBefore(u16),
+    Delete(u16),
 }
 
-impl ResizeHandle {
-    pub const ALL: [Self; 8] = [
-        Self::NorthWest,
-        Self::North,
-        Self::NorthEast,
-        Self::East,
-        Self::SouthEast,
-        Self::South,
-        Self::SouthWest,
-        Self::West,
-    ];
-
-    pub fn position(self, rect: Rect) -> Point {
-        match self {
-            Self::NorthWest => Point::new(rect.x, rect.y),
-            Self::North => Point::new(rect.x + rect.width / 2.0, rect.y),
-            Self::NorthEast => Point::new(rect.right(), rect.y),
-            Self::East => Point::new(rect.right(), rect.y + rect.height / 2.0),
-            Self::SouthEast => Point::new(rect.right(), rect.bottom()),
-            Self::South => Point::new(rect.x + rect.width / 2.0, rect.bottom()),
-            Self::SouthWest => Point::new(rect.x, rect.bottom()),
-            Self::West => Point::new(rect.x, rect.y + rect.height / 2.0),
-        }
-    }
-
-    /// Compute the resized rectangle from an initial rect and current dragged pointer world position.
-    pub fn apply(self, start: Rect, world_pt: Point) -> Rect {
-        let mut left = start.x;
-        let mut right = start.right();
-        let mut top = start.y;
-        let mut bottom = start.bottom();
-
-        let snapped_x = (world_pt.x / SNAP_GRID).round() * SNAP_GRID;
-        let snapped_y = (world_pt.y / SNAP_GRID).round() * SNAP_GRID;
-
-        match self {
-            Self::NorthWest | Self::West | Self::SouthWest => {
-                left = snapped_x.min(right - MIN_STEP_WIDTH);
-            }
-            Self::NorthEast | Self::East | Self::SouthEast => {
-                right = snapped_x.max(left + MIN_STEP_WIDTH);
-            }
-            Self::North | Self::South => {}
-        }
-
-        match self {
-            Self::NorthWest | Self::North | Self::NorthEast => {
-                top = snapped_y.min(bottom - MIN_STEP_HEIGHT);
-            }
-            Self::SouthWest | Self::South | Self::SouthEast => {
-                bottom = snapped_y.max(top + MIN_STEP_HEIGHT);
-            }
-            Self::East | Self::West => {}
-        }
-
-        Rect::new(left, top, right - left, bottom - top)
-    }
-}
-
-/// A draggable middle segment grip on a selected connector (Rule C6).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SegmentGrip {
-    pub segment: usize,
-    pub vertical: bool,
-    pub center: Point,
-}
-
-/// Geometry of a Visio `AutoConnect` hover arrow around a step (Rules D1, D2, D6).
+/// Geometry of a Visio `AutoConnect` hover arrow around a step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoConnectGeometry {
     pub side: Side,
     /// Visual arrow triangle box in world coordinates.
     pub arrow_rect: Rect,
-    /// Bridge hover area reaching back to the step border so arrows do not flicker (Rule D2).
+    /// Bridge hover area reaching back to the step border so arrows do not flicker.
     pub bridge_rect: Rect,
     /// Floating 4-shape mini menu container box in world coordinates.
     pub menu_rect: Rect,
 }
 
-pub fn autoconnect_geometry(step: &Step, side: Side, zoom: f64) -> AutoConnectGeometry {
+/// Number of columns rendered inside the diagram frame (occupied columns, or 4 on an empty sheet).
+pub fn visible_col_count(layout: &ComputedLayout) -> u16 {
+    layout.col_count().max(4)
+}
+
+/// World rectangle of column `col`'s header pill above the diagram title bar.
+pub fn column_header_rect(flow: &Flow, layout: &ComputedLayout, col: u16) -> Rect {
+    let x = layout.col_x(flow, col);
+    Rect::new(x, -26.0, CELL_WIDTH, 20.0)
+}
+
+/// World rectangles of the `+` (insert column before) and `x` (delete column) mini buttons
+/// inside a column header pill.
+pub fn column_header_buttons(header: Rect) -> (Rect, Rect) {
+    let btn_w = 18.0;
+    let btn_h = 16.0;
+    let y = header.y + (header.height - btn_h) / 2.0;
+    let insert_rect = Rect::new(header.x + 3.0, y, btn_w, btn_h);
+    let delete_rect = Rect::new(header.right() - btn_w - 3.0, y, btn_w, btn_h);
+    (insert_rect, delete_rect)
+}
+
+/// Hit-test column header insert/delete controls when the grid overlay is visible.
+pub fn hit_column_header(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    world_pt: Point,
+    show_grid: bool,
+) -> Option<ColumnHeaderHit> {
+    if !show_grid {
+        return None;
+    }
+    let visible = visible_col_count(layout);
+    for col in 0..visible {
+        let header = column_header_rect(flow, layout, col);
+        if !header.contains(world_pt) {
+            continue;
+        }
+        let (ins, del) = column_header_buttons(header);
+        if ins.contains(world_pt) {
+            return Some(ColumnHeaderHit::InsertBefore(col));
+        }
+        if del.contains(world_pt) && col < layout.col_count() {
+            return Some(ColumnHeaderHit::Delete(col));
+        }
+    }
+    None
+}
+
+pub fn autoconnect_geometry(step_rect: Rect, side: Side, zoom: f64) -> AutoConnectGeometry {
     let inv = (1.0 / zoom).clamp(0.4, 2.5);
     let gap = 12.0 * inv;
     let size = 18.0 * inv;
     let half = size / 2.0;
-    let cx = step.x + step.width / 2.0;
-    let cy = step.y + step.height / 2.0;
+    let cx = step_rect.x + step_rect.width / 2.0;
+    let cy = step_rect.y + step_rect.height / 2.0;
 
     let (arrow_rect, bridge_rect) = match side {
         Side::Right => (
-            Rect::new(step.x + step.width + gap, cy - half, size, size),
+            Rect::new(step_rect.right() + gap, cy - half, size, size),
             Rect::new(
-                step.x + step.width,
+                step_rect.right(),
                 cy - half - 4.0 * inv,
                 gap + size + 4.0 * inv,
                 size + 8.0 * inv,
             ),
         ),
         Side::Left => (
-            Rect::new(step.x - gap - size, cy - half, size, size),
+            Rect::new(step_rect.x - gap - size, cy - half, size, size),
             Rect::new(
-                step.x - gap - size - 4.0 * inv,
+                step_rect.x - gap - size - 4.0 * inv,
                 cy - half - 4.0 * inv,
                 gap + size + 4.0 * inv,
                 size + 8.0 * inv,
             ),
         ),
         Side::Bottom => (
-            Rect::new(cx - half, step.y + step.height + gap, size, size),
+            Rect::new(cx - half, step_rect.bottom() + gap, size, size),
             Rect::new(
                 cx - half - 4.0 * inv,
-                step.y + step.height,
+                step_rect.bottom(),
                 size + 8.0 * inv,
                 gap + size + 4.0 * inv,
             ),
         ),
         Side::Top => (
-            Rect::new(cx - half, step.y - gap - size, size, size),
+            Rect::new(cx - half, step_rect.y - gap - size, size, size),
             Rect::new(
                 cx - half - 4.0 * inv,
-                step.y - gap - size - 4.0 * inv,
+                step_rect.y - gap - size - 4.0 * inv,
                 size + 8.0 * inv,
                 gap + size + 4.0 * inv,
             ),
@@ -165,7 +141,7 @@ pub fn autoconnect_geometry(step: &Step, side: Side, zoom: f64) -> AutoConnectGe
     }
 }
 
-/// Return the 4 mini-menu shape buttons and their world rectangles (Rule D6).
+/// Return the 4 mini-menu shape buttons and their world rectangles.
 pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> [(StepKind, Rect); 4] {
     let inv = (1.0 / zoom).clamp(0.4, 2.5);
     let pad = 4.0 * inv;
@@ -181,40 +157,23 @@ pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> [(StepKin
 }
 
 /// Find the topmost step containing `world_pt` (including its attached document callout).
-pub fn hit_step(flow: &Flow, world_pt: Point) -> Option<&Step> {
+pub fn hit_step<'a>(flow: &'a Flow, layout: &ComputedLayout, world_pt: Point) -> Option<&'a Step> {
     flow.steps.iter().rev().find(|step| {
-        step.rect().contains(world_pt)
+        let Some(rect) = layout.step_rect(&step.id) else {
+            return false;
+        };
+        rect.contains(world_pt)
             || (step.kind.allows_document()
                 && step.document.is_some()
-                && document_box(step).contains(world_pt))
+                && document_box_rect(rect).contains(world_pt))
     })
 }
 
-/// Hit-test the 8 resize handles of a step.
-pub fn hit_resize_handle(step: &Step, world_pt: Point, zoom: f64) -> Option<ResizeHandle> {
-    let radius = 7.0 / zoom;
-    let rect = step.rect();
-    for handle in ResizeHandle::ALL {
-        let pos = handle.position(rect);
-        if (world_pt.x - pos.x).abs() <= radius && (world_pt.y - pos.y).abs() <= radius {
-            return Some(handle);
-        }
-    }
-    None
-}
-
 /// Hit-test the 4 midpoint connection points on a step's sides.
-pub fn hit_connection_point(step: &Step, world_pt: Point, zoom: f64) -> Option<Side> {
+pub fn hit_connection_point(step_rect: Rect, world_pt: Point, zoom: f64) -> Option<Side> {
     let radius = 8.0 / zoom;
     for side in Side::ALL {
-        let pt = end_point(
-            step,
-            &flow_core::End {
-                step: step.id.clone(),
-                side,
-                at: 0.5,
-            },
-        );
+        let pt = end_point_rect(step_rect, side);
         if pt.distance(world_pt) <= radius {
             return Some(side);
         }
@@ -222,71 +181,15 @@ pub fn hit_connection_point(step: &Step, world_pt: Point, zoom: f64) -> Option<S
     None
 }
 
-/// Compute middle-segment drag grips for a connector polyline.
-pub fn segment_grips(path: &[Point]) -> Vec<SegmentGrip> {
-    let mut grips = Vec::new();
-    if path.len() < 4 {
-        return grips;
-    }
-    for index in 1..path.len() - 2 {
-        let a = path[index];
-        let b = path[index + 1];
-        let vertical = (a.x - b.x).abs() < 0.5;
-        grips.push(SegmentGrip {
-            segment: index,
-            vertical,
-            center: Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y)),
-        });
-    }
-    grips
-}
-
-/// Hit-test segment grips of a selected line.
-pub fn hit_segment_grip(path: &[Point], world_pt: Point, zoom: f64) -> Option<SegmentGrip> {
-    let inv = 1.0 / zoom;
-    for grip in segment_grips(path) {
-        let half_w = if grip.vertical { 7.0 * inv } else { 12.0 * inv };
-        let half_h = if grip.vertical { 12.0 * inv } else { 7.0 * inv };
-        if (world_pt.x - grip.center.x).abs() <= half_w
-            && (world_pt.y - grip.center.y).abs() <= half_h
-        {
-            return Some(grip);
-        }
-    }
-    None
-}
-
-/// Apply a drag offset to a middle segment, snapping to the 10 px grid.
-pub fn apply_segment_drag(
-    base_path: &[Point],
-    segment: usize,
-    vertical: bool,
-    world_pt: Point,
-) -> Vec<Point> {
-    let snapped =
-        ((if vertical { world_pt.x } else { world_pt.y }) / SNAP_GRID).round() * SNAP_GRID;
-    base_path
-        .iter()
-        .enumerate()
-        .map(|(index, &pt)| {
-            if index == segment || index == segment + 1 {
-                if vertical {
-                    Point::new(snapped, pt.y)
-                } else {
-                    Point::new(pt.x, snapped)
-                }
-            } else {
-                pt
-            }
-        })
-        .collect()
-}
-
 /// Hit-test a connector line within `tolerance_px` screen pixels.
-pub fn hit_line(flow: &Flow, world_pt: Point, zoom: f64) -> Option<String> {
-    let paths = route_all_lines(flow);
+pub fn hit_line(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    world_pt: Point,
+    zoom: f64,
+) -> Option<String> {
     let tolerance = (8.0 / zoom).max(4.0);
-    for (line, path) in flow.lines.iter().zip(paths.iter()).rev() {
+    for (line, path) in flow.lines.iter().zip(layout.line_paths.iter()).rev() {
         for pair in path.windows(2) {
             if point_to_segment_distance(world_pt, pair[0], pair[1]) <= tolerance {
                 return Some(line.id.clone());
@@ -322,30 +225,9 @@ fn point_to_segment_distance(p: Point, a: Point, b: Point) -> f64 {
     p.distance(proj)
 }
 
-/// Hit-test the bottom divider border of any swimlane for vertical height resizing.
-///
-/// Returns `(lane_id, current_lane_height)` when `world_pt` is within `6 px` (screen)
-/// of a swimlane's bottom horizontal border.
-pub fn hit_lane_divider(flow: &Flow, world_pt: Point, zoom: f64) -> Option<(String, f64)> {
-    let frame = frame_of(flow);
-    if world_pt.x < 0.0 || world_pt.x > frame.width {
-        return None;
-    }
-    let tolerance = (6.0 / zoom).max(3.0);
-    for lane in &frame.lanes {
-        if (world_pt.y - lane.rect.bottom()).abs() <= tolerance {
-            return Some((lane.id.clone(), lane.rect.height));
-        }
-    }
-    None
-}
-
-/// Hit-test swimlane left header strips (Visio lane selection, inline rename, and reorder handle).
-///
-/// Returns `(lane_id, lane_index)` when `world_pt` falls inside a swimlane header.
-pub fn hit_lane_header(flow: &Flow, world_pt: Point) -> Option<(String, usize)> {
-    let frame = frame_of(flow);
-    for (idx, lane) in frame.lanes.iter().enumerate() {
+/// Hit-test swimlane left header strips (lane selection, inline rename, and reorder handle).
+pub fn hit_lane_header(layout: &ComputedLayout, world_pt: Point) -> Option<(String, usize)> {
+    for (idx, lane) in layout.frame.lanes.iter().enumerate() {
         if lane.header.contains(world_pt) {
             return Some((lane.id.clone(), idx));
         }
@@ -353,33 +235,37 @@ pub fn hit_lane_header(flow: &Flow, world_pt: Point) -> Option<(String, usize)> 
     None
 }
 
-/// Compute the swimlane insertion boundary index (`0..=lanes.len()`) closest to `world_y`
-/// when dragging a new `Swimlane` from the stencil onto the diagram.
-pub fn lane_insert_index_at(flow: &Flow, world_y: f64) -> usize {
-    let frame = frame_of(flow);
-    for (idx, lane) in frame.lanes.iter().enumerate() {
+/// Hit-test an empty or occupied grid cell inside the swimlane body.
+///
+/// Allows dropping one column past the rightmost occupied column to append a new column.
+pub fn hit_grid_slot(flow: &Flow, layout: &ComputedLayout, world_pt: Point) -> Option<GridSlot> {
+    layout.slot_at_point(flow, world_pt, visible_col_count(layout).saturating_add(1))
+}
+
+/// Compute the swimlane insertion boundary index (`0..=lanes.len()`) closest to `world_y`.
+pub fn lane_insert_index_at(layout: &ComputedLayout, world_y: f64) -> usize {
+    for (idx, lane) in layout.frame.lanes.iter().enumerate() {
         let mid_y = lane.rect.y + lane.rect.height / 2.0;
         if world_y < mid_y {
             return idx;
         }
     }
-    frame.lanes.len()
+    layout.frame.lanes.len()
 }
 
-/// Compute the target reorder index (`0..lanes.len()`) when dragging an existing swimlane header
-/// to vertical coordinate `world_y`.
-pub fn lane_reorder_target_index(flow: &Flow, lane_id: &str, world_y: f64) -> usize {
-    let frame = frame_of(flow);
-    let count = frame.lanes.len();
+/// Compute the target reorder index (`0..lanes.len()`) when dragging an existing swimlane header.
+pub fn lane_reorder_target_index(layout: &ComputedLayout, lane_id: &str, world_y: f64) -> usize {
+    let count = layout.frame.lanes.len();
     if count <= 1 {
         return 0;
     }
-    let from_idx = frame
+    let from_idx = layout
+        .frame
         .lanes
         .iter()
         .position(|l| l.id == lane_id)
         .unwrap_or(0);
-    let insert_slot = lane_insert_index_at(flow, world_y);
+    let insert_slot = lane_insert_index_at(layout, world_y);
     if insert_slot > from_idx {
         (insert_slot - 1).min(count - 1)
     } else {
@@ -387,13 +273,13 @@ pub fn lane_reorder_target_index(flow: &Flow, lane_id: &str, world_y: f64) -> us
     }
 }
 
-/// Return `true` when `step_id` already has a connector attached on `side`.
-///
-/// Matches Visio's `AutoConnect` rule of showing blue quick-connect triangles only on
-/// available sides.
-pub fn is_side_occupied(flow: &Flow, step_id: &str, side: Side) -> bool {
-    flow.lines.iter().any(|line| {
-        (line.from.step == step_id && line.from.side == side)
-            || (line.to.step == step_id && line.to.side == side)
-    })
+/// Return `true` when `step_id` already has a resolved connector attached on `side`.
+pub fn is_side_occupied(flow: &Flow, layout: &ComputedLayout, step_id: &str, side: Side) -> bool {
+    flow.lines
+        .iter()
+        .zip(layout.resolved_ends.iter())
+        .any(|(line, &(from_side, to_side))| {
+            (line.from.step == step_id && from_side == side)
+                || (line.to.step == step_id && to_side == side)
+        })
 }

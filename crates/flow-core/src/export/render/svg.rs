@@ -3,10 +3,11 @@
 use std::fmt::Write as _;
 
 use crate::geometry::{
-    document_box, frame_of, line_label_point, logo_place, number_box, route_all_lines, shows_number,
+    ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
+    logo_place, number_box_rect, shows_number,
 };
 use crate::hops::{line_hops, svg_path_with_hops};
-use crate::model::{Flow, Point, Rect, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, Point, Rect, Step, StepKind};
 use crate::style::{
     ARROW_SIZE, CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER,
@@ -25,7 +26,8 @@ const FONT_FALLBACK_TITLE: &str = "Georgia, Liberation Serif, DejaVu Serif, seri
 /// Render `flow` as a self-contained SVG document including frame, swimlanes, shapes,
 /// document callouts, routed connectors with crossing hops, arrowheads, and labels.
 pub fn write_svg(flow: &Flow) -> String {
-    let frame = frame_of(flow);
+    let layout = layout_flow(flow);
+    let frame = &layout.frame;
     let template = template_for(&flow.template);
     let page_w = frame.width + SHEET_MARGIN_PX * 2.0;
     let page_h = frame.height + SHEET_MARGIN_PX * 2.0;
@@ -44,10 +46,12 @@ pub fn write_svg(flow: &Flow) -> String {
         r#"<g transform="translate({SHEET_MARGIN_PX:.2},{SHEET_MARGIN_PX:.2})">"#
     );
 
-    render_frame(&mut out, flow, &frame, template);
-    render_connectors(&mut out, flow);
+    render_frame(&mut out, flow, frame, template);
+    render_connectors(&mut out, flow, &layout);
     for step in &flow.steps {
-        render_step(&mut out, step);
+        if let Some(rect) = layout.step_rect(&step.id) {
+            render_step(&mut out, step, rect);
+        }
     }
 
     out.push_str("</g>\n</svg>\n");
@@ -139,9 +143,9 @@ fn render_frame(
     }
 }
 
-fn render_connectors(out: &mut String, flow: &Flow) {
-    let routed = route_all_lines(flow);
-    let hops = line_hops(&routed);
+fn render_connectors(out: &mut String, flow: &Flow, layout: &ComputedLayout) {
+    let routed = &layout.line_paths;
+    let hops = line_hops(routed);
 
     for (idx, line) in flow.lines.iter().enumerate() {
         let Some(points) = routed.get(idx) else {
@@ -208,8 +212,7 @@ fn render_arrowhead(out: &mut String, prev: Point, tip: Point) {
     );
 }
 
-fn render_step(out: &mut String, step: &Step) {
-    let rect = step.rect();
+fn render_step(out: &mut String, step: &Step, rect: Rect) {
     match step.kind {
         StepKind::Process => {
             write_rect(out, rect, PAPER, INK, STROKE);
@@ -274,7 +277,7 @@ fn render_step(out: &mut String, step: &Step) {
 
     // Top-left number badge
     if shows_number(step) {
-        let nb = number_box(step);
+        let nb = number_box_rect(rect);
         write_rect(out, nb, PAPER, INK, STROKE);
         let cx = nb.x + nb.width / 2.0;
         let cy = nb.y + nb.height / 2.0;
@@ -285,11 +288,14 @@ fn render_step(out: &mut String, step: &Step) {
         );
     }
 
-    // Bottom-right wavy document overlay
+    // Bottom-right wavy document overlay (single or stacked multi-document)
     if step.kind.allows_document()
         && let Some(ref doc_text) = step.document
     {
-        let doc = document_box(step);
+        if step.document_style == DocumentStyle::Multiple {
+            render_document_shape(out, document_stack_back_rect(rect));
+        }
+        let doc = document_box_rect(rect);
         render_document_shape(out, doc);
         let text_rect = Rect::new(
             doc.x + TEXT_SPACING,

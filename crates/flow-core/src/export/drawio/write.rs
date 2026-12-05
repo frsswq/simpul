@@ -8,10 +8,10 @@ use base64::engine::general_purpose::STANDARD;
 use quick_xml::Writer;
 
 use crate::geometry::{
-    document_box, frame_of, logo_place, route_all_lines, shows_number, step_by_id,
+    document_box_rect, document_stack_back_rect, layout_flow, logo_place, shows_number, step_by_id,
 };
 use crate::logo::{Logo, logo_svg};
-use crate::model::{Flow, Point, Side, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, Point, Side, Step, StepKind};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
@@ -34,8 +34,15 @@ fn step_style(step: &Step) -> String {
         StepKind::Start => ("shape=mxgraph.dfd.start;", "start"),
         StepKind::End => ("shape=mxgraph.dfd.start;", "end"),
     };
-    let pinned_part = if step.pinned { "simpulPinned=1;" } else { "" };
-    format!("{base}{shape_part}fontSize={STEP_FONT_SIZE};simpulKind={kind_tag};{pinned_part}")
+    let doc_style_part = if step.document_style == DocumentStyle::Multiple {
+        "simpulDocStyle=multiple;"
+    } else {
+        ""
+    };
+    format!(
+        "{base}{shape_part}fontSize={STEP_FONT_SIZE};simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}",
+        step.col, step.track
+    )
 }
 
 fn number_style() -> String {
@@ -47,6 +54,13 @@ fn number_style() -> String {
 fn document_style() -> String {
     format!(
         "{}shape=document;boundedLbl=1;fontSize={DOCUMENT_FONT_SIZE};align=center;verticalAlign=middle;simpulRole=document;",
+        box_style()
+    )
+}
+
+fn document_back_style() -> String {
+    format!(
+        "{}shape=document;boundedLbl=1;simpulRole=document-back;",
         box_style()
     )
 }
@@ -158,10 +172,11 @@ fn is_valid_xml_attr_suffix(key: &str) -> bool {
 /// Serialize `flow` as native draw.io XML with swimlane containers, child step badges,
 /// child document callouts, native shapes, and orthogonal connectors.
 pub fn write_drawio(flow: &Flow) -> String {
-    let frame = frame_of(flow);
+    let layout = layout_flow(flow);
+    let frame = &layout.frame;
     let template = template_for(&flow.template);
     let steps = step_by_id(flow);
-    let paths = route_all_lines(flow);
+    let paths = &layout.line_paths;
 
     let title = flow
         .fields
@@ -286,7 +301,11 @@ pub fn write_drawio(flow: &Flow) -> String {
 
                                 let num_style = number_style();
                                 let doc_style = document_style();
+                                let doc_back_style = document_back_style();
                                 for step in &flow.steps {
+                                    let Some(rect) = layout.step_rect(&step.id) else {
+                                        continue;
+                                    };
                                     let (parent, dy) = match lane_top.get(step.lane.as_str()) {
                                         Some(&top) => (format!("lane-{}", step.lane), top),
                                         None => ("1".to_owned(), 0.0),
@@ -298,10 +317,10 @@ pub fn write_drawio(flow: &Flow) -> String {
                                         &parent,
                                         &step.text,
                                         &step_style(step),
-                                        step.x,
-                                        step.y - dy,
-                                        step.width,
-                                        step.height,
+                                        rect.x,
+                                        rect.y - dy,
+                                        rect.width,
+                                        rect.height,
                                     )?;
                                     if shows_number(step) {
                                         write_vertex(
@@ -319,15 +338,29 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     if step.kind.allows_document()
                                         && let Some(ref document) = step.document
                                     {
-                                        let doc = document_box(step);
+                                        if step.document_style == DocumentStyle::Multiple {
+                                            let back = document_stack_back_rect(rect);
+                                            write_vertex(
+                                                w,
+                                                &format!("document-back-{}", step.id),
+                                                &step_cell_id,
+                                                "",
+                                                &doc_back_style,
+                                                back.x - rect.x,
+                                                back.y - rect.y,
+                                                back.width,
+                                                back.height,
+                                            )?;
+                                        }
+                                        let doc = document_box_rect(rect);
                                         write_vertex(
                                             w,
                                             &format!("document-{}", step.id),
                                             &step_cell_id,
                                             document,
                                             &doc_style,
-                                            doc.x - step.x,
-                                            doc.y - step.y,
+                                            doc.x - rect.x,
+                                            doc.y - rect.y,
                                             doc.width,
                                             doc.height,
                                         )?;
@@ -343,15 +376,27 @@ pub fn write_drawio(flow: &Flow) -> String {
                                         continue;
                                     };
                                     let path = &paths[index];
-                                    let (exit_x, exit_y) = fraction(line.from.side, line.from.at);
-                                    let (entry_x, entry_y) = fraction(line.to.side, line.to.at);
-                                    let route_tag = if line.pinned {
-                                        "simpulPinned=1;"
-                                    } else {
-                                        "simpulAuto=1;"
-                                    };
+                                    let (from_side, to_side) = layout
+                                        .resolved_ends
+                                        .get(index)
+                                        .copied()
+                                        .unwrap_or((Side::Right, Side::Left));
+                                    let (exit_x, exit_y) = fraction(from_side, 0.5);
+                                    let (entry_x, entry_y) = fraction(to_side, 0.5);
+                                    let from_override = line
+                                        .from
+                                        .side
+                                        .map_or_else(String::new, |s| {
+                                            format!("simpulFromSide={};", s.as_str())
+                                        });
+                                    let to_override = line
+                                        .to
+                                        .side
+                                        .map_or_else(String::new, |s| {
+                                            format!("simpulToSide={};", s.as_str())
+                                        });
                                     let edge_style = format!(
-                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{route_tag}",
+                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}",
                                         num(exit_x),
                                         num(exit_y),
                                         num(entry_x),
@@ -362,9 +407,7 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     let tgt_id = format!("step-{}", to.id);
                                     let label_val = line.label.as_deref().unwrap_or("");
                                     let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
-                                    let waypoints: &[Point] = if line.pinned {
-                                        &line.via
-                                    } else if path.len() > 2 {
+                                    let waypoints: &[Point] = if path.len() > 2 {
                                         &path[1..path.len() - 1]
                                     } else {
                                         &[]

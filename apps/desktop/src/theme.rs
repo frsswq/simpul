@@ -83,13 +83,10 @@ pub const DESTRUCTIVE: u32 = 0xC42B1C;
 /// brand brand mark navy (`logo.svg`).
 pub const BRAND_NAVY: u32 = 0x1D3863;
 
-/// Canvas pasteboard, elevated page sheet, gridlines, and inch rulers.
+/// Canvas pasteboard, elevated page sheet, and grid slot outlines.
 pub const PASTEBOARD: u32 = 0xE6E6E6;
 pub const PAGE_BORDER: u32 = 0xC8C6C4;
 pub const GRID_MAJOR: u32 = 0xE8E8E8;
-pub const GRID_MINOR: u32 = 0xF3F3F3;
-pub const RULER_BG: u32 = 0xFAFAFA;
-pub const RULER_TICK: u32 = 0x8A8886;
 pub const SLIDER_TRACK: u32 = 0xB3B0AD;
 
 /// Visio-style swimlane ownership, selection, and insertion feedback tokens.
@@ -148,7 +145,6 @@ pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const STENCIL_BANNER_HEIGHT: f32 = 26.0;
 pub const PAGE_TAB_HEIGHT: f32 = 26.0;
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
-pub const RULER_THICKNESS: f32 = 20.0;
 
 // ============================================================================
 // 5. Typeset Typography Scale (size, line-height, weight, OpenType kerning)
@@ -219,9 +215,6 @@ pub const TYPE_NUMERIC: TypeStyle = TypeStyle {
     color: MUTED_FOREGROUND,
     tabular_nums: true,
 };
-
-pub const TYPE_RULER_SIZE: f32 = 9.0;
-pub const TYPE_RULER_LEADING: f32 = 11.0;
 
 /// Cached OpenType kerning + standard ligatures for crisp UI typography.
 pub fn font_features_ui() -> FontFeatures {

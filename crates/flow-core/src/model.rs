@@ -45,6 +45,16 @@ impl Side {
             Self::Bottom => "bottom",
         }
     }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
 }
 
 /// Shape kind of a flowchart step.
@@ -125,6 +135,63 @@ impl StepKind {
     }
 }
 
+/// Visual style of a step's attached document callout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentStyle {
+    #[default]
+    Single,
+    Multiple,
+}
+
+impl DocumentStyle {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Multiple => "multiple",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "single" => Some(Self::Single),
+            "multiple" => Some(Self::Multiple),
+            _ => None,
+        }
+    }
+
+    pub const fn is_single(self) -> bool {
+        matches!(self, Self::Single)
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Required by serde `skip_serializing_if` signature.
+fn is_single_doc_style(style: &DocumentStyle) -> bool {
+    style.is_single()
+}
+
+/// Discrete address on the strict swimlane-column grid.
+///
+/// Columns (`col`) are global across all swimlanes so vertical handoffs align straight.
+/// Tracks (`track`) are vertical sub-rows inside a lane (0 by default; 1, 2... for branches).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GridSlot {
+    pub lane: String,
+    #[serde(default)]
+    pub track: u16,
+    pub col: u16,
+}
+
+impl GridSlot {
+    pub fn new(lane: impl Into<String>, track: u16, col: u16) -> Self {
+        Self {
+            lane: lane.into(),
+            track,
+            col,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f64,
@@ -188,71 +255,81 @@ impl Rect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lane {
     pub id: String,
     pub name: String,
-    /// Lane height in pixels. Lanes are stacked from the top in list order.
-    pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub id: String,
-    /// The step number shown in the top-left corner box (process steps only), e.g. "9a".
+    /// The step number shown in the top-left corner box (Process, Decision, Subprocess), e.g. "9a".
     pub number: String,
     pub kind: StepKind,
     pub text: String,
+    /// Owning swimlane ID.
     pub lane: String,
-    /// Top-left corner on the page in pixels (96 px/in).
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
+    /// Sub-row index inside the owning swimlane (0 by default).
+    #[serde(default)]
+    pub track: u16,
+    /// Global column index shared across all swimlanes (0-based).
+    pub col: u16,
     /// Optional document produced by the step, rendered at its bottom-right corner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
-    /// True when the user placed or resized the step, so future Tidy keeps it in place.
-    #[serde(default)]
-    pub pinned: bool,
+    /// Single or stacked multi-document visual icon for the attached document callout.
+    #[serde(default, skip_serializing_if = "is_single_doc_style")]
+    pub document_style: DocumentStyle,
 }
 
 impl Step {
-    pub const fn rect(&self) -> Rect {
-        Rect::new(self.x, self.y, self.width, self.height)
-    }
-
-    pub fn center(&self) -> Point {
-        self.rect().center()
+    pub fn slot(&self) -> GridSlot {
+        GridSlot {
+            lane: self.lane.clone(),
+            track: self.track,
+            col: self.col,
+        }
     }
 }
 
-/// One end of a connector line: a point on a side of a step, `at` from 0 (left/top) to 1.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One end of a connector line glued to a step, with an optional manual side override.
+///
+/// When `side` is `None`, layout and routing pick the cleanest side automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct End {
     pub step: String,
-    pub side: Side,
-    pub at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl End {
+    pub fn auto(step: impl Into<String>) -> Self {
+        Self {
+            step: step.into(),
+            side: None,
+        }
+    }
+
+    pub fn with_side(step: impl Into<String>, side: Side) -> Self {
+        Self {
+            step: step.into(),
+            side: Some(side),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     pub id: String,
     pub from: End,
     pub to: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// User-adjusted bend points between the two ends, in order. Empty for automatic routing.
-    #[serde(default)]
-    pub via: Vec<Point>,
-    #[serde(default)]
-    pub pinned: bool,
 }
 
-/// The flowchart document saved to `.json` and consumed by the editor and exporters.
-///
-/// Units are pixels at 96 per inch, origin at top-left, Y increasing downward.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The strict swimlane-column grid flowchart document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
     pub id: String,
     pub template: String,
@@ -276,15 +353,10 @@ impl Flow {
             if !lane_ids.insert(lane.id.as_str()) {
                 return Err(format!("duplicate lane id \"{}\"", lane.id));
             }
-            if !lane.height.is_finite() || lane.height <= 0.0 {
-                return Err(format!(
-                    "lane \"{}\" has invalid height {}",
-                    lane.id, lane.height
-                ));
-            }
         }
 
         let mut step_ids = HashSet::with_capacity(self.steps.len());
+        let mut occupied_slots = HashSet::with_capacity(self.steps.len());
         for step in &self.steps {
             if !step_ids.insert(step.id.as_str()) {
                 return Err(format!("duplicate step id \"{}\"", step.id));
@@ -295,14 +367,19 @@ impl Flow {
                     step.id, step.lane
                 ));
             }
-            if !step.x.is_finite()
-                || !step.y.is_finite()
-                || !step.width.is_finite()
-                || !step.height.is_finite()
-                || step.width <= 0.0
-                || step.height <= 0.0
+            if !occupied_slots.insert((step.lane.as_str(), step.track, step.col)) {
+                return Err(format!(
+                    "UniqueOccupiedSlot violated: duplicate step at lane \"{}\" track {} col {}",
+                    step.lane, step.track, step.col
+                ));
+            }
+            if !step.kind.allows_document()
+                && (step.document.is_some() || step.document_style != DocumentStyle::Single)
             {
-                return Err(format!("step \"{}\" has invalid geometry", step.id));
+                return Err(format!(
+                    "DocumentPolicy violated: terminal step \"{}\" cannot carry a document",
+                    step.id
+                ));
             }
         }
 
@@ -331,31 +408,6 @@ impl Flow {
                     "NoDuplicateDirectedLines violated: duplicate line \"{}\" -> \"{}\"",
                     line.from.step, line.to.step
                 ));
-            }
-            if !line.from.at.is_finite()
-                || !(0.0..=1.0).contains(&line.from.at)
-                || !line.to.at.is_finite()
-                || !(0.0..=1.0).contains(&line.to.at)
-            {
-                return Err(format!(
-                    "line \"{}\" has out-of-range endpoint offset",
-                    line.id
-                ));
-            }
-            if line.pinned == line.via.is_empty() {
-                return Err(format!(
-                    "Pinned/HasVia invariant violated on line \"{}\": pinned={}, via.len()={}",
-                    line.id,
-                    line.pinned,
-                    line.via.len()
-                ));
-            }
-            if line
-                .via
-                .iter()
-                .any(|p| !p.x.is_finite() || !p.y.is_finite())
-            {
-                return Err(format!("line \"{}\" has non-finite bend point", line.id));
             }
         }
 

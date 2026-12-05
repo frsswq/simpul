@@ -1,5 +1,5 @@
-//! Live CLI verification for `flow-core` exports, routing, crossing hops, layout edits,
-//! undo history coalescing, and SVG logo parsing.
+//! Live CLI verification for strict-grid `flow-core` exports, routing, crossing hops,
+//! grid layout edits, legacy quantization, undo history coalescing, and SVG logo parsing.
 
 mod artifacts;
 
@@ -10,13 +10,15 @@ use std::time::{Duration, Instant};
 
 use flow_core::svg_path::path_polygons;
 use flow_core::{
-    End, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind, add_lane, add_line,
-    add_step, connect_toward, document_box, frame_of, insert_lane_at, line_hops, load_flow_bytes,
-    move_lane, move_step, new_flow, path_through, quick_add, reconnect_line, remove_items,
-    remove_lane, renumber, reorder_lane, resize_lane, resize_step, route_orthogonal_avoiding,
-    sample_flow, set_bends, set_document, shows_number, simplify, step_visual_bottom,
-    svg_path_with_hops, toggle_step_number, unpin, update_step_kind, write_drawio, write_pdf,
-    write_png, write_svg, write_vsdx,
+    DocumentStyle, End, GridSlot, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind,
+    add_lane, add_line, chain_step, compact_grid, connect_toward, delete_column, document_box_rect,
+    insert_column, insert_lane_at, layout_flow, line_hops, load_flow_bytes, move_lane,
+    move_step_to_slot, move_steps_by_delta, new_flow, parse_flow_json, path_through, place_step,
+    reconnect_line, remove_items, remove_lane, renumber, reorder_lane, reset_line_sides,
+    route_orthogonal_avoiding, sample_flow, set_document, set_document_style, set_line_sides,
+    shows_number, simplify, step_at_slot, step_visual_bottom_rect, svg_path_with_hops,
+    toggle_step_number, update_step_kind, write_drawio, write_pdf, write_png, write_svg,
+    write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -162,115 +164,126 @@ fn verify_routing_and_hops() -> Result<(), String> {
 fn verify_edits_and_history() -> Result<(), String> {
     let base = new_flow("sop");
     base.check_invariants()?;
+    let lane0 = base.lanes[0].id.clone();
+    let lane1 = base.lanes[1].id.clone();
 
-    let (flow, s1) = add_step(&base, StepKind::Start, Point::new(10.0, 10.0));
+    let (flow, s1_opt) = place_step(&base, StepKind::Start, GridSlot::new(&lane0, 0, 0));
+    let s1 = s1_opt.ok_or_else(|| "place_step failed on empty slot".to_owned())?;
     flow.check_invariants()?;
-    let (flow, s2) = add_step(&flow, StepKind::Process, Point::new(260.0, 120.0));
+
+    // Reject duplicate slot placement.
+    let (_, dup_opt) = place_step(&flow, StepKind::Process, GridSlot::new(&lane0, 0, 0));
+    check(
+        dup_opt.is_none(),
+        "place_step allowed placing onto an occupied slot",
+    )?;
+
+    let (flow, s2_opt) = place_step(&flow, StepKind::Process, GridSlot::new(&lane0, 0, 1));
+    let s2 = s2_opt.ok_or_else(|| "second place_step failed".to_owned())?;
     flow.check_invariants()?;
 
-    let s1_step = flow
-        .steps
-        .iter()
-        .find(|s| s.id == s1)
-        .ok_or_else(|| "missing s1".to_owned())?;
+    // Verify swap when moving onto an occupied slot.
+    let swapped = move_step_to_slot(&flow, &s1, GridSlot::new(&lane0, 0, 1));
+    swapped.check_invariants()?;
     check(
-        s1_step.x >= 50.0 && s1_step.y >= 64.0,
-        "add_step did not clamp into lane body",
+        step_at_slot(&swapped, &GridSlot::new(&lane0, 0, 1)).is_some_and(|s| s.id == s1)
+            && step_at_slot(&swapped, &GridSlot::new(&lane0, 0, 0)).is_some_and(|s| s.id == s2),
+        "move_step_to_slot did not swap occupied slots",
     )?;
 
-    let initial_frame = frame_of(&flow);
-    let moved = move_step(&flow, &s2, Point::new(260.0, initial_frame.height + 100.0));
-    moved.check_invariants()?;
-    let grown_frame = frame_of(&moved);
-    check(
-        grown_frame.height > initial_frame.height,
-        "moving step below bottom edge did not grow lane height",
-    )?;
-
-    // Resize clamps minimum size and keeps vertical alignment with s1 for `connect_toward`.
-    let resized = resize_step(&moved, &s2, Rect::new(260.0, 75.0, 5.0, 5.0));
-    resized.check_invariants()?;
-    let s2_step = resized
-        .steps
-        .iter()
-        .find(|s| s.id == s2)
-        .ok_or_else(|| "missing s2".to_owned())?;
-    check(
-        s2_step.width >= 40.0 && s2_step.height >= 24.0 && s2_step.pinned,
-        "resize_step failed min-size clamp or pinning",
-    )?;
-
-    let (qa_flow, s3_opt) = quick_add(&resized, &s2, Side::Right, StepKind::Process);
-    let s3 = s3_opt.ok_or_else(|| "quick_add returned None".to_owned())?;
-    qa_flow.check_invariants()?;
-    let (qa_flow2, s4_opt) = quick_add(&qa_flow, &s2, Side::Right, StepKind::Process);
-    let s4 = s4_opt.ok_or_else(|| "second quick_add returned None".to_owned())?;
-    qa_flow2.check_invariants()?;
-    let step3 = qa_flow2
+    // Verify ripple-insert when chaining right into an occupied column.
+    let (chained1, s3_opt) = chain_step(&flow, &s2, Side::Right, StepKind::Process, None);
+    let s3 = s3_opt.ok_or_else(|| "chain_step right failed".to_owned())?;
+    chained1.check_invariants()?;
+    let (chained2, s4_opt) = chain_step(&chained1, &s2, Side::Right, StepKind::Process, None);
+    let s4 = s4_opt.ok_or_else(|| "ripple chain_step right failed".to_owned())?;
+    chained2.check_invariants()?;
+    let s3_after = chained2
         .steps
         .iter()
         .find(|s| s.id == s3)
-        .ok_or_else(|| "missing s3".to_owned())?;
-    let step4 = qa_flow2
+        .ok_or_else(|| "missing s3 after ripple".to_owned())?;
+    let s4_after = chained2
         .steps
         .iter()
         .find(|s| s.id == s4)
-        .ok_or_else(|| "missing s4".to_owned())?;
+        .ok_or_else(|| "missing s4 after ripple".to_owned())?;
     check(
-        !step3.rect().intersects(step4.rect()),
-        "quick_add overlapped existing neighbor step",
+        s4_after.col == 2 && s3_after.col == 3,
+        format!(
+            "ripple chain_step expected s4 at col 2 and s3 shifted to col 3, got {} and {}",
+            s4_after.col, s3_after.col
+        ),
     )?;
 
-    let (conn_flow, conn_line) = connect_toward(&qa_flow2, &s1, Side::Right);
+    // Verify insert_column, delete_column, and compact_grid.
+    let inserted_col = insert_column(&chained2, 1);
+    inserted_col.check_invariants()?;
+    let compacted = compact_grid(&inserted_col);
+    compacted.check_invariants()?;
+    check(
+        compacted.steps.iter().map(|s| s.col).max() == Some(3),
+        "compact_grid did not remove empty inserted column",
+    )?;
+    let deleted_col = delete_column(&compacted, 3);
+    deleted_col.check_invariants()?;
+    check(
+        !deleted_col.steps.iter().any(|s| s.id == s3),
+        "delete_column did not remove step in deleted column",
+    )?;
+
+    // Verify multi-step delta move.
+    let batch_ids = HashSet::from([s2.clone(), s4.clone()]);
+    let shifted_batch = move_steps_by_delta(&deleted_col, &batch_ids, 1, 0);
+    shifted_batch.check_invariants()?;
+    check(
+        shifted_batch
+            .steps
+            .iter()
+            .filter(|s| batch_ids.contains(&s.id))
+            .all(|s| s.lane == lane1),
+        "move_steps_by_delta did not shift selected batch to next lane",
+    )?;
+
+    // Verify grid connect_toward and self-loop rejection.
+    let (conn_flow, conn_line) = connect_toward(&chained2, &s1, Side::Right);
     conn_flow.check_invariants()?;
     check(
         conn_line.is_some(),
         "connect_toward did not connect to right neighbor",
     )?;
-
-    let (_, self_loop) = add_line(
-        &conn_flow,
-        End {
-            step: s2.clone(),
-            side: Side::Right,
-            at: 0.5,
-        },
-        End {
-            step: s2,
-            side: Side::Left,
-            at: 0.5,
-        },
-    );
+    let (_, self_loop) = add_line(&conn_flow, End::auto(&s2), End::auto(&s2));
     check(self_loop.is_none(), "add_line allowed self-loop")?;
 
+    // Verify optional port-side overrides and reset.
     let first_line_id = conn_flow
         .lines
         .first()
         .map(|l| l.id.clone())
         .ok_or_else(|| "expected at least one line".to_owned())?;
-    let bent = set_bends(&conn_flow, &first_line_id, &[Point::new(300.0, 150.0)]);
-    bent.check_invariants()?;
-    let cleared = set_bends(&bent, &first_line_id, &[]);
-    cleared.check_invariants()?;
-    let unpinned = unpin(&bent, &first_line_id);
-    unpinned.check_invariants()?;
-    let reconnected = reconnect_line(
-        &bent,
+    let overridden = set_line_sides(
+        &conn_flow,
         &first_line_id,
-        End {
-            step: s1.clone(),
-            side: Side::Right,
-            at: 0.5,
-        },
-        End {
-            step: s1,
-            side: Side::Left,
-            at: 0.5,
-        },
+        Some(Side::Bottom),
+        Some(Side::Top),
     );
+    overridden.check_invariants()?;
+    let reset = reset_line_sides(&overridden, &first_line_id);
+    reset.check_invariants()?;
+    check(
+        reset
+            .lines
+            .iter()
+            .find(|l| l.id == first_line_id)
+            .is_some_and(|l| l.from.side.is_none() && l.to.side.is_none()),
+        "reset_line_sides did not clear port overrides",
+    )?;
+
+    let reconnected = reconnect_line(&overridden, &first_line_id, End::auto(&s1), End::auto(&s1));
     reconnected.check_invariants()?;
 
-    let with_lane = add_lane(&bent, "Extra Lane");
+    // Verify lane operations (insert, reorder, remove).
+    let with_lane = add_lane(&overridden, "Extra Lane");
     with_lane.check_invariants()?;
     let (inserted_flow, inserted_id) = insert_lane_at(&with_lane, 1, "Inserted Middle");
     inserted_flow.check_invariants()?;
@@ -278,56 +291,38 @@ fn verify_edits_and_history() -> Result<(), String> {
         inserted_flow.lanes.get(1).map(|l| l.id.as_str()) == Some(inserted_id.as_str()),
         "insert_lane_at did not insert at requested index",
     )?;
-    let resized_lane = resize_lane(&inserted_flow, &inserted_id, 260.0);
-    resized_lane.check_invariants()?;
-    check(
-        resized_lane
-            .lanes
-            .iter()
-            .find(|l| l.id == inserted_id)
-            .is_some_and(|l| (l.height - 260.0).abs() < 0.5),
-        "resize_lane did not apply target height",
-    )?;
-    let reordered_direct = reorder_lane(&resized_lane, &inserted_id, 0);
+    let reordered_direct = reorder_lane(&inserted_flow, &inserted_id, 0);
     reordered_direct.check_invariants()?;
     check(
         reordered_direct.lanes.first().map(|l| l.id.as_str()) == Some(inserted_id.as_str()),
         "reorder_lane did not move lane to index 0",
     )?;
 
-    // Verify Visio-style dynamic port switching when a connected step moves below its source.
-    let mut dyn_flow = new_flow("sop");
-    let (f_a, id_a) = add_step(&dyn_flow, StepKind::Start, Point::new(200.0, 140.0));
-    let (f_b, id_b) = add_step(&f_a, StepKind::Process, Point::new(400.0, 140.0));
-    let (f_c, line_ab) = add_line(
-        &f_b,
-        End {
-            step: id_a.clone(),
-            side: Side::Right,
-            at: 0.5,
-        },
-        End {
-            step: id_b.clone(),
-            side: Side::Left,
-            at: 0.5,
-        },
-    );
-    check(line_ab.is_some(), "expected dynamic port test line")?;
-    dyn_flow = move_step(&f_c, &id_b, Point::new(150.0, 320.0));
+    // Verify automatic dynamic port resolution when target moves straight below source.
+    let dyn_base = new_flow("sop");
+    let dl0 = dyn_base.lanes[0].id.clone();
+    let dl1 = dyn_base.lanes[1].id.clone();
+    let (f_a, id_a_opt) = place_step(&dyn_base, StepKind::Start, GridSlot::new(&dl0, 0, 0));
+    let id_a = id_a_opt.ok_or_else(|| "dyn place_step a failed".to_owned())?;
+    let (f_b, id_b_opt) = place_step(&f_a, StepKind::Process, GridSlot::new(&dl0, 0, 1));
+    let id_b = id_b_opt.ok_or_else(|| "dyn place_step b failed".to_owned())?;
+    let (f_c, line_ab) = add_line(&f_b, End::auto(&id_a), End::auto(&id_b));
+    check(line_ab.is_some(), "expected dynamic port line")?;
+    let dyn_flow = move_step_to_slot(&f_c, &id_b, GridSlot::new(&dl1, 0, 0));
     dyn_flow.check_invariants()?;
-    let ab = dyn_flow
-        .lines
+    let dyn_layout = layout_flow(&dyn_flow);
+    let &(from_s, to_s) = dyn_layout
+        .resolved_ends
         .first()
-        .ok_or_else(|| "missing dynamic port line".to_owned())?;
+        .ok_or_else(|| "missing resolved end".to_owned())?;
     check(
-        ab.from.side == Side::Bottom && ab.to.side == Side::Top,
+        from_s == Side::Bottom && to_s == Side::Top,
         format!(
-            "expected dynamic glue Bottom -> Top after moving below source, got {:?} -> {:?}",
-            ab.from.side, ab.to.side
+            "expected automatic Bottom -> Top when target is in same col below source, got {from_s:?} -> {to_s:?}"
         ),
     )?;
 
-    // Verify Start/End shapes cannot carry a document callout, and switching to Start/End clears it.
+    // Verify document policy, lane auto-fit for document callout, and stacked multi-document style.
     let no_doc_start = set_document(&dyn_flow, &id_a, Some("Should Not Attach".to_owned()));
     check(
         no_doc_start
@@ -338,25 +333,26 @@ fn verify_edits_and_history() -> Result<(), String> {
         "Start shape unexpectedly accepted a document callout",
     )?;
     let with_doc_proc = set_document(&dyn_flow, &id_b, Some("Spec Sheet".to_owned()));
-    // Verify the lane grew to keep the attached document callout inside its swimlane.
-    let doc_frame = frame_of(&with_doc_proc);
-    let doc_step = with_doc_proc
-        .steps
-        .iter()
-        .find(|s| s.id == id_b)
-        .ok_or_else(|| "missing doc step".to_owned())?;
-    let doc_lane = doc_frame
+    let with_multi_doc = set_document_style(&with_doc_proc, &id_b, DocumentStyle::Multiple);
+    with_multi_doc.check_invariants()?;
+    let doc_layout = layout_flow(&with_multi_doc);
+    let doc_rect = doc_layout
+        .step_rect(&id_b)
+        .ok_or_else(|| "missing doc step rect".to_owned())?;
+    let doc_lane = doc_layout
+        .frame
         .lanes
         .iter()
-        .find(|l| l.id == doc_step.lane)
+        .find(|l| l.id == dl1)
         .ok_or_else(|| "missing doc lane".to_owned())?;
     check(
-        document_box(doc_step).bottom() <= doc_lane.rect.bottom(),
-        "lane did not expand to fit attached document callout",
+        document_box_rect(doc_rect).bottom() <= doc_lane.rect.bottom(),
+        "auto-computed lane height did not fit attached document callout",
     )?;
 
-    // Verify Decision numbering starts ON by default and can be toggled off and back on.
-    let (dec_flow, dec_id) = add_step(&dyn_flow, StepKind::Decision, Point::new(420.0, 200.0));
+    // Verify Decision numbering toggle.
+    let (dec_flow, dec_opt) = place_step(&dyn_flow, StepKind::Decision, GridSlot::new(&dl1, 0, 2));
+    let dec_id = dec_opt.ok_or_else(|| "missing decision step".to_owned())?;
     let dec_default = dec_flow
         .steps
         .iter()
@@ -367,51 +363,78 @@ fn verify_edits_and_history() -> Result<(), String> {
         "new Decision shape should start numbered by default",
     )?;
     let dec_off = toggle_step_number(&dec_flow, &dec_id);
-    let dec_step_off = dec_off
-        .steps
-        .iter()
-        .find(|s| s.id == dec_id)
-        .ok_or_else(|| "missing toggled-off decision step".to_owned())?;
     check(
-        !shows_number(dec_step_off),
+        dec_off
+            .steps
+            .iter()
+            .find(|s| s.id == dec_id)
+            .is_some_and(|s| !shows_number(s)),
         "toggle_step_number OFF did not disable Decision numbering",
     )?;
     let dec_on = toggle_step_number(&dec_off, &dec_id);
-    let dec_step_on = dec_on
-        .steps
-        .iter()
-        .find(|s| s.id == dec_id)
-        .ok_or_else(|| "missing toggled-on decision step".to_owned())?;
     check(
-        shows_number(dec_step_on),
+        dec_on
+            .steps
+            .iter()
+            .find(|s| s.id == dec_id)
+            .is_some_and(shows_number),
         "toggle_step_number ON did not re-enable Decision numbering",
     )?;
 
-    let switched_to_end = update_step_kind(&with_doc_proc, &id_b, StepKind::End);
+    let switched_to_end = update_step_kind(&with_multi_doc, &id_b, StepKind::End);
+    switched_to_end.check_invariants()?;
     check(
         switched_to_end
             .steps
             .iter()
             .find(|s| s.id == id_b)
-            .is_some_and(|s| s.document.is_none() && s.number.is_empty()),
-        "Switching Process to End did not clear document and number",
+            .is_some_and(|s| {
+                s.document.is_none()
+                    && s.document_style == DocumentStyle::Single
+                    && s.number.is_empty()
+            }),
+        "Switching Process to End did not clear document, document_style, and number",
+    )?;
+
+    // Verify legacy pixel JSON upgrades cleanly onto the grid via quantizer.
+    let legacy_json = r#"{
+        "id": "legacy",
+        "template": "sop",
+        "lanes": [{"id":"l0","name":"A","height":150},{"id":"l1","name":"B","height":150}],
+        "steps": [
+            {"id":"s1","number":"","kind":"start","text":"Start","lane":"l0","x":160,"y":100,"width":80,"height":30},
+            {"id":"s2","number":"1","kind":"process","text":"Work","lane":"l0","x":340,"y":90,"width":120,"height":80},
+            {"id":"s3","number":"2","kind":"process","text":"Parallel","lane":"l0","x":350,"y":200,"width":120,"height":80}
+        ],
+        "lines": [{"id":"e1","from":{"step":"s1","side":"right","at":0.5},"to":{"step":"s2","side":"left","at":0.5}}]
+    }"#;
+    let migrated = parse_flow_json(legacy_json)
+        .map_err(|e| format!("legacy pixel JSON migration failed: {e}"))?;
+    migrated.check_invariants()?;
+    check(
+        migrated.steps.len() == 3 && migrated.steps[1].col == migrated.steps[2].col,
+        "legacy JSON quantizer did not cluster aligned steps into same column with distinct tracks",
     )?;
 
     // Verify lossless .vsdx and .drawio round-trip via load_flow_bytes.
     let sample = sample_flow();
-    let sample_frame = frame_of(&sample);
+    let sample_layout = layout_flow(&sample);
     for step in &sample.steps {
-        let lane = sample_frame
+        let rect = sample_layout
+            .step_rect(&step.id)
+            .ok_or_else(|| format!("missing rect for step {}", step.id))?;
+        let lane = sample_layout
+            .frame
             .lanes
             .iter()
             .find(|l| l.id == step.lane)
             .ok_or_else(|| format!("missing lane {} in sample_flow", step.lane))?;
         check(
-            step_visual_bottom(step) + 16.0 <= lane.rect.bottom() + 0.01,
+            step_visual_bottom_rect(step, rect) + 16.0 <= lane.rect.bottom() + 0.01,
             format!(
                 "sample step '{}' (including document callout) lacks bottom lane padding ({:.2} vs {:.2})",
                 step.id,
-                step_visual_bottom(step),
+                step_visual_bottom_rect(step, rect),
                 lane.rect.bottom()
             ),
         )?;

@@ -15,13 +15,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, Flow, History, StepKind, rename_lane, sample_flow, set_document,
-    set_field, set_label, update_step_number, update_step_text,
+    DEFAULT_COALESCE_WINDOW, Flow, GridSlot, History, StepKind, rename_lane, sample_flow,
+    set_document, set_field, set_label, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, ParentElement as _, Pixels, Render,
-    Styled as _, Subscription, Window, px, rgb,
+    IntoElement, KeyUpEvent, MouseButton, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, Window, px, rgb,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
@@ -29,9 +29,9 @@ use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 
 use self::actions::default_command_registry;
 pub use self::actions::{
-    CancelAction, DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx,
-    NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn,
-    ZoomOut,
+    CancelAction, CompactGrid, DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf,
+    ExportPng, ExportVsdx, NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo,
+    ZoomFit, ZoomIn, ZoomOut,
 };
 use self::state::{
     CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, StatusMessage,
@@ -44,6 +44,7 @@ pub struct FlowchartEditor {
     doc_gen: u64,
     selection: HashSet<String>,
     selected_lane: Option<String>,
+    cursor_slot: Option<GridSlot>,
     quick_kind: StepKind,
     camera: Camera,
     canvas_bounds: Bounds<Pixels>,
@@ -223,6 +224,7 @@ impl FlowchartEditor {
             doc_gen: 0,
             selection: HashSet::new(),
             selected_lane: None,
+            cursor_slot: None,
             quick_kind: StepKind::Process,
             camera: Camera::default(),
             canvas_bounds: Bounds::default(),
@@ -263,12 +265,6 @@ impl FlowchartEditor {
         self.slots
             .get(&CHROME_SLOT)
             .is_some_and(|chrome| chrome.show_minimap)
-    }
-
-    fn show_rulers(&self) -> bool {
-        self.slots
-            .get(&CHROME_SLOT)
-            .is_some_and(|chrome| chrome.show_rulers)
     }
 
     fn show_grid(&self) -> bool {
@@ -326,6 +322,7 @@ impl FlowchartEditor {
             flow,
             &mut self.selection,
             &mut self.selected_lane,
+            &mut self.cursor_slot,
             &mut self.mode,
             &mut self.hover,
         );
@@ -556,14 +553,10 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_zoom_fit))
             .on_action(cx.listener(Self::action_toggle_minimap))
             .on_action(cx.listener(Self::action_renumber))
+            .on_action(cx.listener(Self::action_compact_grid))
             .on_action(cx.listener(Self::action_edit_selected))
             .on_action(cx.listener(Self::action_cancel))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "space" && !this.mode.is_editing() {
-                    this.space_pan_held = true;
-                    cx.notify();
-                }
-            }))
+            .on_key_down(cx.listener(Self::handle_grid_key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
                 if event.keystroke.key == "space" {
                     this.space_pan_held = false;

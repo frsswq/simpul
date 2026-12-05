@@ -6,8 +6,9 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    End, Flow, Lane, Line, Point, Side, Step, StepKind, end_point, frame_of, line_hops,
-    parse_flow_json, route_all_lines, sample_flow, write_drawio, write_flow_json, write_vsdx,
+    DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind, end_point_rect, frame_of,
+    layout_flow, line_hops, parse_flow_json, sample_flow, write_drawio, write_flow_json,
+    write_vsdx,
 };
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
@@ -16,8 +17,8 @@ use zip::ZipArchive;
 
 use crate::{check, is_orthogonal};
 
-/// Rich stress fixture covering `Subprocess`, manual bends, crossing hops, documents,
-/// and XML-special characters (`&`, `<`, `>`, `"`).
+/// Rich stress fixture covering `Subprocess`, stacked multi-documents, port overrides,
+/// crossing hops, and XML-special characters (`&`, `<`, `>`, `"`).
 fn stress_flow() -> Flow {
     let mut fields = BTreeMap::new();
     fields.insert(
@@ -27,21 +28,16 @@ fn stress_flow() -> Flow {
     fields.insert("code".to_owned(), "SOP-99.01".to_owned());
     fields.insert("version".to_owned(), "2.0".to_owned());
 
-    let mk_step = |id: &str, kind: StepKind, num: &str, text: &str, lane: &str, x: f64, y: f64| {
-        let (width, height) = kind.default_size();
-        Step {
-            id: id.to_owned(),
-            number: num.to_owned(),
-            kind,
-            text: text.to_owned(),
-            lane: lane.to_owned(),
-            x,
-            y,
-            width,
-            height,
-            document: None,
-            pinned: false,
-        }
+    let mk_step = |id: &str, kind: StepKind, num: &str, text: &str, lane: &str, col: u16| Step {
+        id: id.to_owned(),
+        number: num.to_owned(),
+        kind,
+        text: text.to_owned(),
+        lane: lane.to_owned(),
+        track: 0,
+        col,
+        document: None,
+        document_style: DocumentStyle::Single,
     };
 
     let mut s2 = mk_step(
@@ -50,13 +46,13 @@ fn stress_flow() -> Flow {
         "1",
         "Draft <Spec> & Check",
         "l0",
-        240.0,
-        99.0,
+        1,
     );
     s2.document = Some("Spec \"A&B\"".to_owned());
+    s2.document_style = DocumentStyle::Multiple;
 
     let steps = vec![
-        mk_step("s1", StepKind::Start, "", "Start", "l0", 100.0, 124.0),
+        mk_step("s1", StepKind::Start, "", "Start", "l0", 0),
         s2,
         mk_step(
             "s3",
@@ -64,87 +60,61 @@ fn stress_flow() -> Flow {
             "",
             "Run Sub-Audit & Log",
             "l0",
-            520.0,
-            99.0,
+            3,
         ),
-        mk_step(
-            "s4",
-            StepKind::Decision,
-            "",
-            "Pass <QA>?",
-            "l1",
-            360.0,
-            249.0,
-        ),
-        mk_step(
-            "s5",
-            StepKind::Process,
-            "2",
-            "Release & Archive",
-            "l1",
-            660.0,
-            249.0,
-        ),
-        mk_step("s6", StepKind::End, "", "End", "l1", 840.0, 274.0),
+        mk_step("s4", StepKind::Decision, "", "Pass <QA>?", "l1", 2),
+        mk_step("s5", StepKind::Process, "2", "Release & Archive", "l1", 3),
+        mk_step("s6", StepKind::End, "", "End", "l1", 4),
     ];
 
     let mk_line = |id: &str,
                    from_step: &str,
-                   from_side: Side,
+                   from_side: Option<Side>,
                    to_step: &str,
-                   to_side: Side,
-                   label: Option<&str>,
-                   via: Vec<Point>| Line {
+                   to_side: Option<Side>,
+                   label: Option<&str>| Line {
         id: id.to_owned(),
         from: End {
             step: from_step.to_owned(),
             side: from_side,
-            at: 0.5,
         },
         to: End {
             step: to_step.to_owned(),
             side: to_side,
-            at: 0.5,
         },
         label: label.map(ToOwned::to_owned),
-        pinned: !via.is_empty(),
-        via,
     };
 
-    // Line e2 runs horizontally across y=139 (from s2 right to s3 left).
-    // Line e3 runs vertically through x=420 (from s4 top to s3 top via a manual bend)
-    // so it crosses e2 and guarantees a crossing hop arc.
+    // Line e2 runs horizontally across lane l0 (from s2 col 1 right to s3 col 3 left).
+    // Line e3 exits s4 (l1 col 2) from Top to s3 Top so it crosses e2 and guarantees a crossing hop.
     let lines = vec![
-        mk_line("e1", "s1", Side::Right, "s2", Side::Left, None, Vec::new()),
+        mk_line("e1", "s1", None, "s2", None, None),
         mk_line(
             "e2",
             "s2",
-            Side::Right,
+            Some(Side::Right),
             "s3",
-            Side::Left,
+            Some(Side::Left),
             Some("A & B"),
-            Vec::new(),
         ),
         mk_line(
             "e3",
             "s4",
-            Side::Top,
+            Some(Side::Top),
             "s3",
-            Side::Top,
+            Some(Side::Top),
             Some("Retry <1>"),
-            vec![Point::new(420.0, 80.0), Point::new(580.0, 80.0)],
         ),
-        mk_line("e4", "s2", Side::Bottom, "s4", Side::Left, None, Vec::new()),
+        mk_line("e4", "s2", Some(Side::Bottom), "s4", Some(Side::Left), None),
         mk_line(
             "e5",
             "s4",
-            Side::Right,
+            Some(Side::Right),
             "s5",
-            Side::Left,
+            Some(Side::Left),
             Some("Yes"),
-            Vec::new(),
         ),
-        mk_line("e6", "s5", Side::Right, "s6", Side::Left, None, Vec::new()),
+        mk_line("e6", "s5", None, "s6", None, None),
     ];
 
     Flow {
@@ -155,12 +125,10 @@ fn stress_flow() -> Flow {
             Lane {
                 id: "l0".to_owned(),
                 name: "Engineering & R&D".to_owned(),
-                height: 150.0,
             },
             Lane {
                 id: "l1".to_owned(),
                 name: "QA <Sign-Off>".to_owned(),
-                height: 150.0,
             },
         ],
         steps,
@@ -471,28 +439,26 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
     for (name, flow, expect_hops) in cases {
         flow.check_invariants()?;
 
-        let paths = route_all_lines(&flow);
+        let layout = layout_flow(&flow);
+        let paths = &layout.line_paths;
         check(
             paths.len() == flow.lines.len(),
             format!("{name}: routed path count mismatch"),
         )?;
-        for (line, path) in flow.lines.iter().zip(&paths) {
+        for (idx, (line, path)) in flow.lines.iter().zip(paths.iter()).enumerate() {
             check(
                 is_orthogonal(path),
                 format!("{name}: line {} is not orthogonal: {path:?}", line.id),
             )?;
-            let from_step = flow
-                .steps
-                .iter()
-                .find(|s| s.id == line.from.step)
-                .ok_or_else(|| format!("{name}: missing from step"))?;
-            let to_step = flow
-                .steps
-                .iter()
-                .find(|s| s.id == line.to.step)
-                .ok_or_else(|| format!("{name}: missing to step"))?;
-            let expected_start = end_point(from_step, &line.from);
-            let expected_end = end_point(to_step, &line.to);
+            let from_rect = layout
+                .step_rect(&line.from.step)
+                .ok_or_else(|| format!("{name}: missing from step rect"))?;
+            let to_rect = layout
+                .step_rect(&line.to.step)
+                .ok_or_else(|| format!("{name}: missing to step rect"))?;
+            let (from_side, to_side) = layout.resolved_ends[idx];
+            let expected_start = end_point_rect(from_rect, from_side);
+            let expected_end = end_point_rect(to_rect, to_side);
             let first = path
                 .first()
                 .ok_or_else(|| format!("{name}: empty path for {}", line.id))?;
@@ -505,7 +471,7 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
             )?;
         }
 
-        let hops = line_hops(&paths);
+        let hops = line_hops(paths);
         if expect_hops {
             let total_hops: usize = hops.iter().map(Vec::len).sum();
             check(

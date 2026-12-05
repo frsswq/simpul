@@ -1,43 +1,31 @@
-//! Canvas pointer interaction, swimlane direct manipulation, `AutoConnect` hover/grace timers.
+//! Strict-grid canvas pointer interaction, swimlane reordering, and `AutoConnect` hover timers.
 
 mod drag;
 mod hit;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
-use flow_core::{End, Flow, Point, Side, frame_of, move_steps, resize_lane, resize_step};
+use flow_core::{
+    End, Flow, Point, Side, add_line, delete_column, frame_of, insert_column, layout_flow,
+    place_step,
+};
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
 use self::hit::CanvasHit;
 pub(super) use self::hit::mode_cursor;
 use super::FlowchartEditor;
 use super::state::{EditorMode, HoverEffect, HoverEvent};
-use crate::canvas_geom::{autoconnect_geometry, hit_step, is_side_occupied};
+use crate::canvas_geom::{ColumnHeaderHit, autoconnect_geometry, hit_step, is_side_occupied};
 use crate::paint::minimap_transform;
 
-/// Grace period (Rule D2) before hiding `AutoConnect` arrows after the pointer leaves.
+/// Grace period before hiding `AutoConnect` arrows after the pointer leaves.
 const AUTOCONNECT_GRACE_MS: u64 = 500;
 
 impl FlowchartEditor {
-    /// Return a live view of the flow incorporating active drag/resize/lane-resize previews.
+    /// Return the current flow snapshot for canvas painting.
     pub(super) fn live_flow(&self) -> Flow {
-        match &self.mode {
-            EditorMode::DraggingSteps {
-                live_positions,
-                moved: true,
-                ..
-            } if !live_positions.is_empty() => move_steps(self.flow(), live_positions),
-            EditorMode::ResizingStep {
-                step_id, live_rect, ..
-            } => resize_step(self.flow(), step_id, *live_rect),
-            EditorMode::ResizingLane {
-                lane_id,
-                live_height,
-                ..
-            } => resize_lane(self.flow(), lane_id, *live_height),
-            _ => self.flow().clone(),
-        }
+        self.flow().clone()
     }
 
     pub(super) fn dispatch_hover(&mut self, event: HoverEvent, cx: &mut Context<Self>) {
@@ -61,20 +49,21 @@ impl FlowchartEditor {
     }
 
     pub(super) fn update_autoconnect_hover(&mut self, world_pt: Point, cx: &mut Context<Self>) {
-        if self.mode.is_editing() {
+        if self.mode.is_editing() || matches!(self.mode, EditorMode::ConnectingFromStep { .. }) {
             return;
         }
         let flow = self.flow();
+        let layout = layout_flow(flow);
 
         // If hovering an available arrow or its mini menu of the currently hovered step, keep alive.
         if let Some(hovered_id) = self.hover.step_id().map(str::to_owned)
-            && let Some(step) = flow.steps.iter().find(|s| s.id == hovered_id)
+            && let Some(step_rect) = layout.step_rect(&hovered_id)
         {
             for side in Side::ALL {
-                if is_side_occupied(flow, &hovered_id, side) {
+                if is_side_occupied(flow, &layout, &hovered_id, side) {
                     continue;
                 }
-                let geom = autoconnect_geometry(step, side, self.camera.zoom);
+                let geom = autoconnect_geometry(step_rect, side, self.camera.zoom);
                 let in_menu = self.hover.arrow() == Some((hovered_id.as_str(), side))
                     && geom.menu_rect.contains(world_pt);
                 if geom.bridge_rect.contains(world_pt) || in_menu {
@@ -91,13 +80,12 @@ impl FlowchartEditor {
         }
 
         // Otherwise check if pointer is over a step.
-        if let Some(step) = hit_step(flow, world_pt) {
+        if let Some(step) = hit_step(flow, &layout, world_pt) {
             let id = step.id.clone();
             self.dispatch_hover(HoverEvent::EnterStep(id), cx);
             return;
         }
 
-        // Pointer left step and arrows: start grace delay (Rule D2).
         self.dispatch_hover(HoverEvent::PointerLeft, cx);
     }
 
@@ -132,7 +120,7 @@ impl FlowchartEditor {
     ) {
         self.focus_handle.focus(window, cx);
 
-        // If currently editing inline text and user clicked outside, save first (Rule E2).
+        // If currently editing inline text and user clicked outside, save first.
         if self.mode.is_editing() {
             let value = self.inline_editor.read(cx).value().to_string();
             self.commit_inline_edit(Some(value), window, cx);
@@ -153,14 +141,52 @@ impl FlowchartEditor {
             return;
         }
 
+        // Handle keyboard connect mode (`C`): click any target step to connect, else cancel.
+        if let EditorMode::ConnectingFromStep { from_step } = self.mode.clone() {
+            self.mode = EditorMode::Idle;
+            if let CanvasHit::Step(target_id) = self.hit_canvas(event.position)
+                && target_id != from_step
+            {
+                let (next, added_id) =
+                    add_line(self.flow(), End::auto(&from_step), End::auto(&target_id));
+                if let Some(line_id) = added_id
+                    && self.history.push(next)
+                {
+                    self.selected_lane = None;
+                    self.selection = HashSet::from([line_id]);
+                    self.reconcile_after_flow_change(Some(window), cx);
+                    self.sync_inspector_inputs(window, cx);
+                    self.set_status("Connected shapes.", false, cx);
+                } else {
+                    self.set_status("Those two shapes are already connected.", false, cx);
+                }
+            } else {
+                self.set_status("Cancelled connect mode.", false, cx);
+            }
+            cx.notify();
+            return;
+        }
+
         let world_pt = self.screen_to_world(event.position);
 
-        // One classifier drives both this dispatch and the hover cursor (see `hit.rs`).
         let id = match self.hit_canvas(event.position) {
             CanvasHit::Minimap => {
                 self.pan_to_minimap_screen(event.position);
                 self.mode = EditorMode::DraggingMinimap;
                 cx.notify();
+                return;
+            }
+            CanvasHit::ColumnHeader(action) => {
+                match action {
+                    ColumnHeaderHit::InsertBefore(col) => {
+                        self.apply_edit_and_sync(|flow| insert_column(flow, col), window, cx);
+                        self.set_status(format!("Inserted column {}.", col + 1), false, cx);
+                    }
+                    ColumnHeaderHit::Delete(col) => {
+                        self.apply_edit_and_sync(|flow| delete_column(flow, col), window, cx);
+                        self.set_status(format!("Deleted column {}.", col + 1), false, cx);
+                    }
+                }
                 return;
             }
             CanvasHit::AutoConnectMenuItem {
@@ -173,35 +199,6 @@ impl FlowchartEditor {
             }
             CanvasHit::AutoConnectArrow { step_id, side } => {
                 self.trigger_autoconnect(&step_id, side, None, window, cx);
-                return;
-            }
-            CanvasHit::ResizeHandle {
-                step_id,
-                handle,
-                rect,
-            } => {
-                self.mode = EditorMode::ResizingStep {
-                    step_id,
-                    handle,
-                    start_rect: rect,
-                    live_rect: rect,
-                };
-                cx.notify();
-                return;
-            }
-            CanvasHit::SegmentGrip {
-                line_id,
-                grip,
-                path,
-            } => {
-                self.mode = EditorMode::DraggingBend {
-                    line_id,
-                    segment: grip.segment,
-                    vertical: grip.vertical,
-                    base_path: path.clone(),
-                    live_path: path,
-                };
-                cx.notify();
                 return;
             }
             CanvasHit::LineEndpoint {
@@ -221,11 +218,8 @@ impl FlowchartEditor {
             CanvasHit::ConnectionPoint { step_id, side } => {
                 self.selected_lane = None;
                 self.mode = EditorMode::ConnectingLine {
-                    from: End {
-                        step: step_id,
-                        side,
-                        at: 0.5,
-                    },
+                    from_step: step_id,
+                    from_side: Some(side),
                     cursor_world: world_pt,
                 };
                 cx.notify();
@@ -236,25 +230,28 @@ impl FlowchartEditor {
                 self.press_line(line_id, event, window, cx);
                 return;
             }
-            CanvasHit::LaneDivider { lane_id, height } => {
-                self.selection.clear();
-                self.selected_lane = Some(lane_id.clone());
-                self.sync_inspector_inputs(window, cx);
-                self.mode = EditorMode::ResizingLane {
-                    lane_id,
-                    start_height: height,
-                    start_world_y: world_pt.y,
-                    live_height: height,
-                };
-                cx.notify();
-                return;
-            }
             CanvasHit::LaneHeader { lane_id, index } => {
                 self.press_lane_header(lane_id, index, event, world_pt, window, cx);
                 return;
             }
-            CanvasHit::Empty => {
-                // Empty lane body or pasteboard: clear selection and start marquee selection.
+            CanvasHit::EmptyCell(slot) => {
+                // Double-clicking an empty cell places the active shape immediately.
+                if event.click_count >= 2 {
+                    let kind = self.quick_kind;
+                    let (next, added) = place_step(self.flow(), kind, slot.clone());
+                    if let Some(new_id) = added
+                        && self.history.push(next)
+                    {
+                        self.selected_lane = None;
+                        self.selection = HashSet::from([new_id.clone()]);
+                        self.cursor_slot = Some(slot);
+                        self.reconcile_after_flow_change(Some(window), cx);
+                        self.sync_inspector_inputs(window, cx);
+                        self.begin_inline_edit(&new_id, window, cx);
+                    }
+                    return;
+                }
+                self.cursor_slot = Some(slot);
                 if !event.modifiers.shift {
                     self.selection.clear();
                     self.selected_lane = None;
@@ -268,10 +265,35 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
+            CanvasHit::Empty => {
+                if !event.modifiers.shift {
+                    self.selection.clear();
+                    self.selected_lane = None;
+                    self.cursor_slot = None;
+                    self.sync_inspector_inputs(window, cx);
+                }
+                self.mode = EditorMode::MarqueeSelect {
+                    start_world: world_pt,
+                    current_world: world_pt,
+                    additive: event.modifiers.shift,
+                };
+                cx.notify();
+                return;
+            }
         };
 
-        // Step hit: select, double-click to edit, or drag single/multi steps.
+        // Step hit: select, update grid cursor, double-click to edit, or drag to a grid slot.
         self.selected_lane = None;
+        let anchor_slot = self
+            .flow()
+            .steps
+            .iter()
+            .find(|s| s.id == id)
+            .map(flow_core::Step::slot);
+        if let Some(ref slot) = anchor_slot {
+            self.cursor_slot = Some(slot.clone());
+        }
+
         if event.click_count >= 2 {
             self.selection = HashSet::from([id.clone()]);
             self.sync_inspector_inputs(window, cx);
@@ -289,19 +311,22 @@ impl FlowchartEditor {
         }
         self.sync_inspector_inputs(window, cx);
 
-        let initial_positions: HashMap<String, Point> = self
-            .flow()
-            .steps
-            .iter()
-            .filter(|s| self.selection.contains(&s.id))
-            .map(|s| (s.id.clone(), Point::new(s.x, s.y)))
-            .collect();
-        self.mode = EditorMode::DraggingSteps {
-            start_world: world_pt,
-            live_positions: initial_positions.clone(),
-            initial_positions,
-            moved: false,
-        };
+        if let Some(start_slot) = anchor_slot {
+            let step_ids: HashSet<String> = self
+                .flow()
+                .steps
+                .iter()
+                .filter(|s| self.selection.contains(&s.id))
+                .map(|s| s.id.clone())
+                .collect();
+            self.mode = EditorMode::MovingSteps {
+                anchor_id: id,
+                step_ids,
+                target_slot: start_slot.clone(),
+                start_slot,
+                moved: false,
+            };
+        }
         cx.notify();
     }
 

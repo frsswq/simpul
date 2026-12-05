@@ -1,45 +1,18 @@
-//! Pure functional flowchart edits returning new `Flow` values for undo/redo.
+//! Pure functional strict-grid flowchart edits returning new `Flow` values for undo/redo.
 
 mod lanes;
 mod ports;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub use self::lanes::{
-    add_lane, insert_lane_at, lane_at, min_lane_height, move_lane, new_flow, remove_lane,
-    rename_lane, reorder_lane, resize_lane, set_lanes,
+    add_lane, compact_lane_tracks, insert_lane_at, lane_at, move_lane, new_flow, remove_lane,
+    rename_lane, reorder_lane, set_lanes,
 };
-pub use self::ports::{best_sides_between, reorient_unpinned_lines};
-use crate::edits::lanes::ensure_lane_fits_step;
-use crate::geometry::frame_of;
-use crate::model::{End, Flow, Line, Point, Rect, Side, Step, StepKind};
-use crate::style::{MIN_STEP_HEIGHT, MIN_STEP_WIDTH};
-use crate::template::template_for;
-
-/// Space between a step and a quick-added neighbor step (Rule D5).
-const QUICK_GAP: f64 = 60.0;
-
-/// Minimum inset from the lane header and title bar into the swimlane body.
-const BODY_PADDING_X: f64 = 12.0;
-const BODY_PADDING_Y: f64 = 8.0;
-/// Minimum clearance kept below a step before growing its lane height.
-pub(crate) const LANE_BOTTOM_PADDING: f64 = 16.0;
-
-fn min_step_x(flow: &Flow) -> f64 {
-    template_for(&flow.template).frame.lane_header_width + BODY_PADDING_X
-}
-
-fn min_step_y(flow: &Flow) -> f64 {
-    let spec = template_for(&flow.template).frame;
-    spec.title_height + spec.gap + BODY_PADDING_Y
-}
-
-fn clamp_step_origin(flow: &Flow, position: Point) -> Point {
-    Point::new(
-        position.x.max(min_step_x(flow)).round(),
-        position.y.max(min_step_y(flow)).round(),
-    )
-}
+pub use self::ports::{
+    best_sides_between, has_side_override, reset_line_sides, resolve_all_line_sides, set_line_sides,
+};
+use crate::model::{DocumentStyle, End, Flow, GridSlot, Line, Side, Step, StepKind};
 
 pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let used: HashSet<&str> = taken.into_iter().collect();
@@ -53,6 +26,11 @@ pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>)
     }
 }
 
+/// Next step identifier that will be assigned to a newly added step.
+pub fn next_step_id(flow: &Flow) -> String {
+    new_id("s", flow.steps.iter().map(|step| step.id.as_str()))
+}
+
 /// Highest existing step number + 1 across all numbered steps.
 fn next_allocated_number(flow: &Flow) -> String {
     let max_num = flow
@@ -64,7 +42,7 @@ fn next_allocated_number(flow: &Flow) -> String {
     (max_num + 1).to_string()
 }
 
-/// Highest existing step number + 1 for new Process and Decision steps; Subprocess starts unnumbered (toggleable).
+/// Highest existing step number + 1 for new Process and Decision steps; Subprocess starts unnumbered.
 fn next_number(flow: &Flow, kind: StepKind) -> String {
     if !matches!(kind, StepKind::Process | StepKind::Decision) {
         return String::new();
@@ -72,7 +50,6 @@ fn next_number(flow: &Flow, kind: StepKind) -> String {
     next_allocated_number(flow)
 }
 
-/// Mimics JavaScript `Number.parseInt(s, 10)` so numbers like "9a" parse as 9.
 fn parse_leading_int(s: &str) -> Option<i64> {
     let trimmed = s.trim_start();
     let mut end = 0usize;
@@ -89,18 +66,60 @@ fn parse_leading_int(s: &str) -> Option<i64> {
     trimmed[..end].parse::<i64>().ok()
 }
 
-fn left_to_right(a: &Step, b: &Step) -> std::cmp::Ordering {
-    a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y))
+fn has_lane(flow: &Flow, lane_id: &str) -> bool {
+    flow.lanes.iter().any(|l| l.id == lane_id)
 }
 
-/// Number process steps 1, 2, 3, ... in BFS flow order from start/root steps (Rule B4).
+fn has_step(flow: &Flow, step_id: &str) -> bool {
+    flow.steps.iter().any(|step| step.id == step_id)
+}
+
+/// Find the step currently occupying `slot`, if any.
+pub fn step_at_slot<'a>(flow: &'a Flow, slot: &GridSlot) -> Option<&'a Step> {
+    flow.steps
+        .iter()
+        .find(|s| s.lane == slot.lane && s.track == slot.track && s.col == slot.col)
+}
+
+fn is_slot_occupied(flow: &Flow, lane: &str, track: u16, col: u16) -> bool {
+    flow.steps
+        .iter()
+        .any(|s| s.lane == lane && s.track == track && s.col == col)
+}
+
+fn first_free_track(flow: &Flow, lane: &str, col: u16) -> u16 {
+    let mut track = 0u16;
+    while is_slot_occupied(flow, lane, track, col) {
+        track = track.saturating_add(1);
+    }
+    track
+}
+
+fn grid_reading_order(a: &Step, b: &Step, lane_rank: &HashMap<&str, usize>) -> std::cmp::Ordering {
+    let la = lane_rank.get(a.lane.as_str()).copied().unwrap_or(0);
+    let lb = lane_rank.get(b.lane.as_str()).copied().unwrap_or(0);
+    a.col
+        .cmp(&b.col)
+        .then_with(|| la.cmp(&lb))
+        .then_with(|| a.track.cmp(&b.track))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// Number Process and Decision steps `1, 2, 3, ...` in BFS flow order from Start/root steps,
+/// breaking ties deterministically by grid reading order `(col, lane, track)`.
 pub fn renumber(flow: &Flow) -> Flow {
     let by_id: HashMap<&str, &Step> = flow.steps.iter().map(|s| (s.id.as_str(), s)).collect();
+    let lane_rank: HashMap<&str, usize> = flow
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(idx, lane)| (lane.id.as_str(), idx))
+        .collect();
 
     let mut sorted_lines: Vec<&Line> = flow.lines.iter().collect();
     sorted_lines.sort_by(|a, b| {
         match (by_id.get(a.to.step.as_str()), by_id.get(b.to.step.as_str())) {
-            (Some(p), Some(q)) => left_to_right(p, q),
+            (Some(p), Some(q)) => grid_reading_order(p, q, &lane_rank),
             _ => std::cmp::Ordering::Equal,
         }
     });
@@ -120,7 +139,7 @@ pub fn renumber(flow: &Flow) -> Flow {
         .iter()
         .filter(|step| step.kind == StepKind::Start || !has_incoming.contains(step.id.as_str()))
         .collect();
-    roots.sort_by(|a, b| left_to_right(a, b));
+    roots.sort_by(|a, b| grid_reading_order(a, b, &lane_rank));
 
     let mut order: Vec<&Step> = Vec::with_capacity(flow.steps.len());
     let mut seen: HashSet<&str> = HashSet::new();
@@ -141,7 +160,7 @@ pub fn renumber(flow: &Flow) -> Flow {
         .iter()
         .filter(|step| !seen.contains(step.id.as_str()))
         .collect();
-    unreached.sort_by(|a, b| left_to_right(a, b));
+    unreached.sort_by(|a, b| grid_reading_order(a, b, &lane_rank));
     order.extend(unreached);
 
     let mut numbers: HashMap<&str, String> = HashMap::new();
@@ -162,98 +181,184 @@ pub fn renumber(flow: &Flow) -> Flow {
     out
 }
 
-/// Resize a step (clamping to min 40x24 px and inside the lane body) and pin it (Rule B6).
-pub fn resize_step(flow: &Flow, id: &str, rect: Rect) -> Flow {
-    let origin = clamp_step_origin(flow, Point::new(rect.x, rect.y));
-    let width = rect.width.max(MIN_STEP_WIDTH).round();
-    let height = rect.height.max(MIN_STEP_HEIGHT).round();
-    let target_lane = lane_at(flow, origin.y + height / 2.0).map(|l| l.id.clone());
-
-    let mut out = flow.clone();
-    for step in &mut out.steps {
-        if step.id == id {
-            step.x = origin.x;
-            step.y = origin.y;
-            step.width = width;
-            step.height = height;
-            if let Some(ref lane_id) = target_lane {
-                step.lane.clone_from(lane_id);
-            }
-            step.pinned = true;
-        }
+/// Place a new step directly into an unoccupied `slot`.
+///
+/// Returns `(flow.clone(), None)` if the lane does not exist or `slot` is already occupied.
+pub fn place_step(flow: &Flow, kind: StepKind, slot: GridSlot) -> (Flow, Option<String>) {
+    if !has_lane(flow, &slot.lane) || is_slot_occupied(flow, &slot.lane, slot.track, slot.col) {
+        return (flow.clone(), None);
     }
-    let fitted = ensure_lane_fits_step(&out, id);
-    let moved = HashSet::from([id.to_owned()]);
-    reorient_unpinned_lines(&fitted, &moved)
-}
-
-/// Move a step to a new top-left position clamped inside the lane body, reassign its lane,
-/// grow the lane if near the bottom edge, dynamically reorient unpinned connectors, and pin it.
-pub fn move_step(flow: &Flow, id: &str, position: Point) -> Flow {
-    let positions = HashMap::from([(id.to_owned(), position)]);
-    move_steps(flow, &positions)
-}
-
-/// Move a batch of steps in one atomic edit, updating lane memberships, auto-growing lanes,
-/// and reorienting unpinned connectors attached to any moved step.
-pub fn move_steps<S: std::hash::BuildHasher>(
-    flow: &Flow,
-    positions: &HashMap<String, Point, S>,
-) -> Flow {
-    if positions.is_empty() {
-        return flow.clone();
-    }
-    let mut out = flow.clone();
-    let mut moved_ids = HashSet::new();
-    for step in &mut out.steps {
-        let Some(&position) = positions.get(&step.id) else {
-            continue;
-        };
-        let clamped = clamp_step_origin(flow, position);
-        let target_lane = lane_at(flow, clamped.y + step.height / 2.0).map(|l| l.id.clone());
-        step.x = clamped.x;
-        step.y = clamped.y;
-        if let Some(lane_id) = target_lane {
-            step.lane = lane_id;
-        }
-        step.pinned = true;
-        moved_ids.insert(step.id.clone());
-    }
-    for id in &moved_ids {
-        out = ensure_lane_fits_step(&out, id);
-    }
-    reorient_unpinned_lines(&out, &moved_ids)
-}
-
-/// Add a new step centered at `center` (clamped inside the lane body). Returns the updated flow and new step id.
-pub fn add_step(flow: &Flow, kind: StepKind, center: Point) -> (Flow, String) {
-    let (width, height) = kind.default_size();
-    let origin = clamp_step_origin(
-        flow,
-        Point::new(center.x - width / 2.0, center.y - height / 2.0),
-    );
-    let lane_id = lane_at(flow, origin.y + height / 2.0)
-        .map(|l| l.id.clone())
-        .or_else(|| flow.lanes.first().map(|l| l.id.clone()))
-        .unwrap_or_default();
     let id = next_step_id(flow);
     let step = Step {
         id: id.clone(),
         number: next_number(flow, kind),
         kind,
         text: kind.default_text().to_owned(),
-        lane: lane_id,
-        x: origin.x,
-        y: origin.y,
-        width,
-        height,
+        lane: slot.lane,
+        track: slot.track,
+        col: slot.col,
         document: None,
-        pinned: true,
+        document_style: DocumentStyle::Single,
     };
     let mut out = flow.clone();
     out.steps.push(step);
-    let grown = ensure_lane_fits_step(&out, &id);
-    (grown, id)
+    compact_lane_tracks(&mut out.steps);
+    (out, Some(id))
+}
+
+/// Move `step_id` to `target`.
+///
+/// If `target` is occupied by another step, the two steps **swap** slots atomically so
+/// `UniqueOccupiedSlot` always holds.
+pub fn move_step_to_slot(flow: &Flow, step_id: &str, target: GridSlot) -> Flow {
+    if !has_lane(flow, &target.lane) {
+        return flow.clone();
+    }
+    let Some(src_idx) = flow.steps.iter().position(|s| s.id == step_id) else {
+        return flow.clone();
+    };
+    let src_slot = flow.steps[src_idx].slot();
+    if src_slot == target {
+        return flow.clone();
+    }
+
+    let mut out = flow.clone();
+    let occupant_idx = out
+        .steps
+        .iter()
+        .position(|s| s.lane == target.lane && s.track == target.track && s.col == target.col);
+
+    out.steps[src_idx].lane = target.lane;
+    out.steps[src_idx].track = target.track;
+    out.steps[src_idx].col = target.col;
+
+    if let Some(other_idx) = occupant_idx {
+        out.steps[other_idx].lane = src_slot.lane;
+        out.steps[other_idx].track = src_slot.track;
+        out.steps[other_idx].col = src_slot.col;
+    }
+
+    compact_lane_tracks(&mut out.steps);
+    out
+}
+
+/// Move a batch of selected steps by `(d_lane, d_col)` atomically.
+///
+/// Rejects the entire move if any destination falls out of bounds or collides with an
+/// unselected step.
+pub fn move_steps_by_delta<S: std::hash::BuildHasher>(
+    flow: &Flow,
+    step_ids: &HashSet<String, S>,
+    d_lane: isize,
+    d_col: isize,
+) -> Flow {
+    if step_ids.is_empty() || (d_lane == 0 && d_col == 0) {
+        return flow.clone();
+    }
+
+    let lane_index: HashMap<&str, usize> = flow
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(idx, lane)| (lane.id.as_str(), idx))
+        .collect();
+
+    let fixed_slots: HashSet<(&str, u16, u16)> = flow
+        .steps
+        .iter()
+        .filter(|s| !step_ids.contains(&s.id))
+        .map(|s| (s.lane.as_str(), s.track, s.col))
+        .collect();
+
+    let mut planned: HashMap<&str, (String, u16, u16)> = HashMap::new();
+    let mut new_slots: HashSet<(String, u16, u16)> = HashSet::new();
+
+    for step in &flow.steps {
+        if !step_ids.contains(&step.id) {
+            continue;
+        }
+        let Some(&cur_lane_idx) = lane_index.get(step.lane.as_str()) else {
+            return flow.clone();
+        };
+        let Some(next_lane_idx) = cur_lane_idx.checked_add_signed(d_lane) else {
+            return flow.clone();
+        };
+        let Some(next_lane) = flow.lanes.get(next_lane_idx) else {
+            return flow.clone();
+        };
+        let next_col_i = i64::from(step.col) + (d_col as i64);
+        let Ok(next_col) = u16::try_from(next_col_i) else {
+            return flow.clone();
+        };
+        if fixed_slots.contains(&(next_lane.id.as_str(), step.track, next_col)) {
+            return flow.clone();
+        }
+        let dest = (next_lane.id.clone(), step.track, next_col);
+        if !new_slots.insert(dest.clone()) {
+            return flow.clone();
+        }
+        planned.insert(step.id.as_str(), dest);
+    }
+
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if let Some((lane, track, col)) = planned.get(step.id.as_str()) {
+            step.lane.clone_from(lane);
+            step.track = *track;
+            step.col = *col;
+        }
+    }
+    compact_lane_tracks(&mut out.steps);
+    out
+}
+
+/// Insert an empty column at `at_col`, shifting every step at `col >= at_col` right by 1.
+pub fn insert_column(flow: &Flow, at_col: u16) -> Flow {
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if step.col >= at_col {
+            step.col = step.col.saturating_add(1);
+        }
+    }
+    out
+}
+
+/// Delete column `col`, removing any steps inside it (and attached lines) and shifting
+/// columns `> col` left by 1.
+pub fn delete_column(flow: &Flow, col: u16) -> Flow {
+    let gone: HashSet<String> = flow
+        .steps
+        .iter()
+        .filter(|s| s.col == col)
+        .map(|s| s.id.clone())
+        .collect();
+    let mut out = remove_items(flow, &gone);
+    for step in &mut out.steps {
+        if step.col > col {
+            step.col -= 1;
+        }
+    }
+    compact_lane_tracks(&mut out.steps);
+    out
+}
+
+/// Compact all empty columns and empty tracks while preserving relative order.
+pub fn compact_grid(flow: &Flow) -> Flow {
+    let used_cols: BTreeSet<u16> = flow.steps.iter().map(|s| s.col).collect();
+    let col_map: HashMap<u16, u16> = used_cols
+        .into_iter()
+        .enumerate()
+        .map(|(new_c, old_c)| (old_c, new_c as u16))
+        .collect();
+
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if let Some(&mapped) = col_map.get(&step.col) {
+            step.col = mapped;
+        }
+    }
+    compact_lane_tracks(&mut out.steps);
+    out
 }
 
 pub fn update_step_text(flow: &Flow, id: &str, text: String) -> Flow {
@@ -271,7 +376,11 @@ pub fn update_step_number(flow: &Flow, id: &str, number: String) -> Flow {
     let mut out = flow.clone();
     for step in &mut out.steps {
         if step.id == id {
-            step.number = number;
+            if step.kind.allows_document() {
+                step.number = number;
+            } else {
+                step.number.clear();
+            }
             break;
         }
     }
@@ -304,6 +413,7 @@ pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
             step.kind = kind;
             if !kind.allows_document() {
                 step.document = None;
+                step.document_style = DocumentStyle::Single;
                 step.number.clear();
             }
             break;
@@ -317,22 +427,37 @@ pub fn set_document(flow: &Flow, id: &str, document: Option<String>) -> Flow {
     let mut out = flow.clone();
     for step in &mut out.steps {
         if step.id == id {
-            step.document = if step.kind.allows_document() {
-                clean
+            if step.kind.allows_document() {
+                step.document = clean;
+                if step.document.is_none() {
+                    step.document_style = DocumentStyle::Single;
+                }
             } else {
-                None
-            };
+                step.document = None;
+                step.document_style = DocumentStyle::Single;
+            }
             break;
         }
     }
-    ensure_lane_fits_step(&out, id)
+    out
 }
 
-fn has_step(flow: &Flow, step_id: &str) -> bool {
-    flow.steps.iter().any(|step| step.id == step_id)
+pub fn set_document_style(flow: &Flow, id: &str, style: DocumentStyle) -> Flow {
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if step.id == id {
+            if step.kind.allows_document() && step.document.is_some() {
+                step.document_style = style;
+            } else {
+                step.document_style = DocumentStyle::Single;
+            }
+            break;
+        }
+    }
+    out
 }
 
-/// Add a line between two distinct existing steps if one does not already exist between them (Rule D3).
+/// Add a line between two distinct existing steps if one does not already exist between them.
 pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
     if from.step == to.step || !has_step(flow, &from.step) || !has_step(flow, &to.step) {
         return (flow.clone(), None);
@@ -350,17 +475,15 @@ pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
         from,
         to,
         label: None,
-        via: Vec::new(),
-        pinned: false,
     };
     let mut out = flow.clone();
     out.lines.push(line);
     (out, Some(id))
 }
 
-/// Reconnect a line to new ends, clearing any manual bends.
+/// Reconnect a line to new ends.
 ///
-/// Rejects unknown endpoints, self-loops, and duplicate directed lines between the same pair of steps.
+/// Rejects unknown endpoints, self-loops, and duplicate directed lines between the same pair.
 pub fn reconnect_line(flow: &Flow, id: &str, from: End, to: End) -> Flow {
     if from.step == to.step || !has_step(flow, &from.step) || !has_step(flow, &to.step) {
         return flow.clone();
@@ -377,26 +500,6 @@ pub fn reconnect_line(flow: &Flow, id: &str, from: End, to: End) -> Flow {
         if line.id == id {
             line.from = from;
             line.to = to;
-            line.via.clear();
-            line.pinned = false;
-            break;
-        }
-    }
-    out
-}
-
-/// Store user-adjusted bend points on a line and pin it (Rule C6).
-///
-/// An empty bend slice unpins the line so `pinned <=> !via.is_empty()` always holds.
-pub fn set_bends(flow: &Flow, id: &str, via: &[Point]) -> Flow {
-    let mut out = flow.clone();
-    for line in &mut out.lines {
-        if line.id == id {
-            line.via = via
-                .iter()
-                .map(|p| Point::new(p.x.round(), p.y.round()))
-                .collect();
-            line.pinned = !line.via.is_empty();
             break;
         }
     }
@@ -415,30 +518,8 @@ pub fn set_label(flow: &Flow, id: &str, label: Option<String>) -> Flow {
     out
 }
 
-/// Unpin a step or line; unpinning a line also resets its manual bends and reorients its sides.
-pub fn unpin(flow: &Flow, id: &str) -> Flow {
-    let mut out = flow.clone();
-    for step in &mut out.steps {
-        if step.id == id {
-            step.pinned = false;
-        }
-    }
-    let mut reset_steps = HashSet::new();
-    for line in &mut out.lines {
-        if line.id == id {
-            line.via.clear();
-            line.pinned = false;
-            reset_steps.insert(line.from.step.clone());
-        }
-    }
-    if reset_steps.is_empty() {
-        out
-    } else {
-        reorient_unpinned_lines(&out, &reset_steps)
-    }
-}
-
-/// Remove steps and lines by id. Lines attached to removed steps are also removed.
+/// Remove steps and lines by id. Lines attached to removed steps are also removed,
+/// and empty lane tracks are compacted automatically.
 pub fn remove_items<S: std::hash::BuildHasher>(flow: &Flow, ids: &HashSet<String, S>) -> Flow {
     let mut out = flow.clone();
     out.steps.retain(|step| !ids.contains(&step.id));
@@ -448,6 +529,7 @@ pub fn remove_items<S: std::hash::BuildHasher>(flow: &Flow, ids: &HashSet<String
             && kept.contains(line.from.step.as_str())
             && kept.contains(line.to.step.as_str())
     });
+    compact_lane_tracks(&mut out.steps);
     out
 }
 
@@ -457,173 +539,165 @@ pub fn set_field(flow: &Flow, key: &str, value: String) -> Flow {
     out
 }
 
-/// Next step identifier that will be assigned to a newly added step.
-pub fn next_step_id(flow: &Flow) -> String {
-    new_id("s", flow.steps.iter().map(|step| step.id.as_str()))
-}
-
-/// Find the nearest step in `side` direction from `from_id` within its band up to 600 px (Rule D3).
+/// Find the nearest step in `side` direction along the grid from `from_id`.
+///
+/// Left/Right stay on the same `(lane, track)`; Top/Bottom stay on the same `col`.
 pub fn step_toward<'a>(flow: &'a Flow, from_id: &str, side: Side) -> Option<&'a Step> {
     let from = flow.steps.iter().find(|step| step.id == from_id)?;
-    let a = from.center();
-    let mut best: Option<(&Step, f64)> = None;
+    let lane_rank: HashMap<&str, usize> = flow
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(idx, lane)| (lane.id.as_str(), idx))
+        .collect();
+    let from_lane_idx = lane_rank.get(from.lane.as_str()).copied()?;
 
-    for step in &flow.steps {
-        if step.id == from.id {
-            continue;
-        }
-        let b = step.center();
-        let ahead = match side {
-            Side::Right => b.x - a.x,
-            Side::Left => a.x - b.x,
-            Side::Bottom => b.y - a.y,
-            Side::Top => a.y - b.y,
-        };
-        let across = if side.is_horizontal() {
-            (b.y - a.y).abs()
-        } else {
-            (b.x - a.x).abs()
-        };
-        let band = if side.is_horizontal() {
-            from.height / 2.0
-        } else {
-            from.width / 2.0
-        };
-        if ahead <= 0.0 || across > band || ahead > 600.0 {
-            continue;
-        }
-        if best.is_none_or(|(_, dist)| ahead < dist) {
-            best = Some((step, ahead));
-        }
+    match side {
+        Side::Right => flow
+            .steps
+            .iter()
+            .filter(|s| s.lane == from.lane && s.track == from.track && s.col > from.col)
+            .min_by_key(|s| s.col),
+        Side::Left => flow
+            .steps
+            .iter()
+            .filter(|s| s.lane == from.lane && s.track == from.track && s.col < from.col)
+            .max_by_key(|s| s.col),
+        Side::Bottom => flow
+            .steps
+            .iter()
+            .filter_map(|s| {
+                if s.col != from.col || s.id == from.id {
+                    return None;
+                }
+                let l_idx = lane_rank.get(s.lane.as_str()).copied()?;
+                let key = (l_idx, s.track);
+                (key > (from_lane_idx, from.track)).then_some((key, s))
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, s)| s),
+        Side::Top => flow
+            .steps
+            .iter()
+            .filter_map(|s| {
+                if s.col != from.col || s.id == from.id {
+                    return None;
+                }
+                let l_idx = lane_rank.get(s.lane.as_str()).copied()?;
+                let key = (l_idx, s.track);
+                (key < (from_lane_idx, from.track)).then_some((key, s))
+            })
+            .max_by_key(|(key, _)| *key)
+            .map(|(_, s)| s),
     }
-    best.map(|(step, _)| step)
 }
 
-/// Connect `from_id` to the nearest step in `side` direction (Rule D3).
+/// Connect `from_id` to the nearest step in `side` direction on the grid.
 pub fn connect_toward(flow: &Flow, from_id: &str, side: Side) -> (Flow, Option<String>) {
     let Some(target) = step_toward(flow, from_id, side) else {
         return (flow.clone(), None);
     };
     let target_id = target.id.clone();
-    add_line(
-        flow,
-        End {
-            step: from_id.to_owned(),
-            side,
-            at: 0.5,
-        },
-        End {
-            step: target_id,
-            side: side.opposite(),
-            at: 0.5,
-        },
-    )
+    add_line(flow, End::auto(from_id), End::auto(target_id))
 }
 
-fn overlaps(a: &Step, b: &Step, gap: f64) -> bool {
-    a.x < b.x + b.width + gap
-        && b.x < a.x + a.width + gap
-        && a.y < b.y + b.height + gap
-        && b.y < a.y + a.height + gap
-}
-
-/// Visio-style `AutoConnect` quick add (Rules D4, D5, D8).
+/// Strict grid quick-add (`chain_step`): create a new step from `from_id` in `side` direction
+/// and auto-connect them.
 ///
-/// Left/right stay in the same lane 60 px away; top/bottom go to the adjacent lane center,
-/// or expand within the current lane when no adjacent lane exists in that direction.
-/// Shifts horizontally if overlapping an existing step. Returns `(new_flow, Some(new_step_id))`.
-pub fn quick_add(flow: &Flow, from_id: &str, side: Side, kind: StepKind) -> (Flow, Option<String>) {
+/// - `Right`: places at `(lane, track, col + 1)`, ripple-inserting a column if occupied.
+/// - `Left`: places to the left, ripple-inserting a column if `col == 0` or occupied.
+/// - `Bottom`: places in the next swimlane at `col` (first free track), or next free track in
+///   the current lane if already on the bottom swimlane.
+/// - `Top`: places in the previous swimlane at `col` (first free track), or shifts tracks down
+///   in the top swimlane if already on lane 0.
+pub fn chain_step(
+    flow: &Flow,
+    from_id: &str,
+    side: Side,
+    kind: StepKind,
+    label: Option<String>,
+) -> (Flow, Option<String>) {
     let Some(from) = flow.steps.iter().find(|step| step.id == from_id) else {
         return (flow.clone(), None);
     };
-    let (width, height) = kind.default_size();
-    let frame = frame_of(flow);
-    let lane_index = frame.lanes.iter().position(|lane| lane.id == from.lane);
-    let a = from.center();
+    let Some(lane_idx) = flow.lanes.iter().position(|lane| lane.id == from.lane) else {
+        return (flow.clone(), None);
+    };
 
-    let (lane_id, center) = if side.is_horizontal() {
-        let sign = if side == Side::Right { 1.0 } else { -1.0 };
-        (
-            from.lane.clone(),
-            Point::new(
-                a.x + sign * (from.width / 2.0 + QUICK_GAP + width / 2.0),
-                a.y,
-            ),
-        )
-    } else {
-        let Some(idx) = lane_index else {
-            return (flow.clone(), None);
-        };
-        let target_idx = if side == Side::Bottom {
-            idx.checked_add(1)
-        } else {
-            idx.checked_sub(1)
-        };
-        if let Some(target_lane) = target_idx.and_then(|i| frame.lanes.get(i)) {
+    let (working_flow, target_slot) = match side {
+        Side::Right => {
+            let target_col = from.col.saturating_add(1);
+            let shifted = if is_slot_occupied(flow, &from.lane, from.track, target_col) {
+                insert_column(flow, target_col)
+            } else {
+                flow.clone()
+            };
             (
-                target_lane.id.clone(),
-                Point::new(a.x, target_lane.rect.y + target_lane.rect.height / 2.0),
-            )
-        } else {
-            let sign = if side == Side::Bottom { 1.0 } else { -1.0 };
-            (
-                from.lane.clone(),
-                Point::new(
-                    a.x,
-                    a.y + sign * (from.height / 2.0 + QUICK_GAP / 2.0 + height / 2.0),
-                ),
+                shifted,
+                GridSlot::new(from.lane.clone(), from.track, target_col),
             )
         }
+        Side::Left => {
+            if from.col == 0 {
+                let shifted = insert_column(flow, 0);
+                (shifted, GridSlot::new(from.lane.clone(), from.track, 0))
+            } else {
+                let target_col = from.col - 1;
+                if is_slot_occupied(flow, &from.lane, from.track, target_col) {
+                    let shifted = insert_column(flow, from.col);
+                    (
+                        shifted,
+                        GridSlot::new(from.lane.clone(), from.track, from.col),
+                    )
+                } else {
+                    (
+                        flow.clone(),
+                        GridSlot::new(from.lane.clone(), from.track, target_col),
+                    )
+                }
+            }
+        }
+        Side::Bottom => {
+            if let Some(next_lane) = flow.lanes.get(lane_idx + 1) {
+                let track = first_free_track(flow, &next_lane.id, from.col);
+                (
+                    flow.clone(),
+                    GridSlot::new(next_lane.id.clone(), track, from.col),
+                )
+            } else {
+                let track = first_free_track(flow, &from.lane, from.col);
+                (
+                    flow.clone(),
+                    GridSlot::new(from.lane.clone(), track, from.col),
+                )
+            }
+        }
+        Side::Top => {
+            if let Some(prev_lane) = lane_idx.checked_sub(1).and_then(|i| flow.lanes.get(i)) {
+                let track = first_free_track(flow, &prev_lane.id, from.col);
+                (
+                    flow.clone(),
+                    GridSlot::new(prev_lane.id.clone(), track, from.col),
+                )
+            } else {
+                // Already in lane 0: open track 0 by shifting lane 0 steps down one track.
+                let mut shifted = flow.clone();
+                for step in &mut shifted.steps {
+                    if step.lane == from.lane {
+                        step.track = step.track.saturating_add(1);
+                    }
+                }
+                (shifted, GridSlot::new(from.lane.clone(), 0, from.col))
+            }
+        }
     };
 
-    let id = next_step_id(flow);
-    let min_x = min_step_x(flow);
-    let min_y = min_step_y(flow);
-    let mut step = Step {
-        id: id.clone(),
-        number: next_number(flow, kind),
-        kind,
-        text: kind.default_text().to_owned(),
-        lane: lane_id,
-        x: (center.x - width / 2.0).max(min_x).round(),
-        y: (center.y - height / 2.0).max(min_y).round(),
-        width,
-        height,
-        document: None,
-        pinned: false,
+    let (with_step, Some(new_id)) = place_step(&working_flow, kind, target_slot) else {
+        return (flow.clone(), None);
     };
-
-    let mut shift = if side == Side::Left {
-        -(width + QUICK_GAP)
-    } else {
-        width + QUICK_GAP
-    };
-    for _ in 0..20 {
-        if !flow.steps.iter().any(|other| overlaps(&step, other, 10.0)) {
-            break;
-        }
-        if step.x + shift < min_x {
-            // Do not push a quick-added step over the lane header; search rightward instead.
-            shift = width + QUICK_GAP;
-        }
-        step.x = (step.x + shift).max(min_x);
+    let (mut final_flow, line_id) = add_line(&with_step, End::auto(from_id), End::auto(&new_id));
+    if let (Some(lid), Some(lbl)) = (line_id, label.filter(|s| !s.is_empty())) {
+        final_flow = set_label(&final_flow, &lid, Some(lbl));
     }
-
-    let mut with_step = flow.clone();
-    with_step.steps.push(step);
-    let with_step = ensure_lane_fits_step(&with_step, &id);
-    let (final_flow, _) = add_line(
-        &with_step,
-        End {
-            step: from_id.to_owned(),
-            side,
-            at: 0.5,
-        },
-        End {
-            step: id.clone(),
-            side: side.opposite(),
-            at: 0.5,
-        },
-    );
-    (final_flow, Some(id))
+    (final_flow, Some(new_id))
 }

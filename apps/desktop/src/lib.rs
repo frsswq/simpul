@@ -54,7 +54,6 @@ fn bind_shortcuts(cx: &mut gpui::App) {
         KeyBinding::new("ctrl--", ZoomOut, Some("FlowchartEditor")),
         KeyBinding::new("ctrl-0", ZoomFit, Some("FlowchartEditor")),
         KeyBinding::new("f2", EditSelectedStep, Some("FlowchartEditor")),
-        KeyBinding::new("enter", EditSelectedStep, Some("FlowchartEditor")),
         KeyBinding::new("escape", CancelAction, Some("FlowchartEditor")),
     ]);
 }

@@ -1,16 +1,19 @@
-//! Reconstruct a validated `Flow` from parsed native draw.io cells.
+//! Reconstruct a validated strict-grid `Flow` from parsed native draw.io cells.
+//!
+//! Simpul-exported `.drawio` diagrams restore exact `(lane, track, col)` coordinates and
+//! optional port-side overrides losslessly. External `.drawio` files (such as legacy SOP
+//! diagrams) are quantized onto the strict grid automatically.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::edits::best_sides_between;
-use crate::geometry::{document_box, route_all_lines};
-use crate::model::{End, Flow, Lane, Line, Point, Rect, Side, Step, StepKind};
+use crate::model::{DocumentStyle, End, Flow, Lane, Line, Point, Rect, Side, StepKind};
 use crate::parse::FlowError;
+use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
 
 use super::parse::{ParsedDiagram, RawCell, parse_first_diagram};
 
-/// Read any draw.io (`.drawio`) diagram natively into a validated `Flow`.
+/// Read any draw.io (`.drawio`) diagram natively into a validated strict-grid `Flow`.
 ///
 /// Supports both uncompressed `<mxGraphModel>` XML and diagrams.net's default
 /// base64 + raw-deflate + URL-encoded `<diagram>` payload.
@@ -57,7 +60,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                     fields.insert("code".to_owned(), cell.value.clone());
                 }
             }
-            Some("logo" | "logo-image") => {
+            Some("logo" | "logo-image" | "document-back") => {
                 chrome_ids.insert(cell.id.as_str());
             }
             _ => {
@@ -127,7 +130,9 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     }
 
     let mut number_by_step_cell: HashMap<&str, String> = HashMap::new();
+    let mut loose_numbers: Vec<(&RawCell, Rect)> = Vec::new();
     let mut doc_by_step_cell: HashMap<&str, String> = HashMap::new();
+    let mut doc_count_by_step_cell: HashMap<&str, usize> = HashMap::new();
     let mut loose_docs: Vec<(&RawCell, Rect)> = Vec::new();
     let mut step_cells: Vec<(&RawCell, Rect)> = Vec::new();
 
@@ -140,9 +145,12 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         {
             continue;
         }
+        if cell.style.contains_key("edgeLabel") || cell.style.contains_key("group") {
+            continue;
+        }
         let role = cell_role(cell);
         if role == Some("number") || cell.id.starts_with("number-") {
-            if !cell.parent.is_empty() {
+            if !cell.parent.is_empty() && cell.parent != "1" {
                 number_by_step_cell.insert(cell.parent.as_str(), cell.value.clone());
             }
             continue;
@@ -161,7 +169,14 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 && !swimlane_ids.contains(parent_cell.id.as_str())
                 && parent_cell.id != "1"
             {
-                doc_by_step_cell.insert(parent_cell.id.as_str(), cell.value.clone());
+                *doc_count_by_step_cell
+                    .entry(parent_cell.id.as_str())
+                    .or_insert(0) += 1;
+                if !cell.value.trim().is_empty()
+                    || !doc_by_step_cell.contains_key(parent_cell.id.as_str())
+                {
+                    doc_by_step_cell.insert(parent_cell.id.as_str(), cell.value.clone());
+                }
             } else {
                 loose_docs.push((cell, rect));
             }
@@ -174,10 +189,40 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             .get(cell.id.as_str())
             .copied()
             .unwrap_or(Point::ZERO);
+        let rect = Rect::new(p.x, p.y, cell.width, cell.height);
+
+        // Treat tiny floating boxes (like legacy 16x14 step number badges) as step badges rather
+        // than standalone steps when they carry short numeric codes.
+        if !edge_endpoints.contains(cell.id.as_str())
+            && cell.width <= 26.0
+            && cell.height <= 30.0
+            && cell.value.trim().len() <= 4
+        {
+            loose_numbers.push((cell, rect));
+            continue;
+        }
+        // Ignore floating text annotations or off-page page tags not wired as steps.
+        if cell.style.contains_key("text") && !edge_endpoints.contains(cell.id.as_str()) {
+            continue;
+        }
         step_cells.push((
             cell,
             Rect::new(p.x, p.y, cell.width.max(20.0), cell.height.max(20.0)),
         ));
+    }
+
+    for (num_cell, num_rect) in loose_numbers {
+        let matched = step_cells.iter().find(|(_, srect)| {
+            let corner = Rect::new(srect.x - 8.0, srect.y - 8.0, 36.0, 32.0);
+            num_rect.intersects(corner)
+        });
+        if let Some((step_cell, _)) = matched
+            && !num_cell.value.trim().is_empty()
+        {
+            number_by_step_cell
+                .entry(step_cell.id.as_str())
+                .or_insert_with(|| num_cell.value.trim().to_owned());
+        }
     }
 
     for (doc_cell, doc_rect) in loose_docs {
@@ -186,21 +231,35 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             if let Some(target_cell) = cells_by_id.get(target_id.as_str())
                 && step_cells.iter().any(|(c, _)| c.id == target_cell.id)
             {
-                doc_by_step_cell.insert(target_cell.id.as_str(), doc_cell.value.clone());
+                *doc_count_by_step_cell
+                    .entry(target_cell.id.as_str())
+                    .or_insert(0) += 1;
+                if !doc_cell.value.trim().is_empty()
+                    || !doc_by_step_cell.contains_key(target_cell.id.as_str())
+                {
+                    doc_by_step_cell.insert(target_cell.id.as_str(), doc_cell.value.clone());
+                }
                 continue;
             }
         }
         let matched = step_cells.iter().find(|(_, srect)| {
             let expected = Rect::new(
                 srect.x + srect.width - 66.0,
-                srect.y + srect.height - 20.0,
-                88.0,
-                50.0,
+                srect.y + srect.height - 24.0,
+                96.0,
+                58.0,
             );
             doc_rect.intersects(expected)
         });
         if let Some((step_cell, _)) = matched {
-            doc_by_step_cell.insert(step_cell.id.as_str(), doc_cell.value.clone());
+            *doc_count_by_step_cell
+                .entry(step_cell.id.as_str())
+                .or_insert(0) += 1;
+            if !doc_cell.value.trim().is_empty()
+                || !doc_by_step_cell.contains_key(step_cell.id.as_str())
+            {
+                doc_by_step_cell.insert(step_cell.id.as_str(), doc_cell.value.clone());
+            }
         }
     }
 
@@ -215,17 +274,11 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     let mut lane_bands: Vec<(String, f64, f64)> = Vec::new();
 
     if lane_cells.is_empty() {
-        let max_bottom = step_cells
-            .iter()
-            .map(|(_, r)| r.y + dy + r.height)
-            .fold(top_y + template.frame.lane_height, f64::max);
-        let height = (max_bottom - top_y + 32.0).max(template.frame.lane_height);
         lanes.push(Lane {
             id: "l0".to_owned(),
             name: "Process".to_owned(),
-            height,
         });
-        lane_bands.push(("l0".to_owned(), top_y, top_y + height));
+        lane_bands.push(("l0".to_owned(), top_y, top_y + template.frame.lane_height));
     } else {
         let mut cursor_y = top_y;
         for (idx, (cell, rect)) in lane_cells.iter().enumerate() {
@@ -248,7 +301,6 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 } else {
                     cell.value.clone()
                 },
-                height,
             });
         }
     }
@@ -267,7 +319,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
 
     let mut used_step_ids: HashSet<String> = HashSet::new();
     let mut step_cell_to_id: HashMap<&str, String> = HashMap::new();
-    let mut steps: Vec<Step> = Vec::with_capacity(step_cells.len());
+    let mut raw_steps: Vec<RawPlacedStep> = Vec::with_capacity(step_cells.len());
 
     for (idx, (cell, rect)) in step_cells.iter().enumerate() {
         let base_id = cell
@@ -306,28 +358,54 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         } else {
             None
         };
-        let pinned = cell.style.get("simpulPinned").map(String::as_str) == Some("1");
+        let explicit_doc_style = cell
+            .style
+            .get("simpulDocStyle")
+            .and_then(|v| DocumentStyle::parse_str(v));
+        let doc_count = doc_count_by_step_cell
+            .get(cell.id.as_str())
+            .copied()
+            .unwrap_or(0);
+        let document_style = if document.is_some() {
+            explicit_doc_style.unwrap_or(if doc_count >= 2 {
+                DocumentStyle::Multiple
+            } else {
+                DocumentStyle::Single
+            })
+        } else {
+            DocumentStyle::Single
+        };
+
+        let explicit_col = cell
+            .style
+            .get("simpulCol")
+            .and_then(|v| v.parse::<u16>().ok());
+        let explicit_track = cell
+            .style
+            .get("simpulTrack")
+            .and_then(|v| v.parse::<u16>().ok());
+
         step_cell_to_id.insert(cell.id.as_str(), step_id.clone());
-        steps.push(Step {
+        raw_steps.push(RawPlacedStep {
             id: step_id,
             number,
             kind,
             text: cell.value.clone(),
             lane,
-            x,
-            y,
-            width: rect.width,
-            height: rect.height,
+            center_x: x + rect.width / 2.0,
+            center_y: y + rect.height / 2.0,
             document,
-            pinned,
+            document_style,
+            explicit_col,
+            explicit_track,
         });
     }
 
-    let step_map: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
+    let steps = quantize_steps_to_grid(&lanes, raw_steps);
+
     let mut used_line_ids: HashSet<String> = HashSet::new();
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut lines: Vec<Line> = Vec::new();
-    let mut candidate_auto_points: Vec<Option<Vec<Point>>> = Vec::new();
 
     for (idx, cell) in diagram.cells.iter().filter(|c| c.edge).enumerate() {
         let (Some(src_raw), Some(tgt_raw)) = (cell.source.as_deref(), cell.target.as_deref())
@@ -342,36 +420,15 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         if from_id == to_id || !seen_pairs.insert((from_id.clone(), to_id.clone())) {
             continue;
         }
-        let (Some(from_step), Some(to_step)) =
-            (step_map.get(from_id.as_str()), step_map.get(to_id.as_str()))
-        else {
-            continue;
-        };
 
-        let (fallback_from, fallback_to) = best_sides_between(from_step, to_step);
-        let (from_side, from_at) =
-            parse_port(&cell.style, "exitX", "exitY").unwrap_or((fallback_from, 0.5));
-        let (to_side, to_at) =
-            parse_port(&cell.style, "entryX", "entryY").unwrap_or((fallback_to, 0.5));
-
-        let shifted_points: Vec<Point> = cell
-            .points
-            .iter()
-            .map(|pt| Point::new(pt.x + dx, pt.y + dy))
-            .collect();
-
-        let is_explicit_pinned = cell.style.get("simpulPinned").map(String::as_str) == Some("1");
-        let is_marked_auto = cell.style.get("simpulAuto").map(String::as_str) == Some("1");
-
-        let (via, pinned, deferred_check) = if is_explicit_pinned {
-            let has_via = !shifted_points.is_empty();
-            (shifted_points, has_via, None)
-        } else if is_marked_auto {
-            (Vec::new(), false, Some(shifted_points))
-        } else {
-            let has_via = !shifted_points.is_empty();
-            (shifted_points, has_via, None)
-        };
+        let from_side = cell
+            .style
+            .get("simpulFromSide")
+            .and_then(|s| Side::parse_str(s));
+        let to_side = cell
+            .style
+            .get("simpulToSide")
+            .and_then(|s| Side::parse_str(s));
 
         let base_id = cell
             .id
@@ -386,21 +443,16 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             from: End {
                 step: from_id.clone(),
                 side: from_side,
-                at: from_at.clamp(0.0, 1.0),
             },
             to: End {
                 step: to_id.clone(),
                 side: to_side,
-                at: to_at.clamp(0.0, 1.0),
             },
             label,
-            via,
-            pinned,
         });
-        candidate_auto_points.push(deferred_check);
     }
 
-    let mut flow = Flow {
+    let flow = Flow {
         id: if diagram.id.is_empty() {
             "imported".to_owned()
         } else {
@@ -412,34 +464,6 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         steps,
         lines,
     };
-
-    if candidate_auto_points.iter().any(Option::is_some) {
-        let auto_paths = route_all_lines(&flow);
-        for (idx, maybe_pts) in candidate_auto_points.into_iter().enumerate() {
-            if let Some(pts) = maybe_pts
-                && !pts.is_empty()
-            {
-                let expected: &[Point] = if auto_paths[idx].len() > 2 {
-                    &auto_paths[idx][1..auto_paths[idx].len() - 1]
-                } else {
-                    &[]
-                };
-                if !points_match(&pts, expected) {
-                    flow.lines[idx].via = pts;
-                    flow.lines[idx].pinned = true;
-                }
-            }
-        }
-    }
-
-    for step in &mut flow.steps {
-        if step.kind.allows_document()
-            && step.document.is_some()
-            && !document_box(step).width.is_finite()
-        {
-            step.document = None;
-        }
-    }
 
     flow.check_invariants().map_err(FlowError::Validation)?;
     Ok(flow)
@@ -488,10 +512,6 @@ fn compute_frame_offset(
         };
         (shift_x, shift_y)
     }
-}
-
-fn points_match(a: &[Point], b: &[Point]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) <= 1.5)
 }
 
 fn compute_abs_positions<'a>(
@@ -616,39 +636,6 @@ fn find_owning_lane(
             da.total_cmp(&db)
         })
         .map_or_else(|| "l0".to_owned(), |entry| entry.0.clone())
-}
-
-fn parse_port(style: &HashMap<String, String>, x_key: &str, y_key: &str) -> Option<(Side, f64)> {
-    let x = style.get(x_key)?.parse::<f64>().ok()?;
-    let y = style.get(y_key)?.parse::<f64>().ok()?;
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
-    let eps = 1e-3;
-    if x <= eps {
-        Some((Side::Left, y.clamp(0.0, 1.0)))
-    } else if (x - 1.0).abs() <= eps {
-        Some((Side::Right, y.clamp(0.0, 1.0)))
-    } else if y <= eps {
-        Some((Side::Top, x.clamp(0.0, 1.0)))
-    } else if (y - 1.0).abs() <= eps {
-        Some((Side::Bottom, x.clamp(0.0, 1.0)))
-    } else {
-        let dl = x.abs();
-        let dr = (1.0 - x).abs();
-        let dt = y.abs();
-        let db = (1.0 - y).abs();
-        let m = dl.min(dr).min(dt).min(db);
-        if m == dl {
-            Some((Side::Left, y.clamp(0.0, 1.0)))
-        } else if m == dr {
-            Some((Side::Right, y.clamp(0.0, 1.0)))
-        } else if m == dt {
-            Some((Side::Top, x.clamp(0.0, 1.0)))
-        } else {
-            Some((Side::Bottom, x.clamp(0.0, 1.0)))
-        }
-    }
 }
 
 fn unique_id(base: String, used: &mut HashSet<String>) -> String {

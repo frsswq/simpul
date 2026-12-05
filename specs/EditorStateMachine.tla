@@ -10,6 +10,7 @@ VARIABLES
     lines,
     selection,
     selectedLane,
+    cursorLane,
     mode,
     modeTarget,
     modeLane,
@@ -28,7 +29,7 @@ VARIABLES
     staleGraceHide,
     staleOpenApplied
 
-vars == <<lanes, steps, stepLane, lines, selection, selectedLane, mode, modeTarget,
+vars == <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane, mode, modeTarget,
           modeLane, modeLine, hoverKind, hoverStep, hoverToken, nextHoverToken,
           pendingTimers, openState, activeOpenReq, activeOpenGen, nextOpenReq,
           pendingOpens, docGen, staleGraceHide, staleOpenApplied>>
@@ -39,9 +40,9 @@ None == "none"
 LineFrom(e) == "s1"
 LineTo(e) == "s2"
 
-StepTargetModes == {"inline_editing", "drag", "resize", "connect"}
-LaneTargetModes == {"edit_lane", "resize_lane", "reorder_lane"}
-LineTargetModes == {"bend", "edit_line"}
+StepTargetModes == {"inline_editing", "move_steps", "connect", "connect_kb"}
+LaneTargetModes == {"edit_lane", "reorder_lane"}
+LineTargetModes == {"edit_line"}
 TargetFreeModes == {"idle", "pan", "marquee"}
 
 Init ==
@@ -51,6 +52,7 @@ Init ==
     /\ lines = {"e1"}
     /\ selection = {}
     /\ selectedLane = None
+    /\ cursorLane = None
     /\ mode = "idle"
     /\ modeTarget = None
     /\ modeLane = None
@@ -76,6 +78,7 @@ Reconcile(nextLanes, nextSteps, nextLines) ==
        /\ selectedLane' = IF selectedLane \in nextLanes /\ nextSelection = {}
                           THEN selectedLane
                           ELSE None
+    /\ cursorLane' = IF cursorLane \in nextLanes THEN cursorLane ELSE None
     /\ LET targetMissing ==
                \/ (modeTarget /= None /\ modeTarget \notin nextSteps)
                \/ (modeLane /= None /\ modeLane \notin nextLanes)
@@ -95,12 +98,25 @@ Reconcile(nextLanes, nextSteps, nextLines) ==
        ELSE
            UNCHANGED <<hoverKind, hoverStep, hoverToken>>
 
-\* User clicks a step on canvas -> updates selection and clears lane selection
+\* User clicks a step on canvas -> updates selection, grid cursor, and clears lane selection
 SelectStep(s) ==
     /\ s \in steps
     /\ mode = "idle"
     /\ selection' = {s}
     /\ selectedLane' = None
+    /\ cursorLane' = stepLane[s]
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
+                   hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
+\* User moves grid cursor onto an empty cell in lane l
+FocusGridCell(l) ==
+    /\ l \in lanes
+    /\ mode = "idle"
+    /\ selection' = {}
+    /\ selectedLane' = None
+    /\ cursorLane' = l
     /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
@@ -112,7 +128,7 @@ SelectLine(e) ==
     /\ mode = "idle"
     /\ selection' = {e}
     /\ selectedLane' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, cursorLane, mode, modeTarget, modeLane, modeLine,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
@@ -123,7 +139,7 @@ SelectLane(l) ==
     /\ mode = "idle"
     /\ selection' = {}
     /\ selectedLane' = l
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, mode, modeTarget, modeLane, modeLine,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, cursorLane, mode, modeTarget, modeLane, modeLine,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
@@ -134,6 +150,7 @@ BeginInlineEdit(s) ==
     /\ mode = "idle"
     /\ selection' = {s}
     /\ selectedLane' = None
+    /\ cursorLane' = stepLane[s]
     /\ mode' = "inline_editing"
     /\ modeTarget' = s
     /\ modeLane' = None
@@ -158,7 +175,7 @@ BeginInlineLaneEdit(l) ==
     /\ hoverKind' = "hidden"
     /\ hoverStep' = None
     /\ hoverToken' = 0
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, nextHoverToken, pendingTimers,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, cursorLane, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
@@ -175,7 +192,7 @@ BeginInlineLineEdit(e) ==
     /\ hoverKind' = "hidden"
     /\ hoverStep' = None
     /\ hoverToken' = 0
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, nextHoverToken, pendingTimers,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, cursorLane, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
@@ -187,54 +204,39 @@ CommitInlineEdit ==
     /\ modeLane' = None
     /\ modeLine' = None
     /\ docGen' = docGen + 1
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs::on_canvas_mouse_down starts DraggingSteps / ResizingStep / ConnectingLine
+\* editor/pointer.rs or keyboard `C` starts MovingSteps / ConnectingLine / ConnectingFromStep
 StartStepInteraction(m, s) ==
     /\ mode = "idle"
     /\ s \in steps
-    /\ m \in {"drag", "resize", "connect"}
+    /\ m \in {"move_steps", "connect", "connect_kb"}
     /\ mode' = m
     /\ modeTarget' = s
     /\ modeLane' = None
     /\ modeLine' = None
     /\ selection' = {s}
     /\ selectedLane' = None
+    /\ cursorLane' = stepLane[s]
     /\ UNCHANGED <<lanes, steps, stepLane, lines,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs starts ResizingLane / ReorderingLane
-StartLaneInteraction(m, l) ==
+\* editor/pointer.rs starts ReorderingLane
+StartLaneInteraction(l) ==
     /\ mode = "idle"
     /\ l \in lanes
-    /\ m \in {"resize_lane", "reorder_lane"}
-    /\ mode' = m
+    /\ mode' = "reorder_lane"
     /\ modeTarget' = None
     /\ modeLane' = l
     /\ modeLine' = None
     /\ selection' = {}
     /\ selectedLane' = l
-    /\ UNCHANGED <<lanes, steps, stepLane, lines,
-                   hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
-                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                   docGen, staleGraceHide, staleOpenApplied>>
-
-\* editor/pointer.rs::on_canvas_mouse_down starts DraggingBend
-StartBendInteraction(e) ==
-    /\ mode = "idle"
-    /\ e \in lines
-    /\ mode' = "bend"
-    /\ modeTarget' = None
-    /\ modeLane' = None
-    /\ modeLine' = e
-    /\ selection' = {e}
-    /\ selectedLane' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, cursorLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
@@ -251,12 +253,12 @@ StartReconnectInteraction(e, fixedStep) ==
     /\ modeLine' = e
     /\ selection' = {e}
     /\ selectedLane' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, cursorLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs starts target-free viewport gesture (Panning / MarqueeSelect / Palette / Minimap)
+\* editor/pointer.rs starts target-free viewport gesture (Panning / MarqueeSelect)
 StartCanvasGesture(m) ==
     /\ mode = "idle"
     /\ m \in {"pan", "marquee"}
@@ -264,32 +266,32 @@ StartCanvasGesture(m) ==
     /\ modeTarget' = None
     /\ modeLane' = None
     /\ modeLine' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs::on_global_mouse_up completes drag / resize / lane edit / connect / bend / reconnect
+\* editor/pointer.rs completes slot move / lane reorder / connect / reconnect
 FinishEditInteraction ==
-    /\ mode \in {"drag", "resize", "resize_lane", "reorder_lane", "connect", "bend", "reconnect"}
+    /\ mode \in {"move_steps", "reorder_lane", "connect", "connect_kb", "reconnect"}
     /\ mode' = "idle"
     /\ modeTarget' = None
     /\ modeLane' = None
     /\ modeLine' = None
     /\ docGen' = docGen + 1
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs::on_global_mouse_up completes pan / marquee without mutating the document
+\* editor/pointer.rs completes pan / marquee without mutating the document
 FinishCanvasGesture ==
     /\ mode \in {"pan", "marquee"}
     /\ mode' = "idle"
     /\ modeTarget' = None
     /\ modeLane' = None
     /\ modeLine' = None
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                    hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
@@ -297,11 +299,11 @@ FinishCanvasGesture ==
 \* editor/state.rs::HoverState::enter_step
 HoverEnterStep(s) ==
     /\ s \in steps
-    /\ mode \notin {"inline_editing", "edit_lane", "edit_line"}
+    /\ mode \notin {"inline_editing", "edit_lane", "edit_line", "connect_kb"}
     /\ hoverKind' = "on_step"
     /\ hoverStep' = s
     /\ hoverToken' = 0
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                    mode, modeTarget, modeLane, modeLine,
                    nextHoverToken, pendingTimers,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
@@ -315,7 +317,7 @@ HoverLeave ==
        /\ hoverKind' = "grace_hiding"
        /\ hoverToken' = tok
        /\ pendingTimers' = pendingTimers \cup {tok}
-       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                       mode, modeTarget, modeLane, modeLine, hoverStep,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       docGen, staleGraceHide, staleOpenApplied>>
@@ -331,7 +333,7 @@ GraceTimerFires(tok) ==
            /\ staleGraceHide' = (staleGraceHide \/ (tok < nextHoverToken))
        ELSE
            UNCHANGED <<hoverKind, hoverStep, hoverToken, staleGraceHide>>
-    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                    mode, modeTarget, modeLane, modeLine, nextHoverToken,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleOpenApplied>>
@@ -428,6 +430,7 @@ ActionNew ==
     /\ lines' = {}
     /\ selection' = {}
     /\ selectedLane' = None
+    /\ cursorLane' = "l1"
     /\ mode' = "idle"
     /\ modeTarget' = None
     /\ modeLane' = None
@@ -448,7 +451,7 @@ StartOpenDialog ==
        /\ activeOpenReq' = req
        /\ activeOpenGen' = docGen
        /\ pendingOpens' = pendingOpens \cup {<<req, docGen>>}
-       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                       mode, modeTarget, modeLane, modeLine,
                       hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                       docGen, staleGraceHide, staleOpenApplied>>
@@ -471,6 +474,7 @@ CompleteOpenDialog(pair) ==
                      /\ lines' = {}
                      /\ selection' = {}
                      /\ selectedLane' = None
+                     /\ cursorLane' = None
                      /\ mode' = "idle"
                      /\ modeTarget' = None
                      /\ modeLane' = None
@@ -481,11 +485,11 @@ CompleteOpenDialog(pair) ==
                      /\ docGen' = docGen + 1
                      /\ staleOpenApplied' = (staleOpenApplied \/ (capturedGen < docGen) \/ (req < nextOpenReq))
                  ELSE
-                     UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                     UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                                 mode, modeTarget, modeLane, modeLine,
                                 hoverKind, hoverStep, hoverToken, docGen, staleOpenApplied>>
           ELSE
-              UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+              UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                          mode, modeTarget, modeLane, modeLine,
                          hoverKind, hoverStep, hoverToken, openState, activeOpenReq,
                          activeOpenGen, docGen, staleOpenApplied>>
@@ -502,22 +506,22 @@ CancelOpenDialog(pair) ==
               /\ activeOpenGen' = 0
           ELSE
               UNCHANGED <<openState, activeOpenReq, activeOpenGen>>
-       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+       /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane, cursorLane,
                       mode, modeTarget, modeLane, modeLine,
                       hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
                       nextOpenReq, docGen, staleGraceHide, staleOpenApplied>>
 
 Next ==
     \/ \E s \in StepIds : SelectStep(s)
+    \/ \E l \in LaneIds : FocusGridCell(l)
     \/ \E e \in LineIds : SelectLine(e)
     \/ \E l \in LaneIds : SelectLane(l)
     \/ \E s \in StepIds : BeginInlineEdit(s)
     \/ \E l \in LaneIds : BeginInlineLaneEdit(l)
     \/ \E e \in LineIds : BeginInlineLineEdit(e)
     \/ CommitInlineEdit
-    \/ \E m \in {"drag", "resize", "connect"}, s \in StepIds : StartStepInteraction(m, s)
-    \/ \E m \in {"resize_lane", "reorder_lane"}, l \in LaneIds : StartLaneInteraction(m, l)
-    \/ \E e \in LineIds : StartBendInteraction(e)
+    \/ \E m \in {"move_steps", "connect", "connect_kb"}, s \in StepIds : StartStepInteraction(m, s)
+    \/ \E l \in LaneIds : StartLaneInteraction(l)
     \/ \E e \in LineIds, s \in StepIds : StartReconnectInteraction(e, s)
     \/ \E m \in {"pan", "marquee"} : StartCanvasGesture(m)
     \/ FinishEditInteraction
@@ -537,7 +541,7 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Finite state-space bound for model checking (preserves monotonicity without counter wraparound)
+\* Finite state-space bound for model checking
 StateBound ==
     /\ docGen <= MaxGen
     /\ nextHoverToken <= MaxToken
@@ -551,6 +555,7 @@ TypeOK ==
     /\ lines \subseteq LineIds
     /\ selection \subseteq (StepIds \cup LineIds)
     /\ selectedLane \in LaneIds \cup {None}
+    /\ cursorLane \in LaneIds \cup {None}
     /\ mode \in (TargetFreeModes \cup StepTargetModes \cup LaneTargetModes \cup LineTargetModes \cup {"reconnect"})
     /\ modeTarget \in StepIds \cup {None}
     /\ modeLane \in LaneIds \cup {None}
@@ -564,6 +569,9 @@ TypeOK ==
 SelectionExistsInFlow ==
     /\ selection \subseteq (steps \cup lines)
     /\ (selectedLane /= None) => (selectedLane \in lanes /\ selection = {})
+
+CursorSlotValidLane ==
+    (cursorLane /= None) => (cursorLane \in lanes)
 
 ModeExclusivity ==
     /\ (mode \in TargetFreeModes) => (modeTarget = None /\ modeLane = None /\ modeLine = None)

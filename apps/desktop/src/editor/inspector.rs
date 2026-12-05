@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    StepKind, add_lane, move_lane, remove_items, remove_lane, shows_number, toggle_step_number,
-    unpin, update_step_kind,
+    DocumentStyle, Side, StepKind, add_lane, has_side_override, move_lane, remove_items,
+    remove_lane, reset_line_sides, set_document_style, set_label, set_line_sides, shows_number,
+    toggle_step_number, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -54,38 +55,28 @@ impl FlowchartEditor {
         if let Some(step) = selected_step {
             let step_id = step.id.clone();
             let current_kind = step.kind;
-            let is_pinned = step.pinned;
             let header = if step.number.is_empty() {
                 step.kind.label().to_owned()
             } else {
                 format!("{} (#{})", step.kind.label(), step.number)
             };
+            let slot_caption = format!("Col {} · Row {}", step.col + 1, step.track + 1);
 
-            let mut header_actions = h_flex().gap(px(SPACE_1)).items_center();
-            if is_pinned {
-                let sid = step_id.clone();
-                header_actions = header_actions.child(icon_action_btn(
-                    "btn-unpin-step",
-                    ICON_ROTATE_CCW,
-                    "Reset Position",
+            let del_id = step_id.clone();
+            let header_actions = h_flex()
+                .gap(px(SPACE_1))
+                .items_center()
+                .child(icon_action_btn(
+                    "btn-del-step",
+                    ICON_TRASH,
+                    "Delete Shape",
                     true,
                     cx.listener(move |this, _, window, cx| {
-                        this.apply_edit_and_sync(|f| unpin(f, &sid), window, cx);
+                        let ids = HashSet::from([del_id.clone()]);
+                        this.selection.clear();
+                        this.apply_edit_and_sync(|f| remove_items(f, &ids), window, cx);
                     }),
                 ));
-            }
-            let del_id = step_id.clone();
-            header_actions = header_actions.child(icon_action_btn(
-                "btn-del-step",
-                ICON_TRASH,
-                "Delete Shape",
-                true,
-                cx.listener(move |this, _, window, cx| {
-                    let ids = HashSet::from([del_id.clone()]);
-                    this.selection.clear();
-                    this.apply_edit_and_sync(|f| remove_items(f, &ids), window, cx);
-                }),
-            ));
 
             let mut step_section = v_flex()
                 .gap(px(SPACE_2))
@@ -99,6 +90,12 @@ impl FlowchartEditor {
                         .justify_between()
                         .child(section_heading(&header))
                         .child(header_actions),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(MUTED_FOREGROUND))
+                        .child(slot_caption),
                 )
                 .child(field_label("Change Shape"))
                 .child(h_flex().w_full().gap(px(SPACE_1)).children(
@@ -192,51 +189,190 @@ impl FlowchartEditor {
                 step_section = step_section
                     .child(field_label("Document Callout"))
                     .child(Input::new(&self.step_doc_input).small());
+                if step.document.is_some() {
+                    let cur_style = step.document_style;
+                    let sid_single = step_id.clone();
+                    let sid_multi = step_id.clone();
+                    step_section = step_section.child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(SPACE_1))
+                            .child(chip_btn(
+                                "doc-style-single",
+                                "Single",
+                                cur_style == DocumentStyle::Single,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| {
+                                            set_document_style(
+                                                f,
+                                                &sid_single,
+                                                DocumentStyle::Single,
+                                            )
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(chip_btn(
+                                "doc-style-multi",
+                                "Multiple",
+                                cur_style == DocumentStyle::Multiple,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| {
+                                            set_document_style(
+                                                f,
+                                                &sid_multi,
+                                                DocumentStyle::Multiple,
+                                            )
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    );
+                }
             }
 
             body = body.child(step_section);
         } else if let Some(line) = selected_line {
             let line_id = line.id.clone();
+            let from_side = line.from.side;
+            let to_side = line.to.side;
+            let cur_label = line.label.as_deref().unwrap_or("");
             let mut header_actions = h_flex().gap(px(SPACE_1)).items_center();
-            if line.pinned {
+            if has_side_override(&line) {
                 let lid = line_id.clone();
                 header_actions = header_actions.child(icon_action_btn(
-                    "btn-unpin-line",
+                    "btn-reset-line-sides",
                     ICON_ROTATE_CCW,
-                    "Reset Connector",
+                    "Reset Connector Sides to Auto",
                     true,
                     cx.listener(move |this, _, window, cx| {
-                        this.apply_edit_and_sync(|f| unpin(f, &lid), window, cx);
+                        this.apply_edit_and_sync(|f| reset_line_sides(f, &lid), window, cx);
                     }),
                 ));
             }
+            let del_lid = line_id.clone();
             header_actions = header_actions.child(icon_action_btn(
                 "btn-del-line",
                 ICON_TRASH,
                 "Delete Connector",
                 true,
                 cx.listener(move |this, _, window, cx| {
-                    let ids = HashSet::from([line_id.clone()]);
+                    let ids = HashSet::from([del_lid.clone()]);
                     this.selection.clear();
                     this.apply_edit_and_sync(|f| remove_items(f, &ids), window, cx);
                 }),
             ));
 
-            let line_section = v_flex()
-                .gap(px(SPACE_2))
-                .pb(px(SPACE_3))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(section_heading("Connector"))
-                        .child(header_actions),
-                )
-                .child(field_label("Connector Text"))
-                .child(Input::new(&self.line_label_input).small());
+            let lid_yes = line_id.clone();
+            let lid_no = line_id.clone();
+            let lid_clr = line_id.clone();
+            let side_choices: [(Option<Side>, &'static str); 5] = [
+                (None, "Auto"),
+                (Some(Side::Top), "T"),
+                (Some(Side::Right), "R"),
+                (Some(Side::Bottom), "B"),
+                (Some(Side::Left), "L"),
+            ];
+
+            let line_section =
+                v_flex()
+                    .gap(px(SPACE_2))
+                    .pb(px(SPACE_3))
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(section_heading("Connector"))
+                            .child(header_actions),
+                    )
+                    .child(field_label("Connector Text"))
+                    .child(Input::new(&self.line_label_input).small())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(SPACE_1))
+                            .child(chip_btn(
+                                "line-lbl-yes",
+                                "Yes",
+                                cur_label.eq_ignore_ascii_case("yes"),
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| set_label(f, &lid_yes, Some("Yes".to_owned())),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(chip_btn(
+                                "line-lbl-no",
+                                "No",
+                                cur_label.eq_ignore_ascii_case("no"),
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| set_label(f, &lid_no, Some("No".to_owned())),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(chip_btn(
+                                "line-lbl-clear",
+                                "None",
+                                cur_label.is_empty(),
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| set_label(f, &lid_clr, None),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    )
+                    .child(field_label("Start Side"))
+                    .child(h_flex().w_full().gap(px(SPACE_1)).children(
+                        side_choices.into_iter().map(|(choice, text)| {
+                            let lid = line_id.clone();
+                            chip_btn(
+                                SharedString::from(format!("from-side-{text}")),
+                                text,
+                                from_side == choice,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| set_line_sides(f, &lid, choice, to_side),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                        }),
+                    ))
+                    .child(field_label("End Side"))
+                    .child(h_flex().w_full().gap(px(SPACE_1)).children(
+                        side_choices.into_iter().map(|(choice, text)| {
+                            let lid = line_id.clone();
+                            chip_btn(
+                                SharedString::from(format!("to-side-{text}")),
+                                text,
+                                to_side == choice,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| set_line_sides(f, &lid, from_side, choice),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                        }),
+                    ));
 
             body = body.child(line_section);
         } else if multi_count > 1 {
@@ -367,6 +503,38 @@ impl FlowchartEditor {
             .child(body.child(lanes_section))
             .into_any_element()
     }
+}
+
+fn chip_btn(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(22.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .border_color(rgb(if active { ACCENT_BORDER } else { BORDER }))
+        .bg(rgb(if active { ACCENT } else { CARD }))
+        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(if active {
+                    ACCENT_FOREGROUND
+                } else {
+                    MUTED_FOREGROUND
+                }))
+                .child(label),
+        )
 }
 
 fn icon_action_btn(

@@ -26,7 +26,7 @@ Do not write raw hex literals inside editor chrome modules.
 | `BORDER` (`#D2D0CE`) | `BORDER_SUBTLE` (`#E4E2E0`), `INPUT_BORDER` (`#C8C6C4`), `RING` (`#2B579A`) | Structural dividers, internal hairlines, input frames, and focus rings. |
 | `DESTRUCTIVE` (`#C42B1C`) | `CARD` | Error notices and validation feedback. |
 | `BRAND_NAVY` (`#1D3863`) | - | vector brand mark in the flowchart document template. |
-| `PASTEBOARD` (`#E6E6E6`) | `PAGE_BORDER`, `GRID_MAJOR`, `GRID_MINOR`, `RULER_BG`, `RULER_TICK` | Canvas pasteboard, elevated diagram sheet, page gridlines, and inch rulers. |
+| `PASTEBOARD` (`#E6E6E6`) | `PAGE_BORDER`, `GRID_MAJOR` | Canvas pasteboard, elevated diagram sheet, and strict grid slot outlines. |
 
 ## 2. Single-Root Derived Radius Scale
 
@@ -71,7 +71,6 @@ Enable OpenType kerning and tabular lining numerals (`kern = 1`, `tnum = 1`) via
 | `TYPE_LABEL` | `11 px / 15 px` | Normal | `kern, liga` | Inspector field labels. |
 | `TYPE_CAPTION` | `10 px / 13 px` | Normal | `kern, liga` | Ribbon group captions and pane footers. |
 | `TYPE_NUMERIC` | `11 px / 14 px` | Normal | `kern, tnum` | Zoom percentage, page number, and counts. |
-| `TYPE_RULER_SIZE` | `9 px / 11 px` | Normal | `kern, tnum` | Inch ruler numerals. |
 
 ## 5. Control Heights, Icon Scale, and Elevation
 
@@ -84,11 +83,11 @@ Use one elevation tier for floating chrome overlays:
 
 Keep the window structure fixed to five clear regions:
 
-1. **Unified Top Toolbar (`TOOLBAR_HEIGHT` = 44 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Grid`, `Ruler`), `Properties` pane toggle, and a primary `Export` dropdown menu (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `PNG .png`).
+1. **Unified Top Toolbar (`TOOLBAR_HEIGHT` = 44 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Grid`, `Compact Grid`), `Properties` pane toggle, and a primary `Export` dropdown menu (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `PNG .png`).
    The native window titlebar displays `<Document Name> - Simpul`.
 2. **Collapsible `Shapes` Stencil Pane (`SHAPES_RAIL_WIDTH` = 48 px default / `SHAPES_PANE_WIDTH` = 216 px expanded):** Opens collapsed by default as a slim Visio-style icon rail with an expand chevron and directly draggable icons for the four flowchart shapes (`Process`, `Decision`, `Subprocess`, `Start/End`) plus `Swimlane`, and expands to a labeled 2-column stencil grid when needed.
-3. **Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with inch/quarter-inch gridlines (on by default), optional top/left inch rulers (`RULER_THICKNESS` = 20 px, off by default), and floating Pan & Zoom minimap when enabled.
-4. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, using icon-first controls (`Change Shape` 4-icon strip, header icon actions for `Reset Position` / `Reset Connector` / `Delete Shape`, and icon buttons for Swimlane reorder/delete/insert) with hover tooltips.
+3. **Strict Grid Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with swimlane-column cell slots and interactive column headers (`+` insert, `×` delete) when Grid is enabled, active cell cursor for keyboard authoring, and floating Pan & Zoom minimap when enabled.
+4. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, showing read-only grid slot coordinates (`Col N · Row M`), `Change Shape` 4-icon strip, `Single` / `Multiple` document callout toggle, quick `Yes` / `No` connector labels, optional `Start Side` / `End Side` port overrides (`Auto`, `T`, `R`, `B`, `L`), and Swimlane reorder/delete/insert controls.
 5. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
 
 ### Canvas Pointer Cursors
@@ -99,13 +98,10 @@ Thus, the cursor and the click result always agree.
 
 | Target or interaction | Cursor |
 | --- | --- |
-| Empty page, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
-| Unselected or selected shape body, and swimlane header | Open hand (closed hand during the move) |
-| Shape selection handle | Directional resize arrow for that handle |
-| Swimlane bottom divider | Row resize |
-| Connector middle segment grip | Left-right arrow on a vertical segment, up-down arrow on a horizontal segment |
-| Connection point, connector end handle, and connector drawing or gluing | Crosshair |
-| `AutoConnect` arrow, `AutoConnect` mini-menu shape, and connector line | Pointing hand |
+| Empty grid cell, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
+| Unselected or selected shape body, and swimlane header | Open hand (closed hand during slot move or lane reorder) |
+| Connection point, connector end handle, keyboard connect mode (`C`), and connector drawing or gluing | Crosshair |
+| Column header buttons (`+` / `×`), `AutoConnect` arrow, `AutoConnect` mini-menu shape, and connector line | Pointing hand |
 | Space held, or pan in progress | Open hand, then closed hand |
 | Stencil shape or swimlane dragged over the page | Copy |
 | Stencil shape or swimlane dragged outside the page | Not allowed |

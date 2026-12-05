@@ -2,8 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{End, Point, Rect, Side, Step, StepKind};
-use crate::route::simplify;
+use crate::model::{Rect, StepKind};
 use crate::style::PX_PER_INCH;
 
 use super::parse::{MasterDefaults, RawConnect, RawShape};
@@ -14,9 +13,6 @@ pub(super) struct ResolvedShape<'a> {
     pub master_name: String,
     pub categories: String,
     pub rect: Rect,
-    pub width_in: f64,
-    pub height_in: f64,
-    pub connections: HashMap<usize, (f64, f64)>,
     pub depends: Vec<(usize, Vec<usize>)>,
 }
 
@@ -68,11 +64,6 @@ pub(super) fn resolve_shape<'a>(
         height_in.abs() * PX_PER_INCH,
     );
 
-    let mut connections = master.map_or_default(|m| m.connections.clone());
-    for (&ix, &pt) in &raw.connections {
-        connections.insert(ix, pt);
-    }
-
     let depends = raw
         .relationships
         .as_deref()
@@ -83,9 +74,6 @@ pub(super) fn resolve_shape<'a>(
         master_name,
         categories,
         rect,
-        width_in,
-        height_in,
-        connections,
         depends,
     }
 }
@@ -195,7 +183,7 @@ pub(super) fn find_callout_target(
     callout: &ResolvedShape<'_>,
     step_sheet_to_idx: &HashMap<usize, usize>,
     step_id_to_idx: &HashMap<String, usize>,
-    steps: &[Step],
+    step_rects: &[Rect],
     dx: f64,
     dy: f64,
 ) -> Option<usize> {
@@ -219,7 +207,7 @@ pub(super) fn find_callout_target(
         callout.rect.width,
         callout.rect.height,
     );
-    steps.iter().position(|step| {
+    step_rects.iter().position(|step| {
         let expanded = Rect::new(
             step.x - 12.0,
             step.y - 12.0,
@@ -241,122 +229,6 @@ pub(super) fn group_connects(connects: &[RawConnect]) -> HashMap<usize, Connecto
         }
     }
     map
-}
-
-pub(super) fn resolve_connector_end(
-    rec: &RawConnect,
-    target_shape: Option<&ResolvedShape<'_>>,
-    target_step: &Step,
-    endpoint_x_in: Option<f64>,
-    endpoint_y_in: Option<f64>,
-    page_height_in: f64,
-    dx: f64,
-    dy: f64,
-    fallback_side: Side,
-) -> End {
-    if let Some(shape) = target_shape
-        && shape.width_in > 1e-6
-        && shape.height_in > 1e-6
-    {
-        let conn_row = parse_connection_row_index(&rec.to_cell, rec.to_part);
-        if let Some(row_ix) = conn_row
-            && let Some(&(cx, cy)) = shape.connections.get(&row_ix)
-        {
-            let fx = (cx / shape.width_in).clamp(0.0, 1.0);
-            let fy = (1.0 - cy / shape.height_in).clamp(0.0, 1.0);
-            let (side, at) = fraction_to_side_at(fx, fy);
-            return End {
-                step: target_step.id.clone(),
-                side,
-                at,
-            };
-        }
-    }
-
-    if let (Some(ex), Some(ey)) = (endpoint_x_in, endpoint_y_in)
-        && target_step.width > 1e-6
-        && target_step.height > 1e-6
-    {
-        let px = ex * PX_PER_INCH + dx;
-        let py = (page_height_in - ey) * PX_PER_INCH + dy;
-        let fx = ((px - target_step.x) / target_step.width).clamp(0.0, 1.0);
-        let fy = ((py - target_step.y) / target_step.height).clamp(0.0, 1.0);
-        let (side, at) = fraction_to_side_at(fx, fy);
-        return End {
-            step: target_step.id.clone(),
-            side,
-            at,
-        };
-    }
-
-    End {
-        step: target_step.id.clone(),
-        side: fallback_side,
-        at: 0.5,
-    }
-}
-
-fn parse_connection_row_index(to_cell: &str, to_part: usize) -> Option<usize> {
-    if let Some(rest) = to_cell.strip_prefix("Connections.X")
-        && let Ok(one_based) = rest.parse::<usize>()
-        && one_based >= 1
-    {
-        return Some(one_based - 1);
-    }
-    if to_part >= 100 {
-        return Some(to_part - 100);
-    }
-    None
-}
-
-fn fraction_to_side_at(fx: f64, fy: f64) -> (Side, f64) {
-    let dl = fx.abs();
-    let dr = (1.0 - fx).abs();
-    let dt = fy.abs();
-    let db = (1.0 - fy).abs();
-    let m = dl.min(dr).min(dt).min(db);
-    let snap = |v: f64| ((v * 1000.0).round() / 1000.0).clamp(0.0, 1.0);
-    if m == dl {
-        (Side::Left, snap(fy))
-    } else if m == dr {
-        (Side::Right, snap(fy))
-    } else if m == dt {
-        (Side::Top, snap(fx))
-    } else {
-        (Side::Bottom, snap(fx))
-    }
-}
-
-pub(super) fn extract_connector_bends(
-    raw: &RawShape,
-    page_height_in: f64,
-    dx: f64,
-    dy: f64,
-) -> Vec<Point> {
-    let (Some(bx), Some(by)) = (raw.begin_x, raw.begin_y) else {
-        return Vec::new();
-    };
-    if raw.geom_points.len() <= 2 {
-        return Vec::new();
-    }
-    let page_pts: Vec<Point> = raw
-        .geom_points
-        .iter()
-        .map(|local| {
-            let gx = bx + local.x;
-            let gy = by + local.y;
-            Point::new(
-                round2(gx * PX_PER_INCH + dx),
-                round2((page_height_in - gy) * PX_PER_INCH + dy),
-            )
-        })
-        .collect();
-    let clean = simplify(&page_pts);
-    if clean.len() > 2 {
-        clean[1..clean.len() - 1].to_vec()
-    } else {
-        Vec::new()
-    }
 }
 
 fn parse_depends_on(formula: &str) -> Vec<(usize, Vec<usize>)> {
@@ -468,10 +340,6 @@ pub(super) fn nearest_lane_band(lane_bands: &[(String, f64, f64)], center_y: f64
             da.total_cmp(&db)
         })
         .map_or_else(|| "l0".to_owned(), |entry| entry.0.clone())
-}
-
-pub(super) fn points_match(a: &[Point], b: &[Point]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) <= 1.5)
 }
 
 pub(super) fn round2(v: f64) -> f64 {

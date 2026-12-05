@@ -19,15 +19,17 @@ The Cargo workspace contains three crates:
 
 ### Rendering and Core Details
 
+- Every step lives at a unique discrete grid slot `(lane, track, col)` with canonical shape sizes (`120x80` for `Process`, `Decision`, `Subprocess`; `80x30` for `Start` and `End`).
+- Deterministic layout projection (`layout_flow`) computes all column positions, automatic swimlane heights, document callouts (single or stacked multi-document), and obstacle-avoiding orthogonal connector paths.
+- Connectors are always glued to two valid distinct steps, pick clean orthogonal ports automatically with optional per-end side overrides, and render 8 px semicircular crossing jump arcs (`arc_to`).
+- Legacy freeform `.drawio`, `.vsdx`, and `.json` files automatically quantize onto the strict swimlane-column grid on load.
 - Shapes (`Process`, `Decision`, `Subprocess`, `Start`, `End`, and `Document` overlays) are drawn with GPUI `PathBuilder`.
-- Connectors use obstacle-aware A* orthogonal channel routing with shared-track separation, orthogonal-preserving manual bends, open V-shaped arrowheads, 8 px semicircular crossing jump arcs (`arc_to`), first-segment labels, and draggable middle-segment grips.
 - Dashed grey lane dividers use `PathBuilder::dash_array`.
 - Bottom-to-top vertical lane headers and the vector template logo render through `Window::paint_svg` with `TransformationMatrix::rotate`.
-- Step moves, resizes, and quick-adds clamp steps inside the lane body and automatically grow lane height when a step reaches the bottom edge.
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
 - Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, and `OpenFileState`) in `apps/desktop/src/editor/state.rs`.
-- Formal safety invariants are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
+- Formal safety invariants (`UniqueOccupiedSlot`, `ValidStepLanes`, `ValidLineEndpoints`, `CursorSlotValidLane`, and more) are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
 
 ## Prerequisites
 
@@ -97,23 +99,27 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Undo | `Ctrl+Z` / `Cmd+Z` |
 | Redo | `Ctrl+Y` / `Ctrl+Shift+Z` / `Cmd+Shift+Z` |
 | Delete selected items | `Delete` / `Backspace` |
-| Edit selected step text in place | Double-click step, `F2`, or `Enter` |
+| Edit selected step text in place | Double-click step or `F2` |
 | Save inline step text | `Enter` or click outside |
 | Insert newline in inline step text | `Shift+Enter` |
-| Cancel edit or clear selection | `Escape` |
+| Move grid cursor across cells | `Arrow` keys |
+| Chain next Process right (or place in empty cell) | `Enter` or `Tab` |
+| Place or chain Process / Decision / Subprocess / Start-End | `P` / `D` / `S` / `T` |
+| Quick branch from selected Decision (`Yes` right / `No` down) | `Y` / `N` |
+| Cross-lane handoff from selected step | `Shift+Down` / `Shift+Up` |
+| Click-to-connect selected step to another step | `C`, then click target shape |
+| Cancel edit, connect mode, or clear selection | `Escape` |
+| Drag shape to another cell | Drag onto empty cell to move, or onto occupied cell to swap |
+| Insert or delete grid column | Click `+` or `×` on column header bar |
+| Compact empty columns and rows | `Compact Grid` toolbar button |
 | Zoom around cursor | Mouse wheel |
 | Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Pan viewport | Middle-drag or `Space` + left-drag |
-| Multi-select steps | `Shift` + click or drag marquee box on empty canvas |
+| Multi-select steps | `Shift` + click or drag marquee box |
 | Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the 4-shape mini menu |
-| Drag stencil onto arrow | Drag a shape from the left stencil palette onto a blue `AutoConnect` arrow |
+| Drag stencil onto grid or arrow | Drag a shape from the left stencil palette onto any grid cell or `AutoConnect` arrow |
 
-## Known Gaps
+## Planned Follow-Ups
 
-The following behaviors from the specification are not implemented yet:
-
-- Automatic layout ("Tidy") that rearranges unpinned steps while preserving pinned steps (Rule B7).
-- Dropping a shape directly onto an existing connector to split the connector into two lines.
-- Dynamic alignment guides and snapping to neighbor step centers and edges during drag.
-- `Ctrl` + drag to duplicate steps and arrow-key nudging of selected steps.
-- Automatic persistence of unsaved drafts or a multi-flow document library (Rules H1 and H3).
+- Automatic multi-page print splitting at column boundaries with generated paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`) during export.
+- Automatic persistence of unsaved drafts or a multi-flow document library.

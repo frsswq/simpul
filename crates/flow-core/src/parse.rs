@@ -1,10 +1,12 @@
-//! JSON parsing, validation, and serialization matching `web/src/model/flow.ts`.
+//! JSON parsing, validation, serialization, and legacy pixel-JSON grid migration.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
+use serde::Deserialize;
 use thiserror::Error;
 
-use crate::model::{Flow, Point};
+use crate::model::{DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind};
+use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 
 #[derive(Debug, Error)]
 pub enum FlowError {
@@ -14,75 +16,187 @@ pub enum FlowError {
     Validation(String),
 }
 
-fn check_finite(value: f64, where_label: &str) -> Result<f64, FlowError> {
-    if !value.is_finite() {
-        return Err(FlowError::Validation(format!(
-            "{where_label} must be a finite number"
-        )));
-    }
-    Ok(value)
+#[derive(Debug, Deserialize)]
+struct WireFlow {
+    id: String,
+    template: String,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
+    lanes: Vec<WireLane>,
+    steps: Vec<WireStep>,
+    lines: Vec<WireLine>,
 }
 
-fn check_point(point: Point, where_label: &str) -> Result<Point, FlowError> {
-    Ok(Point::new(
-        check_finite(point.x, &format!("{where_label}.x"))?,
-        check_finite(point.y, &format!("{where_label}.y"))?,
-    ))
+#[derive(Debug, Deserialize)]
+struct WireLane {
+    id: String,
+    name: String,
 }
 
-/// Parse and validate a flowchart JSON document.
+#[derive(Debug, Deserialize)]
+struct WireStep {
+    id: String,
+    #[serde(default)]
+    number: String,
+    kind: StepKind,
+    #[serde(default)]
+    text: String,
+    lane: String,
+    #[serde(default)]
+    track: Option<u16>,
+    #[serde(default)]
+    col: Option<u16>,
+    // Legacy pixel fields for seamless upgrade of older `.json` documents.
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+    #[serde(default)]
+    document: Option<String>,
+    #[serde(default)]
+    document_style: DocumentStyle,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireEnd {
+    step: String,
+    #[serde(default)]
+    side: Option<Side>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireLine {
+    id: String,
+    from: WireEnd,
+    to: WireEnd,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Parse and validate a flowchart JSON document (native grid format or legacy pixel format).
 pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
-    let mut flow: Flow = serde_json::from_str(input)?;
+    let wire: WireFlow = serde_json::from_str(input)?;
 
-    if flow.lanes.is_empty() {
+    if wire.lanes.is_empty() {
         return Err(FlowError::Validation(
             "flow must contain at least one lane".to_owned(),
         ));
     }
 
-    for (index, lane) in flow.lanes.iter_mut().enumerate() {
-        let h = check_finite(lane.height, &format!("lanes[{index}].height"))?;
-        lane.height = h.max(40.0);
-    }
-
-    let mut lane_ids: HashSet<&str> = HashSet::with_capacity(flow.lanes.len());
-    for (index, lane) in flow.lanes.iter().enumerate() {
-        if !lane_ids.insert(lane.id.as_str()) {
+    let mut lane_ids: HashSet<String> = HashSet::with_capacity(wire.lanes.len());
+    let mut lanes: Vec<Lane> = Vec::with_capacity(wire.lanes.len());
+    for (index, lane) in wire.lanes.into_iter().enumerate() {
+        if !lane_ids.insert(lane.id.clone()) {
             return Err(FlowError::Validation(format!(
                 "lanes[{index}] duplicates lane id \"{}\"",
                 lane.id
             )));
         }
+        lanes.push(Lane {
+            id: lane.id,
+            name: lane.name,
+        });
     }
-    let fallback_lane = flow.lanes[0].id.clone();
+    let fallback_lane = lanes[0].id.clone();
 
-    for (index, step) in flow.steps.iter_mut().enumerate() {
-        let where_label = format!("steps[{index}]");
-        step.x = check_finite(step.x, &format!("{where_label}.x"))?;
-        step.y = check_finite(step.y, &format!("{where_label}.y"))?;
-        step.width = check_finite(step.width, &format!("{where_label}.width"))?.max(20.0);
-        step.height = check_finite(step.height, &format!("{where_label}.height"))?.max(20.0);
-        if !lane_ids.contains(step.lane.as_str()) {
-            step.lane.clone_from(&fallback_lane);
-        }
-        if !step.kind.allows_document() || step.document.as_deref() == Some("") {
-            step.document = None;
-        }
-    }
+    let mut step_ids: HashSet<String> = HashSet::with_capacity(wire.steps.len());
+    let all_grid_native = wire.steps.iter().all(|s| s.col.is_some());
 
-    let mut step_ids: HashSet<&str> = HashSet::with_capacity(flow.steps.len());
-    for (index, step) in flow.steps.iter().enumerate() {
-        if !step_ids.insert(step.id.as_str()) {
-            return Err(FlowError::Validation(format!(
-                "steps[{index}] duplicates step id \"{}\"",
-                step.id
-            )));
-        }
-    }
+    let steps: Vec<Step> = if all_grid_native {
+        let mut occupied: HashSet<(String, u16, u16)> = HashSet::with_capacity(wire.steps.len());
+        let mut out = Vec::with_capacity(wire.steps.len());
+        for (index, step) in wire.steps.into_iter().enumerate() {
+            if !step_ids.insert(step.id.clone()) {
+                return Err(FlowError::Validation(format!(
+                    "steps[{index}] duplicates step id \"{}\"",
+                    step.id
+                )));
+            }
+            let lane = if lane_ids.contains(&step.lane) {
+                step.lane
+            } else {
+                fallback_lane.clone()
+            };
+            let col = step.col.unwrap_or(0);
+            let mut track = step.track.unwrap_or(0);
+            while occupied.contains(&(lane.clone(), track, col)) {
+                track = track.saturating_add(1);
+            }
+            occupied.insert((lane.clone(), track, col));
 
-    let mut line_ids: HashSet<String> = HashSet::with_capacity(flow.lines.len());
+            let allows_doc = step.kind.allows_document();
+            let document = if allows_doc {
+                step.document.filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            let document_style = if document.is_some() {
+                step.document_style
+            } else {
+                DocumentStyle::Single
+            };
+
+            out.push(Step {
+                id: step.id,
+                number: if allows_doc {
+                    step.number
+                } else {
+                    String::new()
+                },
+                kind: step.kind,
+                text: step.text,
+                lane,
+                track,
+                col,
+                document,
+                document_style,
+            });
+        }
+        out
+    } else {
+        let mut raw = Vec::with_capacity(wire.steps.len());
+        for (index, step) in wire.steps.into_iter().enumerate() {
+            if !step_ids.insert(step.id.clone()) {
+                return Err(FlowError::Validation(format!(
+                    "steps[{index}] duplicates step id \"{}\"",
+                    step.id
+                )));
+            }
+            let (def_w, def_h) = step.kind.default_size();
+            let x = step.x.unwrap_or(0.0);
+            let y = step.y.unwrap_or(0.0);
+            let w = step.width.unwrap_or(def_w);
+            let h = step.height.unwrap_or(def_h);
+            if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+                return Err(FlowError::Validation(format!(
+                    "steps[{index}] has non-finite legacy coordinates"
+                )));
+            }
+            raw.push(RawPlacedStep {
+                id: step.id,
+                number: step.number,
+                kind: step.kind,
+                text: step.text,
+                lane: step.lane,
+                center_x: x + w / 2.0,
+                center_y: y + h / 2.0,
+                document: step.document,
+                document_style: step.document_style,
+                explicit_col: step.col,
+                explicit_track: step.track,
+            });
+        }
+        quantize_steps_to_grid(&lanes, raw)
+    };
+
+    let mut line_ids: HashSet<String> = HashSet::with_capacity(wire.lines.len());
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
-    for (index, line) in flow.lines.iter_mut().enumerate() {
+    let mut lines: Vec<Line> = Vec::with_capacity(wire.lines.len());
+    for (index, line) in wire.lines.into_iter().enumerate() {
         let where_label = format!("lines[{index}]");
         if !line_ids.insert(line.id.clone()) {
             return Err(FlowError::Validation(format!(
@@ -90,9 +204,6 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 line.id
             )));
         }
-        line.from.at =
-            check_finite(line.from.at, &format!("{where_label}.from.at"))?.clamp(0.0, 1.0);
-        line.to.at = check_finite(line.to.at, &format!("{where_label}.to.at"))?.clamp(0.0, 1.0);
         if !step_ids.contains(line.from.step.as_str()) || !step_ids.contains(line.to.step.as_str())
         {
             return Err(FlowError::Validation(format!(
@@ -109,20 +220,32 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 "{where_label} duplicates an existing directed connector"
             )));
         }
-        for (via_idx, point) in line.via.iter_mut().enumerate() {
-            *point = check_point(*point, &format!("{where_label}.via[{via_idx}]"))?;
-        }
-        line.pinned = !line.via.is_empty();
-        if line.label.as_deref() == Some("") {
-            line.label = None;
-        }
+        lines.push(Line {
+            id: line.id,
+            from: End {
+                step: line.from.step,
+                side: line.from.side,
+            },
+            to: End {
+                step: line.to.step,
+                side: line.to.side,
+            },
+            label: line.label.filter(|s| !s.is_empty()),
+        });
     }
 
-    debug_assert!(
-        flow.check_invariants().is_ok(),
-        "parsed flow violated invariants: {:?}",
-        flow.check_invariants()
-    );
+    let flow = Flow {
+        id: wire.id,
+        template: wire.template,
+        fields: wire.fields,
+        lanes,
+        steps,
+        lines,
+    };
+
+    if let Err(err) = flow.check_invariants() {
+        return Err(FlowError::Validation(err));
+    }
     Ok(flow)
 }
 
@@ -132,7 +255,7 @@ pub fn write_flow_json(flow: &Flow) -> Result<String, FlowError> {
 }
 
 /// Load a Simpul flowchart from `.vsdx` (default native Visio archive), `.drawio` XML,
-/// or legacy `.json` bytes.
+/// or `.json` bytes.
 pub fn load_flow_bytes(bytes: &[u8]) -> Result<Flow, FlowError> {
     if bytes.starts_with(b"PK\x03\x04") {
         return crate::export::vsdx::read_vsdx(bytes);

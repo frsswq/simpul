@@ -1,8 +1,8 @@
-//! Custom GPUI canvas viewport, Visio swimlane overlay state assembly, and inline text editor.
+//! Custom GPUI canvas viewport, swimlane overlay state assembly, and inline text editor.
 
 use std::collections::HashSet;
 
-use flow_core::{Rect, frame_of, lane_at, line_label_point, route_all_lines, step_toward};
+use flow_core::{Rect, layout_flow, line_label_point, step_at_slot, step_toward};
 use gpui::{
     Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
     canvas, div, px, rgb,
@@ -12,7 +12,7 @@ use gpui_component::input::Textarea;
 use super::super::FlowchartEditor;
 use super::super::pointer::mode_cursor;
 use super::super::state::{EditorMode, InlineEditTarget};
-use crate::paint::{CanvasPaintState, paint_canvas};
+use crate::paint::{CanvasPaintState, SlotDropPreview, paint_canvas};
 use crate::theme::{CARD, RADIUS_SM, RING, SPACE_1, shadow_popover};
 
 impl FlowchartEditor {
@@ -21,9 +21,11 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let live = self.live_flow();
+        let layout = layout_flow(&live);
         let camera = self.camera;
         let selection = self.selection.clone();
         let selected_lane = self.selected_lane.clone();
+        let cursor_slot = self.cursor_slot.clone();
         let editing_step = self.mode.editing_step_id().map(str::to_owned);
         let editing_lane = self.mode.editing_lane_id().map(str::to_owned);
         let hovered_step = self.hover.step_id().map(str::to_owned);
@@ -31,29 +33,31 @@ impl FlowchartEditor {
         let autoconnect_target = hovered_arrow
             .as_ref()
             .and_then(|(step_id, side)| step_toward(&live, step_id, *side).map(|s| s.id.clone()));
+        let connect_source_step = match &self.mode {
+            EditorMode::ConnectingFromStep { from_step } => Some(from_step.clone()),
+            _ => None,
+        };
         let connection_preview = self.build_connection_preview(&live);
 
-        // Visio-style green container border on the owning lane(s) of selected/dragged shapes.
+        // Swimlane container highlight on the owning/target lane(s) of selected or dragged shapes.
         let mut active_container_lanes = HashSet::new();
         let mut dragging_over_lane = false;
         match &self.mode {
-            EditorMode::DraggingSteps { moved: true, .. } => {
+            EditorMode::MovingSteps {
+                target_slot,
+                moved: true,
+                ..
+            } => {
                 dragging_over_lane = true;
-                for step in &live.steps {
-                    if selection.contains(&step.id) {
-                        active_container_lanes.insert(step.lane.clone());
-                    }
-                }
+                active_container_lanes.insert(target_slot.lane.clone());
             }
             EditorMode::DraggingPaletteShape {
-                cursor_world: Some(pt),
+                target_slot: Some(slot),
                 dragged: true,
                 ..
             } => {
                 dragging_over_lane = true;
-                if let Some(lane) = lane_at(&live, pt.y) {
-                    active_container_lanes.insert(lane.id.clone());
-                }
+                active_container_lanes.insert(slot.lane.clone());
             }
             _ => {
                 for step in &live.steps {
@@ -64,7 +68,7 @@ impl FlowchartEditor {
             }
         }
 
-        // Visio-style orange horizontal insertion seam while reordering or inserting a swimlane.
+        // Orange horizontal insertion seam while reordering or inserting a swimlane.
         let lane_insert_index = match &self.mode {
             EditorMode::ReorderingLane {
                 lane_id,
@@ -92,37 +96,32 @@ impl FlowchartEditor {
             _ => None,
         };
 
-        // Visio-style live blue ruler alignment ticks during drag or resize.
-        let drag_ruler_bounds = match &self.mode {
-            EditorMode::DraggingSteps { moved: true, .. } => {
-                let mut bounds: Option<Rect> = None;
-                for step in &live.steps {
-                    if selection.contains(&step.id) {
-                        let r = step.rect();
-                        bounds = Some(match bounds {
-                            None => r,
-                            Some(acc) => {
-                                let min_x = acc.x.min(r.x);
-                                let min_y = acc.y.min(r.y);
-                                let max_x = acc.right().max(r.right());
-                                let max_y = acc.bottom().max(r.bottom());
-                                Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
-                            }
-                        });
-                    }
-                }
-                bounds
+        let slot_drop_preview = match &self.mode {
+            EditorMode::MovingSteps {
+                anchor_id,
+                step_ids,
+                start_slot,
+                target_slot,
+                moved: true,
+            } if target_slot != start_slot => {
+                let is_swap = step_ids.len() <= 1
+                    && step_at_slot(&live, target_slot).is_some_and(|other| other.id != *anchor_id);
+                Some(SlotDropPreview {
+                    slot: target_slot.clone(),
+                    kind: None,
+                    is_swap,
+                })
             }
-            EditorMode::ResizingStep { live_rect, .. } => Some(*live_rect),
             EditorMode::DraggingPaletteShape {
                 kind,
-                cursor_world: Some(pt),
+                target_slot: Some(slot),
                 dragged: true,
                 ..
-            } => {
-                let (w, h) = kind.default_size();
-                Some(Rect::new(pt.x - w / 2.0, pt.y - h / 2.0, w, h))
-            }
+            } => Some(SlotDropPreview {
+                slot: slot.clone(),
+                kind: Some(*kind),
+                is_swap: false,
+            }),
             _ => None,
         };
 
@@ -139,38 +138,20 @@ impl FlowchartEditor {
             )),
             _ => None,
         };
-        let palette_ghost = match &self.mode {
-            EditorMode::DraggingPaletteShape {
-                kind,
-                cursor_world: Some(pt),
-                dragged: true,
-                ..
-            } => Some((*kind, *pt)),
-            _ => None,
-        };
-        let live_bend_drag = match &self.mode {
-            EditorMode::DraggingBend {
-                line_id, live_path, ..
-            } => Some((line_id.clone(), live_path.clone())),
-            _ => None,
-        };
+
         let show_minimap = self.show_minimap();
-        let show_rulers = self.show_rulers();
         let show_grid = self.show_grid();
         let view_entity = cx.entity().downgrade();
-        // Hover cursor applies over the canvas only; a drag cursor holds window-wide until release.
         let hover_cursor = self.hover_cursor();
         let drag_cursor = mode_cursor(&self.mode);
 
         let inline_overlay = self.mode.editing_target().and_then(|target| match target {
             InlineEditTarget::Step(step_id) => {
-                let step = live.steps.iter().find(|s| s.id == *step_id)?;
-                Some(camera.world_rect_to_local(step.rect()))
+                let rect = layout.step_rect(step_id)?;
+                Some(camera.world_rect_to_local(rect))
             }
             InlineEditTarget::Lane(lane_id) => {
-                // Visio-style horizontal white box centered over the vertical swimlane header.
-                let frame = frame_of(&live);
-                let lane_box = frame.lanes.iter().find(|l| l.id == *lane_id)?;
+                let lane_box = layout.frame.lanes.iter().find(|l| l.id == *lane_id)?;
                 let hdr = camera.world_rect_to_local(lane_box.header);
                 let box_w = 180.0;
                 let box_h = 38.0;
@@ -185,8 +166,7 @@ impl FlowchartEditor {
             }
             InlineEditTarget::Line(line_id) => {
                 let idx = live.lines.iter().position(|l| l.id == *line_id)?;
-                let paths = route_all_lines(&live);
-                let anchor = line_label_point(&paths[idx])?;
+                let anchor = line_label_point(layout.line_paths.get(idx)?)?;
                 let local = camera.world_to_local(anchor);
                 let box_w = 132.0;
                 let box_h = 34.0;
@@ -233,10 +213,10 @@ impl FlowchartEditor {
                             camera,
                             selection: &selection,
                             selected_lane: selected_lane.as_deref(),
+                            cursor_slot: cursor_slot.as_ref(),
                             active_container_lanes: &active_container_lanes,
                             dragging_over_lane,
                             lane_insert_index,
-                            drag_ruler_bounds,
                             editing_step: editing_step.as_deref(),
                             editing_lane: editing_lane.as_deref(),
                             hovered_step: hovered_step.as_deref(),
@@ -244,14 +224,11 @@ impl FlowchartEditor {
                                 .as_ref()
                                 .map(|(id, side)| (id.as_str(), *side)),
                             autoconnect_target: autoconnect_target.as_deref(),
+                            connect_source_step: connect_source_step.as_deref(),
                             connection_preview: connection_preview.clone(),
                             marquee_world,
-                            palette_ghost,
-                            live_bend_drag: live_bend_drag
-                                .as_ref()
-                                .map(|(id, path)| (id.as_str(), path.clone())),
+                            slot_drop_preview: slot_drop_preview.clone(),
                             show_minimap,
-                            show_rulers,
                             show_grid,
                         };
                         paint_canvas(bounds, &paint_state, window, cx);
