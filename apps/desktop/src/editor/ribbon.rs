@@ -1,6 +1,6 @@
 //! Visio-inspired title/quick-access bar, tabbed ribbon strip, and elevated command card.
 
-use flow_core::{StepKind, add_lane};
+use flow_core::add_lane;
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
@@ -12,8 +12,7 @@ use gpui_component::{h_flex, v_flex};
 use super::icons::{
     ICON_DRAWIO, ICON_EXPORT, ICON_FIT, ICON_GRID, ICON_LANE, ICON_MINIMAP, ICON_NEW, ICON_NUMBER,
     ICON_OPEN, ICON_POINTER, ICON_REDO, ICON_RULER, ICON_SAVE, ICON_SHAPES, ICON_SLIDERS,
-    ICON_TEXT, ICON_TRASH, ICON_UNDO, ICON_ZOOM_IN, ICON_ZOOM_OUT, app_icon_image, shape_icon_svg,
-    svg_icon,
+    ICON_TEXT, ICON_TRASH, ICON_UNDO, ICON_ZOOM_IN, ICON_ZOOM_OUT, app_icon_image, svg_icon,
 };
 use super::state::RibbonTab;
 use super::{
@@ -184,8 +183,6 @@ impl FlowchartEditor {
 
         match self.ribbon_tab() {
             RibbonTab::Home => {
-                let can_undo = self.history.can_undo();
-                let can_redo = self.history.can_redo();
                 let has_selection = !self.selection.is_empty()
                     || (self.selected_lane.is_some() && self.flow().lanes.len() > 1);
                 let has_step_sel = self.single_selected_step_id().is_some()
@@ -232,32 +229,6 @@ impl FlowchartEditor {
                                         }),
                                     )),
                             ),
-                    ))
-                    .child(ribbon_divider())
-                    .child(ribbon_group(
-                        "History",
-                        v_flex()
-                            .gap(px(SPACE_0_5))
-                            .child(ribbon_small_btn(
-                                "rib-undo",
-                                ICON_UNDO,
-                                "Undo",
-                                can_undo,
-                                false,
-                                cx.listener(|this, _, window, cx| {
-                                    this.action_undo(&Undo, window, cx);
-                                }),
-                            ))
-                            .child(ribbon_small_btn(
-                                "rib-redo",
-                                ICON_REDO,
-                                "Redo",
-                                can_redo,
-                                false,
-                                cx.listener(|this, _, window, cx| {
-                                    this.action_redo(&Redo, window, cx);
-                                }),
-                            )),
                     ))
                     .child(ribbon_divider())
                     .child(ribbon_group(
@@ -362,42 +333,6 @@ impl FlowchartEditor {
                                     this.action_export_drawio(&ExportDrawio, window, cx);
                                 }),
                             )),
-                    ));
-            }
-            RibbonTab::Insert => {
-                let mut shapes_row = h_flex().gap(px(SPACE_0_5)).items_center();
-                for kind in StepKind::STENCIL {
-                    let active = self.quick_kind.is_same_shape(kind);
-                    shapes_row = shapes_row.child(ribbon_large_btn(
-                        SharedString::from(format!("rib-ins-{kind:?}")),
-                        shape_icon_svg(kind),
-                        kind.label(),
-                        true,
-                        active,
-                        cx.listener(move |this, _, _, cx| {
-                            this.quick_kind = kind;
-                            this.update_chrome(|chrome| {
-                                chrome.shapes_pane = super::state::PaneVisibility::Expanded;
-                            });
-                            cx.notify();
-                        }),
-                    ));
-                }
-                row = row
-                    .child(ribbon_group("Shapes", shapes_row))
-                    .child(ribbon_divider())
-                    .child(ribbon_group(
-                        "Cross-Functional",
-                        ribbon_large_btn(
-                            "rib-ins-lane",
-                            ICON_LANE,
-                            "Swimlane",
-                            true,
-                            false,
-                            cx.listener(|this, _, window, cx| {
-                                this.apply_edit_and_sync(|f| add_lane(f, "Function"), window, cx);
-                            }),
-                        ),
                     ));
             }
             RibbonTab::Design => {

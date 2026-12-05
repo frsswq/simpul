@@ -32,7 +32,7 @@ impl Default for ChromeState {
             show_rulers: true,
             show_grid: true,
             ribbon_tab: RibbonTab::Home,
-            shapes_pane: PaneVisibility::Expanded,
+            shapes_pane: PaneVisibility::Collapsed,
             properties_pane: PaneVisibility::Collapsed,
             status: Some(StatusMessage {
                 text: "Drag shapes onto the page or hover a shape for AutoConnect.".to_owned(),
@@ -456,18 +456,16 @@ pub(super) struct StatusMessage {
 pub(super) enum RibbonTab {
     #[default]
     Home,
-    Insert,
     Design,
     View,
 }
 
 impl RibbonTab {
-    pub(super) const ALL: [Self; 4] = [Self::Home, Self::Insert, Self::Design, Self::View];
+    pub(super) const ALL: [Self; 3] = [Self::Home, Self::Design, Self::View];
 
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
-            Self::Insert => "Insert",
             Self::Design => "Design",
             Self::View => "View",
         }

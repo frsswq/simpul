@@ -14,8 +14,8 @@ use flow_core::{
     add_step, connect_toward, document_box, frame_of, insert_lane_at, line_hops, load_flow_bytes,
     move_lane, move_step, new_flow, path_through, quick_add, reconnect_line, remove_items,
     remove_lane, renumber, reorder_lane, resize_lane, resize_step, route_orthogonal_avoiding,
-    sample_flow, set_bends, set_document, shows_number, simplify, svg_path_with_hops,
-    toggle_step_number, unpin, update_step_kind, write_drawio, write_vsdx,
+    sample_flow, set_bends, set_document, shows_number, simplify, step_visual_bottom,
+    svg_path_with_hops, toggle_step_number, unpin, update_step_kind, write_drawio, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -398,6 +398,23 @@ fn verify_edits_and_history() -> Result<(), String> {
 
     // Verify lossless .vsdx and .drawio round-trip via load_flow_bytes.
     let sample = sample_flow();
+    let sample_frame = frame_of(&sample);
+    for step in &sample.steps {
+        let lane = sample_frame
+            .lanes
+            .iter()
+            .find(|l| l.id == step.lane)
+            .ok_or_else(|| format!("missing lane {} in sample_flow", step.lane))?;
+        check(
+            step_visual_bottom(step) + 16.0 <= lane.rect.bottom() + 0.01,
+            format!(
+                "sample step '{}' (including document callout) lacks bottom lane padding ({:.2} vs {:.2})",
+                step.id,
+                step_visual_bottom(step),
+                lane.rect.bottom()
+            ),
+        )?;
+    }
     let vsdx_bytes = write_vsdx(&sample).map_err(|e| format!("write_vsdx failed: {e}"))?;
     let loaded_vsdx =
         load_flow_bytes(&vsdx_bytes).map_err(|e| format!("load_flow_bytes(.vsdx) failed: {e}"))?;

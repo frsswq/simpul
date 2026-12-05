@@ -13,21 +13,61 @@ use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
     ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS,
-    ICON_PLUS, ICON_SHAPES, shape_icon_svg, svg_icon,
+    ICON_PLUS, shape_icon_svg, svg_icon,
 };
 use super::state::{EditorMode, PaneVisibility};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
-    CARD_FOREGROUND, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
-    MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS,
-    SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
+    CARD_FOREGROUND, CTRL_MD, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
+    ICON_STENCIL, MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM,
+    RADIUS_XS, SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
     SIDEBAR_HEADER, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
     STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_CAPTION, TYPE_NUMERIC, TYPE_PANE_TITLE,
     TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular, typeset,
 };
 
 impl FlowchartEditor {
+    fn begin_palette_shape_drag(
+        &mut self,
+        kind: StepKind,
+        event: &MouseDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode.is_editing() {
+            let value = self.inline_editor.read(cx).value().to_string();
+            self.commit_inline_edit(Some(value), window, cx);
+        }
+        self.quick_kind = kind;
+        self.mode = EditorMode::DraggingPaletteShape {
+            kind,
+            start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
+            cursor_world: None,
+            dragged: false,
+        };
+        cx.notify();
+    }
+
+    fn begin_palette_lane_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode.is_editing() {
+            let value = self.inline_editor.read(cx).value().to_string();
+            self.commit_inline_edit(Some(value), window, cx);
+        }
+        self.mode = EditorMode::DraggingPaletteLane {
+            start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
+            cursor_world: None,
+            insert_index: None,
+            dragged: false,
+        };
+        cx.notify();
+    }
+
     /// Render the collapsible Visio-style `Shapes` stencil pane on the left.
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.shapes_pane().is_expanded() {
@@ -35,16 +75,16 @@ impl FlowchartEditor {
                 .w(px(SHAPES_RAIL_WIDTH))
                 .h_full()
                 .py(px(SPACE_1_5))
-                .gap(px(SPACE_1_5))
+                .gap(px(SPACE_1))
                 .items_center()
-                .bg(rgb(BACKGROUND))
+                .bg(rgb(SIDEBAR))
                 .border_r_1()
                 .border_color(rgb(SIDEBAR_BORDER))
                 .child(
                     div()
                         .id("shapes-expand-rail")
-                        .w(px(CTRL_SM))
-                        .h(px(CTRL_SM))
+                        .w(px(36.0))
+                        .h(px(28.0))
                         .rounded(px(RADIUS_XS))
                         .hover(|s| s.bg(rgb(HOVER)))
                         .cursor_pointer()
@@ -60,25 +100,67 @@ impl FlowchartEditor {
                         }))
                         .child(svg_icon(ICON_CHEVRON_RIGHT, ICON_MD, MUTED_FOREGROUND)),
                 )
-                .child(
+                .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
+                .children(StepKind::STENCIL.into_iter().map(|kind| {
+                    let is_active = self.quick_kind.is_same_shape(kind);
+                    let icon_svg = shape_icon_svg(kind);
+                    let tooltip = kind.label();
                     div()
-                        .id("shapes-expand-icon")
-                        .w(px(CTRL_SM))
-                        .h(px(CTRL_SM))
-                        .rounded(px(RADIUS_XS))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .cursor_pointer()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "rail-shape-{kind:?}"
+                        ))))
+                        .w(px(36.0))
+                        .h(px(CTRL_MD))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
+                        .bg(rgb(if is_active { ACCENT } else { SIDEBAR }))
+                        .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
+                        .cursor_grab()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .tooltip(|window, cx| Tooltip::new("Shapes").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_chrome(|chrome| {
-                                chrome.shapes_pane = PaneVisibility::Expanded;
-                            });
-                            cx.notify();
-                        }))
-                        .child(svg_icon(ICON_SHAPES, ICON_MD, PRIMARY)),
+                        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.begin_palette_shape_drag(kind, event, window, cx);
+                            }),
+                        )
+                        .child(
+                            svg()
+                                .data(icon_svg.as_bytes())
+                                .size(px(ICON_STENCIL))
+                                .text_color(rgb(if is_active {
+                                    ACCENT_FOREGROUND
+                                } else {
+                                    SIDEBAR_FOREGROUND
+                                })),
+                        )
+                }))
+                .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
+                .child(
+                    div()
+                        .id("rail-swimlane")
+                        .w(px(36.0))
+                        .h(px(CTRL_MD))
+                        .rounded(px(RADIUS_SM))
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .cursor_grab()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Swimlane (drag between lanes or click to insert)")
+                                .build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.begin_palette_lane_drag(event, window, cx);
+                            }),
+                        )
+                        .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND)),
                 )
                 .into_any_element();
         }
@@ -177,29 +259,9 @@ impl FlowchartEditor {
                                             MouseButton::Left,
                                             cx.listener(
                                                 move |this, event: &MouseDownEvent, window, cx| {
-                                                    if this.mode.is_editing() {
-                                                        let value = this
-                                                            .inline_editor
-                                                            .read(cx)
-                                                            .value()
-                                                            .to_string();
-                                                        this.commit_inline_edit(
-                                                            Some(value),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                    this.quick_kind = kind;
-                                                    this.mode = EditorMode::DraggingPaletteShape {
-                                                        kind,
-                                                        start_screen: Point::new(
-                                                            f64::from(event.position.x),
-                                                            f64::from(event.position.y),
-                                                        ),
-                                                        cursor_world: None,
-                                                        dragged: false,
-                                                    };
-                                                    cx.notify();
+                                                    this.begin_palette_shape_drag(
+                                                        kind, event, window, cx,
+                                                    );
                                                 },
                                             ),
                                         )
@@ -267,20 +329,7 @@ impl FlowchartEditor {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                if this.mode.is_editing() {
-                                    let value = this.inline_editor.read(cx).value().to_string();
-                                    this.commit_inline_edit(Some(value), window, cx);
-                                }
-                                this.mode = EditorMode::DraggingPaletteLane {
-                                    start_screen: Point::new(
-                                        f64::from(event.position.x),
-                                        f64::from(event.position.y),
-                                    ),
-                                    cursor_world: None,
-                                    insert_index: None,
-                                    dragged: false,
-                                };
-                                cx.notify();
+                                this.begin_palette_lane_drag(event, window, cx);
                             }),
                         )
                         .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND))

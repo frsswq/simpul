@@ -23,7 +23,7 @@ const QUICK_GAP: f64 = 60.0;
 const BODY_PADDING_X: f64 = 12.0;
 const BODY_PADDING_Y: f64 = 8.0;
 /// Minimum clearance kept below a step before growing its lane height.
-pub(super) const LANE_BOTTOM_PADDING: f64 = 16.0;
+pub(crate) const LANE_BOTTOM_PADDING: f64 = 16.0;
 
 fn min_step_x(flow: &Flow) -> f64 {
     template_for(&flow.template).frame.lane_header_width + BODY_PADDING_X
