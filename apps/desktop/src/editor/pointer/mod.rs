@@ -1,23 +1,20 @@
 //! Canvas pointer interaction, swimlane direct manipulation, `AutoConnect` hover/grace timers.
 
 mod drag;
+mod hit;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use flow_core::{
-    End, Flow, Point, Side, frame_of, move_steps, resize_lane, resize_step, route_all_lines,
-};
+use flow_core::{End, Flow, Point, Side, frame_of, move_steps, resize_lane, resize_step};
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
+use self::hit::CanvasHit;
+pub(super) use self::hit::mode_cursor;
 use super::FlowchartEditor;
 use super::state::{EditorMode, HoverEffect, HoverEvent};
-use crate::canvas_geom::{
-    autoconnect_geometry, autoconnect_menu_items, hit_connection_point, hit_lane_divider,
-    hit_lane_header, hit_line, hit_line_endpoint, hit_resize_handle, hit_segment_grip, hit_step,
-    is_side_occupied,
-};
-use crate::paint::{minimap_bounds, minimap_transform};
+use crate::canvas_geom::{autoconnect_geometry, hit_step, is_side_occupied};
+use crate::paint::minimap_transform;
 
 /// Grace period (Rule D2) before hiding `AutoConnect` arrows after the pointer leaves.
 const AUTOCONNECT_GRACE_MS: u64 = 500;
@@ -156,64 +153,47 @@ impl FlowchartEditor {
             return;
         }
 
-        // Check minimap click/drag first.
-        if self.show_minimap() && minimap_bounds(self.canvas_bounds).contains(&event.position) {
-            self.pan_to_minimap_screen(event.position);
-            self.mode = EditorMode::DraggingMinimap;
-            cx.notify();
-            return;
-        }
-
         let world_pt = self.screen_to_world(event.position);
-        let flow = self.flow().clone();
 
-        // 1. Check AutoConnect mini menu and available-side arrow clicks.
-        if let Some(hovered_id) = self.hover.step_id().map(str::to_owned)
-            && let Some(step) = flow.steps.iter().find(|s| s.id == hovered_id)
-        {
-            for side in Side::ALL {
-                if is_side_occupied(&flow, &hovered_id, side) {
-                    continue;
-                }
-                let geom = autoconnect_geometry(step, side, self.camera.zoom);
-                if self.hover.arrow() == Some((hovered_id.as_str(), side)) {
-                    for (kind, item_rect) in autoconnect_menu_items(geom, self.camera.zoom) {
-                        if item_rect.contains(world_pt) {
-                            self.trigger_autoconnect(&hovered_id, side, Some(kind), window, cx);
-                            return;
-                        }
-                    }
-                }
-                if geom.arrow_rect.contains(world_pt) {
-                    self.trigger_autoconnect(&hovered_id, side, None, window, cx);
-                    return;
-                }
+        // One classifier drives both this dispatch and the hover cursor (see `hit.rs`).
+        let id = match self.hit_canvas(event.position) {
+            CanvasHit::Minimap => {
+                self.pan_to_minimap_screen(event.position);
+                self.mode = EditorMode::DraggingMinimap;
+                cx.notify();
+                return;
             }
-        }
-
-        // 2. Check selected step resize handles (Rule B6).
-        if let Some(step_id) = self.single_selected_step_id()
-            && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)
-            && let Some(handle) = hit_resize_handle(step, world_pt, self.camera.zoom)
-        {
-            self.mode = EditorMode::ResizingStep {
+            CanvasHit::AutoConnectMenuItem {
+                step_id,
+                side,
+                kind,
+            } => {
+                self.trigger_autoconnect(&step_id, side, Some(kind), window, cx);
+                return;
+            }
+            CanvasHit::AutoConnectArrow { step_id, side } => {
+                self.trigger_autoconnect(&step_id, side, None, window, cx);
+                return;
+            }
+            CanvasHit::ResizeHandle {
                 step_id,
                 handle,
-                start_rect: step.rect(),
-                live_rect: step.rect(),
-            };
-            cx.notify();
-            return;
-        }
-
-        // 3. Check selected line middle-segment grips & endpoint reconnect handles (Rules C1, C6).
-        let routed_paths = route_all_lines(&flow);
-        if let Some(line_id) = self.single_selected_line_id()
-            && let Some((line_idx, line)) =
-                flow.lines.iter().enumerate().find(|(_, l)| l.id == line_id)
-        {
-            let path = routed_paths[line_idx].clone();
-            if let Some(grip) = hit_segment_grip(&path, world_pt, self.camera.zoom) {
+                rect,
+            } => {
+                self.mode = EditorMode::ResizingStep {
+                    step_id,
+                    handle,
+                    start_rect: rect,
+                    live_rect: rect,
+                };
+                cx.notify();
+                return;
+            }
+            CanvasHit::SegmentGrip {
+                line_id,
+                grip,
+                path,
+            } => {
                 self.mode = EditorMode::DraggingBend {
                     line_id,
                     segment: grip.segment,
@@ -224,12 +204,11 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
-            if let Some(moving_from) = hit_line_endpoint(&path, world_pt, self.camera.zoom) {
-                let fixed_end = if moving_from {
-                    line.to.clone()
-                } else {
-                    line.from.clone()
-                };
+            CanvasHit::LineEndpoint {
+                line_id,
+                moving_from,
+                fixed_end,
+            } => {
                 self.mode = EditorMode::ReconnectingLine {
                     line_id,
                     moving_from,
@@ -239,18 +218,11 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
-        }
-
-        // 4. Check step connection points to start dragging a new line (Rule C1).
-        for step in flow.steps.iter().rev() {
-            let show_ports =
-                self.selection.contains(&step.id) || self.hover.step_id() == Some(step.id.as_str());
-            if show_ports && let Some(side) = hit_connection_point(step, world_pt, self.camera.zoom)
-            {
+            CanvasHit::ConnectionPoint { step_id, side } => {
                 self.selected_lane = None;
                 self.mode = EditorMode::ConnectingLine {
                     from: End {
-                        step: step.id.clone(),
+                        step: step_id,
                         side,
                         at: 0.5,
                     },
@@ -259,112 +231,130 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
-        }
-
-        // 5. Check step hit (select, double-click to edit, or drag single/multi steps).
-        if let Some(step) = hit_step(&flow, world_pt) {
-            let id = step.id.clone();
-            self.selected_lane = None;
-            if event.click_count >= 2 {
-                self.selection = HashSet::from([id.clone()]);
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_edit(&id, window, cx);
+            CanvasHit::Step(id) => id,
+            CanvasHit::Line(line_id) => {
+                self.press_line(line_id, event, window, cx);
                 return;
             }
-            if event.modifiers.shift {
-                if self.selection.contains(&id) {
-                    self.selection.remove(&id);
-                } else {
-                    self.selection.insert(id.clone());
-                }
-            } else if !self.selection.contains(&id) {
-                self.selection = HashSet::from([id.clone()]);
+            CanvasHit::LaneDivider { lane_id, height } => {
+                self.selection.clear();
+                self.selected_lane = Some(lane_id.clone());
+                self.sync_inspector_inputs(window, cx);
+                self.mode = EditorMode::ResizingLane {
+                    lane_id,
+                    start_height: height,
+                    start_world_y: world_pt.y,
+                    live_height: height,
+                };
+                cx.notify();
+                return;
             }
-            self.sync_inspector_inputs(window, cx);
+            CanvasHit::LaneHeader { lane_id, index } => {
+                self.press_lane_header(lane_id, index, event, world_pt, window, cx);
+                return;
+            }
+            CanvasHit::Empty => {
+                // Empty lane body or pasteboard: clear selection and start marquee selection.
+                if !event.modifiers.shift {
+                    self.selection.clear();
+                    self.selected_lane = None;
+                    self.sync_inspector_inputs(window, cx);
+                }
+                self.mode = EditorMode::MarqueeSelect {
+                    start_world: world_pt,
+                    current_world: world_pt,
+                    additive: event.modifiers.shift,
+                };
+                cx.notify();
+                return;
+            }
+        };
 
-            let mut initial_positions = HashMap::new();
-            for s in &flow.steps {
-                if self.selection.contains(&s.id) {
-                    initial_positions.insert(s.id.clone(), Point::new(s.x, s.y));
-                }
-            }
-            self.mode = EditorMode::DraggingSteps {
-                start_world: world_pt,
-                live_positions: initial_positions.clone(),
-                initial_positions,
-                moved: false,
-            };
-            cx.notify();
+        // Step hit: select, double-click to edit, or drag single/multi steps.
+        self.selected_lane = None;
+        if event.click_count >= 2 {
+            self.selection = HashSet::from([id.clone()]);
+            self.sync_inspector_inputs(window, cx);
+            self.begin_inline_edit(&id, window, cx);
             return;
         }
-
-        // 6. Check line hit (double-click to edit label inline, single-click to select).
-        if let Some(line_id) = hit_line(&flow, world_pt, self.camera.zoom) {
-            self.selected_lane = None;
-            if event.click_count >= 2 {
-                self.selection = HashSet::from([line_id.clone()]);
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_line_edit(&line_id, window, cx);
-                return;
-            }
-            if event.modifiers.shift {
-                if self.selection.contains(&line_id) {
-                    self.selection.remove(&line_id);
-                } else {
-                    self.selection.insert(line_id);
-                }
+        if event.modifiers.shift {
+            if self.selection.contains(&id) {
+                self.selection.remove(&id);
             } else {
-                self.selection = HashSet::from([line_id]);
+                self.selection.insert(id.clone());
             }
-            self.sync_inspector_inputs(window, cx);
-            cx.notify();
-            return;
+        } else if !self.selection.contains(&id) {
+            self.selection = HashSet::from([id.clone()]);
         }
+        self.sync_inspector_inputs(window, cx);
 
-        // 7. Check swimlane bottom divider hit for Visio-style vertical lane height resizing.
-        if let Some((lane_id, height)) = hit_lane_divider(&flow, world_pt, self.camera.zoom) {
-            self.selection.clear();
-            self.selected_lane = Some(lane_id.clone());
-            self.sync_inspector_inputs(window, cx);
-            self.mode = EditorMode::ResizingLane {
-                lane_id,
-                start_height: height,
-                start_world_y: world_pt.y,
-                live_height: height,
-            };
-            cx.notify();
-            return;
-        }
-
-        // 8. Check swimlane header hit (double-click to rename horizontally, drag to reorder, click to select).
-        if let Some((lane_id, lane_index)) = hit_lane_header(&flow, world_pt) {
-            self.selection.clear();
-            self.selected_lane = Some(lane_id.clone());
-            self.sync_inspector_inputs(window, cx);
-            if event.click_count >= 2 {
-                self.begin_inline_lane_edit(&lane_id, window, cx);
-                return;
-            }
-            self.mode = EditorMode::ReorderingLane {
-                lane_id,
-                start_world_y: world_pt.y,
-                target_index: lane_index,
-                moved: false,
-            };
-            cx.notify();
-            return;
-        }
-
-        // 9. Empty lane body or pasteboard: clear selection and start marquee box selection.
-        if !event.modifiers.shift {
-            self.selection.clear();
-            self.selected_lane = None;
-            self.sync_inspector_inputs(window, cx);
-        }
-        self.mode = EditorMode::MarqueeSelect {
+        let initial_positions: HashMap<String, Point> = self
+            .flow()
+            .steps
+            .iter()
+            .filter(|s| self.selection.contains(&s.id))
+            .map(|s| (s.id.clone(), Point::new(s.x, s.y)))
+            .collect();
+        self.mode = EditorMode::DraggingSteps {
             start_world: world_pt,
-            current_world: world_pt,
-            additive: event.modifiers.shift,
+            live_positions: initial_positions.clone(),
+            initial_positions,
+            moved: false,
+        };
+        cx.notify();
+    }
+
+    /// Line hit: double-click to edit the label inline, single-click to select.
+    fn press_line(
+        &mut self,
+        line_id: String,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_lane = None;
+        if event.click_count >= 2 {
+            self.selection = HashSet::from([line_id.clone()]);
+            self.sync_inspector_inputs(window, cx);
+            self.begin_inline_line_edit(&line_id, window, cx);
+            return;
+        }
+        if event.modifiers.shift {
+            if self.selection.contains(&line_id) {
+                self.selection.remove(&line_id);
+            } else {
+                self.selection.insert(line_id);
+            }
+        } else {
+            self.selection = HashSet::from([line_id]);
+        }
+        self.sync_inspector_inputs(window, cx);
+        cx.notify();
+    }
+
+    /// Swimlane header hit: double-click to rename, drag to reorder, click to select.
+    fn press_lane_header(
+        &mut self,
+        lane_id: String,
+        lane_index: usize,
+        event: &MouseDownEvent,
+        world_pt: Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection.clear();
+        self.selected_lane = Some(lane_id.clone());
+        self.sync_inspector_inputs(window, cx);
+        if event.click_count >= 2 {
+            self.begin_inline_lane_edit(&lane_id, window, cx);
+            return;
+        }
+        self.mode = EditorMode::ReorderingLane {
+            lane_id,
+            start_world_y: world_pt.y,
+            target_index: lane_index,
+            moved: false,
         };
         cx.notify();
     }

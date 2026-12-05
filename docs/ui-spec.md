@@ -93,6 +93,30 @@ Keep the window structure fixed to six clear regions:
 5. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, using icon-first controls (`Change Shape` 4-icon strip, header icon actions for `Reset Position` / `Reset Connector` / `Delete Shape`, and icon buttons for Swimlane reorder/delete/insert) with hover tooltips.
 6. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
 
+### Canvas Pointer Cursors
+
+The canvas cursor shows the action that a press starts at the pointer position.
+One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls the mouse-down action and the cursor.
+Thus, the cursor and the click result always agree.
+
+| Target or interaction | Cursor |
+| --- | --- |
+| Empty page, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
+| Unselected or selected shape body, and swimlane header | Open hand (closed hand during the move) |
+| Shape selection handle | Directional resize arrow for that handle |
+| Swimlane bottom divider | Row resize |
+| Connector middle segment grip | Left-right arrow on a vertical segment, up-down arrow on a horizontal segment |
+| Connection point, connector end handle, and connector drawing or gluing | Crosshair |
+| `AutoConnect` arrow, `AutoConnect` mini-menu shape, and connector line | Pointing hand |
+| Space held, or pan in progress | Open hand, then closed hand |
+| Stencil shape or swimlane dragged over the page | Copy |
+| Stencil shape or swimlane dragged outside the page | Not allowed |
+
+During a drag, the cursor stays the same in all of the window until you release the button.
+Visio and draw.io use a four-headed move cursor on shapes.
+GPUI does not have this cursor, so Simpul uses the open and closed hand.
+On Windows, GPUI shows the open hand, closed hand, and copy cursors as the standard arrow.
+
 ## 7. Copy and Audience Rules
 
 Simpul is for non-technical business users.

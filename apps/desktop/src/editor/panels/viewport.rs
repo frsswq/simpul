@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::input::Textarea;
 
 use super::super::FlowchartEditor;
+use super::super::pointer::mode_cursor;
 use super::super::state::{EditorMode, InlineEditTarget};
 use crate::paint::{CanvasPaintState, paint_canvas};
 use crate::theme::{CARD, RADIUS_SM, RING, SPACE_1, shadow_popover};
@@ -157,6 +158,9 @@ impl FlowchartEditor {
         let show_rulers = self.show_rulers();
         let show_grid = self.show_grid();
         let view_entity = cx.entity().downgrade();
+        // Hover cursor applies over the canvas only; a drag cursor holds window-wide until release.
+        let hover_cursor = self.hover_cursor();
+        let drag_cursor = mode_cursor(&self.mode);
 
         let inline_overlay = self.mode.editing_target().and_then(|target| match target {
             InlineEditTarget::Step(step_id) => {
@@ -201,6 +205,7 @@ impl FlowchartEditor {
             .flex_1()
             .h_full()
             .overflow_hidden()
+            .cursor(hover_cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_canvas_mouse_down))
             .on_scroll(cx.listener(Self::on_canvas_scroll_wheel))
@@ -220,6 +225,9 @@ impl FlowchartEditor {
                         bounds
                     },
                     move |bounds, _, window, cx| {
+                        if let Some(style) = drag_cursor {
+                            window.set_window_cursor_style(style);
+                        }
                         let paint_state = CanvasPaintState {
                             flow: &live,
                             camera,

@@ -33,9 +33,15 @@ impl FlowchartEditor {
             EditorMode::Idle => {
                 if in_canvas {
                     self.update_autoconnect_hover(world_pt, cx);
+                    self.refresh_hover_cursor(event.position, cx);
                 }
             }
-            EditorMode::InlineEditing { .. } => {}
+            EditorMode::InlineEditing { .. } => {
+                // A press outside the text box commits and then acts on this target.
+                if in_canvas {
+                    self.refresh_hover_cursor(event.position, cx);
+                }
+            }
             EditorMode::Panning { last_screen } => {
                 let curr = Point::new(f64::from(event.position.x), f64::from(event.position.y));
                 self.camera
@@ -159,6 +165,20 @@ impl FlowchartEditor {
         if self.mode.is_idle() || self.mode.is_editing() {
             return;
         }
+        self.finish_pointer_interaction(event, window, cx);
+        // The drag cursor ends with the drag; show the cursor of the target under the pointer.
+        if self.mode.is_idle() && self.canvas_bounds.contains(&event.position) {
+            self.refresh_hover_cursor(event.position, cx);
+        }
+    }
+
+    /// Commit or discard the active pointer interaction and return to `Idle`.
+    fn finish_pointer_interaction(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let world_pt = self.screen_to_world(event.position);
         let in_canvas = self.canvas_bounds.contains(&event.position);
         let prev = std::mem::replace(&mut self.mode, EditorMode::Idle);
