@@ -1,5 +1,10 @@
 //! Native desktop swimlane flowchart editor built with GPUI and `gpui-component`.
 
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
 mod camera;
 mod canvas_geom;
 mod editor;

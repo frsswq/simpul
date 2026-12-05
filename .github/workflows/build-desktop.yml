@@ -1,0 +1,92 @@
+name: Build Desktop
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    name: Windows (x64 .exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Simpul release binary
+        run: cargo build -p flow-app --bin simpul --release
+
+      - name: Package simpul.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item target\release\simpul.exe dist\simpul.exe -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpul-windows-x64
+          path: dist/simpul.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (Apple Silicon .app)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Simpul release binary
+        run: cargo build -p flow-app --bin simpul --release
+
+      - name: Package Simpul.app bundle
+        run: |
+          mkdir -p dist/Simpul.app/Contents/MacOS
+          cp target/release/simpul dist/Simpul.app/Contents/MacOS/simpul
+          chmod +x dist/Simpul.app/Contents/MacOS/simpul
+          cat <<'PLIST' > dist/Simpul.app/Contents/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>simpul</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.frsswq.simpul</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>Simpul</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.1.0</string>
+            <key>CFBundleVersion</key>
+            <string>0.1.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          cd dist && zip -r -y Simpul-macos-arm64.zip Simpul.app
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpul-macos-arm64
+          path: dist/Simpul-macos-arm64.zip
+          if-no-files-found: error

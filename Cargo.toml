@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 anyhow = "1"
 base64 = "0.22"
 gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "x11"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15" }
 gpui-component = "0.12.0"
 gpui-kit-assets = "0.12.0"
 quick-xml = "0.41"
