@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Simpul
+Comment=Native desktop swimlane flowchart editor
+Exec=simpul %f
+Icon=simpul
+Terminal=false
+Categories=Office;Graphics;FlowChart;
+StartupWMClass=io.github.frsswq.simpul

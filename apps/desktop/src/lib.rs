@@ -10,11 +10,24 @@ mod editor;
 mod paint;
 mod theme;
 
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+
 use gpui::{
     AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use gpui_component::Root;
 use gpui_kit_assets::Assets;
+
+const APP_ID: &str = "io.github.frsswq.simpul";
+
+#[cfg(target_os = "linux")]
+fn linux_window_icon() -> Option<Arc<image::RgbaImage>> {
+    const ICON_PNG: &[u8] = include_bytes!("../assets/icons/simpul-64.png");
+    image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+        .ok()
+        .map(|decoded| Arc::new(decoded.into_rgba8()))
+}
 
 use crate::editor::{
     CancelAction, DeleteSelected, EditSelectedStep, FlowchartEditor, NewFlow, OpenFlow, Redo,
@@ -49,17 +62,25 @@ fn bind_shortcuts(cx: &mut gpui::App) {
 /// Launch the native Simpul desktop window.
 pub fn run_native() {
     gpui_platform::application().with_assets(Assets).run(|cx| {
+        cx.set_app_identity(APP_ID, "Simpul");
         gpui_component::init(cx);
         theme::register_ui_fonts(cx);
         bind_shortcuts(cx);
 
         let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);
+        #[cfg(target_os = "linux")]
+        let window_icon = linux_window_icon();
+        #[cfg(not(target_os = "linux"))]
+        let window_icon = None;
+
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some("Simpul".into()),
                 ..TitlebarOptions::default()
             }),
+            app_id: Some(APP_ID.to_owned()),
+            icon: window_icon,
             ..WindowOptions::default()
         };
 

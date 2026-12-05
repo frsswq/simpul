@@ -49,6 +49,13 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$OUT_DIR"
 cp "$BINARY_PATH" "$APP_DIR/Contents/MacOS/simpul"
 chmod +x "$APP_DIR/Contents/MacOS/simpul"
 
+ICON_ICNS="$ROOT/apps/desktop/assets/icons/simpul.icns"
+if [[ ! -f "$ICON_ICNS" ]]; then
+    echo "Missing macOS icon bundle: $ICON_ICNS" >&2
+    exit 1
+fi
+cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/simpul.icns"
+
 if [[ -f "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" ]]; then
     cp "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" "$APP_DIR/Contents/Resources/Inter-LICENSE.txt"
 fi
@@ -62,6 +69,8 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>simpul</string>
+  <key>CFBundleIconFile</key>
+  <string>simpul.icns</string>
   <key>CFBundleIdentifier</key>
   <string>io.github.frsswq.simpul</string>
   <key>CFBundleInfoDictionaryVersion</key>

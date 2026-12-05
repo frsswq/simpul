@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="apps/desktop/assets/icons/simpul.svg" width="56" height="56" alt="Simpul app icon" />
+</p>
+
 # Simpul
 
 Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).

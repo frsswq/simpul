@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="simpul-macos-bg" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924">
+      <stop offset="0%" stop-color="#346AB8"/>
+      <stop offset="52%" stop-color="#285496"/>
+      <stop offset="100%" stop-color="#19325A"/>
+    </linearGradient>
+    <filter id="simpul-macos-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#0B1930" flood-opacity="0.28"/>
+    </filter>
+    <mask id="macos-under-cutout">
+      <rect x="0" y="0" width="64" height="64" fill="#FFFFFF"/>
+      <path d="M 25.2 32 A 6.8 6.8 0 0 1 38.8 32"
+            fill="none" stroke="#000000" stroke-width="8.8" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <!-- Apple macOS HIG icon canvas: 824x824 rounded squircle centered on 1024x1024 -->
+  <g filter="url(#simpul-macos-shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#simpul-macos-bg)"/>
+  </g>
+  <rect x="108" y="108" width="808" height="808" rx="177" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="16"/>
+  <!-- Artwork mapped proportionally from 60x60 tile interior into 824x824 -->
+  <g transform="translate(72.5333, 72.5333) scale(13.733333)">
+    <path d="M 20.5 17.75 H 28.5 Q 32 17.75 32 21.25 V 42.75 Q 32 46.25 35.5 46.25 H 43.5"
+          fill="none" stroke="#8FC1F4" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"
+          mask="url(#macos-under-cutout)"/>
+    <path d="M 17.75 43.5 V 35.5 Q 17.75 32 21.25 32 H 25.2 A 6.8 6.8 0 0 1 38.8 32 H 42.75 Q 46.25 32 46.25 28.5 V 20.5"
+          fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="12" y="12" width="11.5" height="11.5" rx="3.2" fill="#8FC1F4"/>
+    <rect x="40.5" y="40.5" width="11.5" height="11.5" rx="3.2" fill="#8FC1F4"/>
+    <rect x="40.5" y="12" width="11.5" height="11.5" rx="3.2" fill="#FFFFFF"/>
+    <rect x="12" y="40.5" width="11.5" height="11.5" rx="3.2" fill="#FFFFFF"/>
+  </g>
+</svg>

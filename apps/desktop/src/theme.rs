@@ -136,10 +136,11 @@ pub const CTRL_RIBBON_SM: f32 = 22.0; // stacked 2-row ribbon command buttons
 pub const CTRL_MD: f32 = 34.0; // stencil rows and standard list items
 pub const CTRL_RIBBON_LG: f32 = 48.0; // vertical large ribbon command buttons
 
-/// Closed 4-step icon scale.
+/// Closed icon scale.
 pub const ICON_SM: f32 = 13.0; // status bar, header pills, small ribbon actions
 pub const ICON_MD: f32 = 14.0; // QAT buttons, pane chevrons, rail button
 pub const ICON_LG: f32 = 18.0; // large vertical ribbon actions
+pub const ICON_APP: f32 = 22.0; // top-left quick-access app icon
 pub const ICON_STENCIL: f32 = 22.0; // stencil shape thumbnails
 
 /// Fixed workspace shell dimensions.

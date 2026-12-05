@@ -25,7 +25,7 @@ Do not write raw hex literals inside editor chrome modules.
 | `HOVER` (`#EBE9E7`) | `FOREGROUND` | Neutral hover wash on ghost buttons and list items. |
 | `BORDER` (`#D2D0CE`) | `BORDER_SUBTLE` (`#E4E2E0`), `INPUT_BORDER` (`#C8C6C4`), `RING` (`#2B579A`) | Structural dividers, internal hairlines, input frames, and focus rings. |
 | `DESTRUCTIVE` (`#C42B1C`) | `CARD` | Error notices and validation feedback. |
-| `BRAND_NAVY` (`#1D3863`) | - | vector brand mark in the header and flowchart template. |
+| `BRAND_NAVY` (`#1D3863`) | - | vector brand mark in the flowchart document template. |
 | `PASTEBOARD` (`#E6E6E6`) | `PAGE_BORDER`, `GRID_MAJOR`, `GRID_MINOR`, `RULER_BG`, `RULER_TICK` | Canvas pasteboard, elevated diagram sheet, page gridlines, and inch rulers. |
 
 ## 2. Single-Root Derived Radius Scale
@@ -76,7 +76,7 @@ Enable OpenType kerning and tabular lining numerals (`kern = 1`, `tnum = 1`) via
 
 ## 5. Control Heights, Icon Scale, and Elevation
 
-Keep interactive controls aligned to a compact desktop height scale (`CTRL_XS` = 20 px, `CTRL_RIBBON_SM` = 22 px, `CTRL_SM` = 24 px, `CTRL_MD` = 34 px, `CTRL_RIBBON_LG` = 48 px) and a 4-step icon scale (`ICON_SM` = 13 px, `ICON_MD` = 14 px, `ICON_LG` = 18 px, `ICON_STENCIL` = 22 px).
+Keep interactive controls aligned to a compact desktop height scale (`CTRL_XS` = 20 px, `CTRL_RIBBON_SM` = 22 px, `CTRL_SM` = 24 px, `CTRL_MD` = 34 px, `CTRL_RIBBON_LG` = 48 px) and a closed icon scale (`ICON_SM` = 13 px, `ICON_MD` = 14 px, `ICON_LG` = 18 px, `ICON_APP` = 22 px, `ICON_STENCIL` = 22 px).
 
 Use two elevation tiers for chrome surfaces:
 - `shadow_ribbon_card()`: subtle 2-layer elevation lifting the white ribbon command card off `BACKGROUND`.
@@ -86,7 +86,7 @@ Use two elevation tiers for chrome surfaces:
 
 Keep the window structure fixed to six clear regions:
 
-1. **Quick-Access Header (`QAT_HEIGHT` = 36 px):** vector brand mark, Quick Access icon buttons (`Save`, `Undo`, `Redo`), document name without file extension, `Properties` pane toggle, and primary `Export .vsdx` action.
+1. **Quick-Access Header (`QAT_HEIGHT` = 36 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), Quick Access icon buttons (`Save`, `Undo`, `Redo`), document name without file extension, `Properties` pane toggle, and primary `Export .vsdx` action.
 2. **Tabbed Ribbon (`TAB_BAR_HEIGHT` = 28 px, `RIBBON_CARD_HEIGHT` = 76 px):** `Home`, `Insert`, `Design`, and `View` tabs over an elevated rounded command card with `ribbon_divider()` separators and `TYPE_CAPTION` group labels.
 3. **Collapsible `Shapes` Stencil Pane (`SHAPES_PANE_WIDTH` = 216 px / `SHAPES_RAIL_WIDTH` = 34 px):** Visio-blue `Shapes` header, collapse chevron, `Basic Flowchart Shapes` banner, and a 2-column draggable icon grid for the four Visio stencil shapes (`Process`, `Decision`, `Subprocess`, `Start/End`).
 4. **Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with optional inch/quarter-inch gridlines, optional top/left inch rulers (`RULER_THICKNESS` = 20 px), and floating Pan & Zoom minimap when enabled.

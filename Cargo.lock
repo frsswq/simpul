@@ -5811,11 +5811,13 @@ name = "simpul-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "flow-core",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "simpul-kernel",
 ]
 

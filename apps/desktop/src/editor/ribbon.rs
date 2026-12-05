@@ -3,8 +3,8 @@
 use flow_core::{StepKind, add_lane};
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
-    svg,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
+    rgb,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
@@ -12,7 +12,7 @@ use gpui_component::{h_flex, v_flex};
 use super::icons::{
     ICON_DRAWIO, ICON_EXPORT, ICON_FIT, ICON_GRID, ICON_LANE, ICON_MINIMAP, ICON_NEW, ICON_NUMBER,
     ICON_OPEN, ICON_POINTER, ICON_REDO, ICON_RULER, ICON_SAVE, ICON_SHAPES, ICON_SLIDERS,
-    ICON_TEXT, ICON_TRASH, ICON_UNDO, ICON_ZOOM_IN, ICON_ZOOM_OUT, shape_icon_svg, brand_logo_bytes,
+    ICON_TEXT, ICON_TRASH, ICON_UNDO, ICON_ZOOM_IN, ICON_ZOOM_OUT, app_icon_image, shape_icon_svg,
     svg_icon,
 };
 use super::state::RibbonTab;
@@ -21,11 +21,11 @@ use super::{
     Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, BRAND_NAVY, CARD,
-    CTRL_RIBBON_LG, CTRL_RIBBON_SM, CTRL_SM, DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_LG,
-    ICON_MD, ICON_SM, MUTED_FOREGROUND, PRIMARY, QAT_HEIGHT, RADIUS_MD, RADIUS_SM, RADIUS_XS,
-    RIBBON_CARD_HEIGHT, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3, TAB_BAR_HEIGHT,
-    TYPE_CAPTION, TYPE_CONTROL, TYPE_DOC_TITLE, TYPE_RIBBON_ITEM, ribbon_divider,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
+    CTRL_RIBBON_LG, CTRL_RIBBON_SM, CTRL_SM, DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_APP,
+    ICON_LG, ICON_MD, ICON_SM, MUTED_FOREGROUND, PRIMARY, QAT_HEIGHT, RADIUS_MD, RADIUS_SM,
+    RADIUS_XS, RIBBON_CARD_HEIGHT, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
+    TAB_BAR_HEIGHT, TYPE_CAPTION, TYPE_CONTROL, TYPE_DOC_TITLE, TYPE_RIBBON_ITEM, ribbon_divider,
     shadow_ribbon_card, typeset,
 };
 
@@ -71,17 +71,13 @@ impl FlowchartEditor {
                     .gap(px(SPACE_1))
                     .child(
                         div()
+                            .id("qat-app-icon")
                             .h(px(CTRL_SM))
-                            .pr(px(SPACE_2))
+                            .pr(px(SPACE_1_5))
                             .flex()
                             .items_center()
-                            .child(
-                                svg()
-                                    .data(brand_logo_bytes())
-                                    .w(px(90.0))
-                                    .h(px(14.0))
-                                    .text_color(rgb(BRAND_NAVY)),
-                            ),
+                            .tooltip(|window, cx| Tooltip::new("Simpul").build(window, cx))
+                            .child(img(app_icon_image()).size(px(ICON_APP)).flex_shrink_0()),
                     )
                     .child(
                         div()

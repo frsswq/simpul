@@ -1,13 +1,17 @@
-//! Crisp inline vector SVG icons and the embedded app brand logo.
+//! Crisp inline vector SVG icons and the embedded Simpul app icon.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use flow_core::{BRAND_LOGO, StepKind, logo_svg};
-use gpui::{IntoElement, Styled as _, px, rgb, svg};
+use flow_core::StepKind;
+use gpui::{Image, ImageFormat, IntoElement, Styled as _, px, rgb, svg};
 
-pub(super) fn brand_logo_bytes() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| logo_svg(&BRAND_LOGO).into_bytes())
+const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/simpul-64.png");
+
+pub(super) fn app_icon_image() -> Arc<Image> {
+    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    Arc::clone(
+        ICON.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec()))),
+    )
 }
 
 pub(super) fn svg_icon(data: &'static str, size_px: f32, color: u32) -> impl IntoElement {
