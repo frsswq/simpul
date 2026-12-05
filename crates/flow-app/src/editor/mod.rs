@@ -733,7 +733,7 @@ impl Render for FlowchartEditor {
             .key_context("FlowchartEditor")
             .track_focus(&self.focus_handle)
             .size_full()
-            .bg(rgb(0xE6E6E6))
+            .bg(rgb(crate::theme::PASTEBOARD_BG))
             .on_action(cx.listener(Self::action_undo))
             .on_action(cx.listener(Self::action_redo))
             .on_action(cx.listener(Self::action_delete))

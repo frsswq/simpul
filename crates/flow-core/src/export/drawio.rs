@@ -118,7 +118,7 @@ pub fn write_drawio(flow: &Flow) -> String {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     let _ = writer
         .create_element("mxfile")
-        .with_attribute(("host", "flowchart-editor"))
+        .with_attribute(("host", "simpul"))
         .write_inner_content(|w| {
             w.create_element("diagram")
                 .with_attributes([("id", flow.id.as_str()), ("name", diagram_name)])

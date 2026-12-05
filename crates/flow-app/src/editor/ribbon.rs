@@ -19,19 +19,12 @@ use super::{
     DeleteSelected, EditSelectedStep, ExportDrawio, ExportVsdx, FlowchartEditor, NewFlow, OpenFlow,
     Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
-
-const VISIO_BLUE: u32 = 0x2B579A;
-const VISIO_BLUE_HOVER: u32 = 0x234882;
-const LOGO_NAVY: u32 = 0x1D3863;
-const RIBBON_SURFACE: u32 = 0xF3F2F1;
-const CARD_BG: u32 = 0xFFFFFF;
-const BORDER_SUBTLE: u32 = 0xE1DFDD;
-const BORDER_STRONG: u32 = 0xD2D0CE;
-const TEXT_PRIMARY: u32 = 0x201F1E;
-const TEXT_MUTED: u32 = 0x605E5C;
-const TEXT_DISABLED: u32 = 0xA19F9D;
-const HOVER_BG: u32 = 0xEDEBE9;
-const ACTIVE_BG: u32 = 0xDEECF9;
+use crate::theme::{
+    ACCENT as VISIO_BLUE, ACCENT_BORDER, ACCENT_HOVER as VISIO_BLUE_HOVER,
+    ACCENT_SOFT as ACTIVE_BG, BORDER_STRONG, BORDER_SUBTLE, BRAND_NAVY as LOGO_NAVY, CARD_BG,
+    CHROME_BG as RIBBON_SURFACE, HOVER_BG, QAT_HEIGHT, RIBBON_CARD_HEIGHT, TAB_BAR_HEIGHT,
+    TEXT_DISABLED, TEXT_MUTED, TEXT_PRIMARY, ribbon_divider,
+};
 
 impl FlowchartEditor {
     /// Render the Visio-style quick-access header, ribbon tab bar, and command card.
@@ -67,7 +60,7 @@ impl FlowchartEditor {
 
         h_flex()
             .w_full()
-            .h(px(34.0))
+            .h(px(QAT_HEIGHT))
             .px(px(10.0))
             .items_center()
             .justify_between()
@@ -127,7 +120,7 @@ impl FlowchartEditor {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("{doc_label}  -  Flowchart Editor")),
+                            .child(format!("{doc_label}  -  Simpul")),
                     ),
             )
             .child(
@@ -207,7 +200,7 @@ impl FlowchartEditor {
     fn render_ribbon_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .w_full()
-            .h(px(28.0))
+            .h(px(TAB_BAR_HEIGHT))
             .px(px(12.0))
             .gap(px(4.0))
             .items_end()
@@ -253,7 +246,7 @@ impl FlowchartEditor {
     fn render_ribbon_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut row = h_flex()
             .w_full()
-            .h(px(74.0))
+            .h(px(RIBBON_CARD_HEIGHT))
             .px(px(8.0))
             .py(px(4.0))
             .gap(px(4.0))
@@ -655,11 +648,7 @@ fn ribbon_group(title: &'static str, body: impl IntoElement) -> AnyElement {
 }
 
 fn ribbon_sep() -> impl IntoElement {
-    div()
-        .w(px(1.0))
-        .my(px(4.0))
-        .bg(rgb(BORDER_SUBTLE))
-        .flex_shrink_0()
+    ribbon_divider()
 }
 
 fn qat_icon_button(
@@ -710,7 +699,11 @@ fn ribbon_large_btn(
         .px(px(6.0))
         .rounded(px(4.0))
         .border_1()
-        .border_color(if active { rgb(0x9BC3E8) } else { rgb(CARD_BG) })
+        .border_color(if active {
+            rgb(ACCENT_BORDER)
+        } else {
+            rgb(CARD_BG)
+        })
         .bg(if active { rgb(ACTIVE_BG) } else { rgb(CARD_BG) })
         .flex()
         .flex_col()
@@ -756,7 +749,11 @@ fn ribbon_small_btn(
         .px(px(6.0))
         .rounded(px(3.0))
         .border_1()
-        .border_color(if active { rgb(0x9BC3E8) } else { rgb(CARD_BG) })
+        .border_color(if active {
+            rgb(ACCENT_BORDER)
+        } else {
+            rgb(CARD_BG)
+        })
         .bg(if active { rgb(ACTIVE_BG) } else { rgb(CARD_BG) })
         .flex()
         .items_center()

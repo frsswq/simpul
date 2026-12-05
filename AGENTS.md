@@ -1,4 +1,4 @@
-# Engineering Rules (`flowchart-editor`)
+# Engineering Rules (`simpul`)
 
 This repository is a native Rust desktop swimlane flowchart editor built with GPUI.
 Follow these engineering rules for every change in this workspace.
@@ -8,6 +8,7 @@ Follow these engineering rules for every change in this workspace.
 - Keep all domain logic, layout, routing, crossing hops, undo history, JSON validation, and `.drawio` / `.vsdx` exporters in `crates/flow-core`.
 - Keep `crates/flow-core` free of UI dependencies such as `gpui`, `gpui-pre`, or `gpui-component`.
 - Keep all GPUI views, painting, pointer handlers, and file dialogs in `crates/flow-app`.
+- Keep all UI color tokens, layout dimensions, and shared chrome helpers in `crates/flow-app/src/theme.rs` and follow `docs/ui-spec.md`.
 - Keep every `.rs` source file at or below 800 lines.
 - Split large modules by responsibility when a file approaches 650 lines.
 

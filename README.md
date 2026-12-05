@@ -1,6 +1,6 @@
-# Flowchart Editor
+# Simpul
 
-Flowchart Editor is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
+Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
 It provides Visio-style direct manipulation and exports to `.json`, `.drawio`, and `.vsdx` with matching layout and styles.
 
 ## Architecture

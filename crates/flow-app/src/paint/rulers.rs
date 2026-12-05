@@ -9,8 +9,11 @@ use gpui::{
 
 use super::{color_paper, rect_to_screen};
 use crate::camera::Camera;
+use crate::theme::{
+    BORDER_STRONG, CHROME_BG, GRID_MAJOR, GRID_MINOR, PAGE_BORDER, RULER_BG, RULER_THICKNESS,
+    RULER_TICK, TEXT_MUTED,
+};
 
-pub(super) const RULER_THICKNESS: f32 = 20.0;
 const PAGE_MARGIN_WORLD: f64 = 24.0;
 
 /// Paint the elevated white Visio page sheet with soft drop shadow and optional graph gridlines.
@@ -47,7 +50,7 @@ pub(super) fn paint_page_sheet(
         Corners::all(px(0.0)),
         color_paper(),
         Edges::all(px(1.0)),
-        rgb(0xC8C6C4),
+        rgb(PAGE_BORDER),
         BorderStyle::Solid,
     ));
 
@@ -90,9 +93,9 @@ fn paint_page_grid(
         if sx > left_clip && sx < right_clip {
             let is_major = (wx / major_world - (wx / major_world).round()).abs() < 1e-4;
             let color = if is_major {
-                rgb(0xE8E8E8)
+                rgb(GRID_MAJOR)
             } else {
-                rgb(0xF3F3F3)
+                rgb(GRID_MINOR)
             };
             window.paint_quad(fill(
                 Bounds::new(
@@ -112,9 +115,9 @@ fn paint_page_grid(
         if sy > top_clip && sy < bottom_clip {
             let is_major = (wy / major_world - (wy / major_world).round()).abs() < 1e-4;
             let color = if is_major {
-                rgb(0xE8E8E8)
+                rgb(GRID_MAJOR)
             } else {
-                rgb(0xF3F3F3)
+                rgb(GRID_MINOR)
             };
             window.paint_quad(fill(
                 Bounds::new(
@@ -144,10 +147,10 @@ pub(super) fn paint_rulers(
         return;
     }
 
-    let ruler_bg = rgb(0xFAFAFA);
-    let ruler_border = rgb(0xD2D0CE);
-    let tick_color = rgb(0x8A8886);
-    let label_color: gpui::Hsla = rgb(0x605E5C).into();
+    let ruler_bg = rgb(RULER_BG);
+    let ruler_border = rgb(BORDER_STRONG);
+    let tick_color = rgb(RULER_TICK);
+    let label_color: gpui::Hsla = rgb(TEXT_MUTED).into();
 
     // Top horizontal ruler surface + bottom divider line
     window.paint_quad(fill(
@@ -306,7 +309,7 @@ pub(super) fn paint_rulers(
     window.paint_quad(quad(
         Bounds::new(point(px(ox), px(oy)), size(px(r), px(r))),
         Corners::all(px(0.0)),
-        rgb(0xF3F2F1),
+        rgb(CHROME_BG),
         Edges {
             top: px(0.0),
             left: px(0.0),

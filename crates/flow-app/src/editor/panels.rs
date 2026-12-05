@@ -16,24 +16,19 @@ use super::icons::{
 use super::state::{EditorMode, PaneVisibility};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::paint::{CanvasPaintState, paint_canvas};
-
-const VISIO_BLUE: u32 = 0x2B579A;
-const CHROME_BG: u32 = 0xF3F2F1;
-const PANE_BG: u32 = 0xFAFAFA;
-const CARD_BG: u32 = 0xFFFFFF;
-const BORDER_SUBTLE: u32 = 0xE1DFDD;
-const BORDER_STRONG: u32 = 0xD2D0CE;
-const TEXT_PRIMARY: u32 = 0x201F1E;
-const TEXT_MUTED: u32 = 0x605E5C;
-const HOVER_BG: u32 = 0xEDEBE9;
-const ACTIVE_BG: u32 = 0xDEECF9;
+use crate::theme::{
+    ACCENT as VISIO_BLUE, ACCENT_BORDER, ACCENT_SOFT as ACTIVE_BG, BORDER_STRONG, BORDER_SUBTLE,
+    CARD_BG, CHROME_BG, DANGER, HOVER_BG, PAGE_TAB_HEIGHT, PANE_BG, PANE_HEADER_HEIGHT,
+    SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SLIDER_TRACK, STATUS_BAR_HEIGHT, TEXT_MUTED,
+    TEXT_PRIMARY,
+};
 
 impl FlowchartEditor {
     /// Render the collapsible Visio-style `Shapes` stencil pane on the left.
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.shapes_pane.is_expanded() {
             return v_flex()
-                .w(px(34.0))
+                .w(px(SHAPES_RAIL_WIDTH))
                 .h_full()
                 .py(px(6.0))
                 .gap(px(6.0))
@@ -79,7 +74,7 @@ impl FlowchartEditor {
         }
 
         v_flex()
-            .w(px(212.0))
+            .w(px(SHAPES_PANE_WIDTH))
             .h_full()
             .bg(rgb(PANE_BG))
             .border_r_1()
@@ -87,7 +82,7 @@ impl FlowchartEditor {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(36.0))
+                    .h(px(PANE_HEADER_HEIGHT))
                     .px(px(12.0))
                     .items_center()
                     .justify_between()
@@ -144,7 +139,7 @@ impl FlowchartEditor {
                         .rounded(px(3.0))
                         .border_1()
                         .border_color(if is_active {
-                            rgb(0x9BC3E8)
+                            rgb(ACCENT_BORDER)
                         } else {
                             rgb(PANE_BG)
                         })
@@ -341,7 +336,7 @@ impl FlowchartEditor {
     /// Render the Visio-style bottom page tab strip and status/zoom bar.
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (msg_text, msg_color) = match &self.status {
-            Some(s) if s.is_error => (s.text.clone(), rgb(0xB91C1C)),
+            Some(s) if s.is_error => (s.text.clone(), rgb(DANGER)),
             Some(s) => (s.text.clone(), rgb(TEXT_MUTED)),
             None => (
                 "Space+Drag to pan  ·  Scroll to zoom  ·  Double-click step to edit".to_owned(),
@@ -365,7 +360,7 @@ impl FlowchartEditor {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(26.0))
+                    .h(px(PAGE_TAB_HEIGHT))
                     .px(px(10.0))
                     .items_center()
                     .justify_between()
@@ -404,7 +399,7 @@ impl FlowchartEditor {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.0))
+                    .h(px(STATUS_BAR_HEIGHT))
                     .px(px(10.0))
                     .justify_between()
                     .items_center()
@@ -488,7 +483,7 @@ impl FlowchartEditor {
                                     .h(px(14.0))
                                     .flex()
                                     .items_center()
-                                    .child(div().w_full().h(px(2.0)).bg(rgb(0xB3B0AD)))
+                                    .child(div().w_full().h(px(2.0)).bg(rgb(SLIDER_TRACK)))
                                     .child(
                                         div()
                                             .absolute()

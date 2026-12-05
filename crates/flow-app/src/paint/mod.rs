@@ -25,16 +25,17 @@ use self::connectors::{paint_connector, paint_preview_line};
 use self::rulers::{paint_page_sheet, paint_rulers};
 use self::shapes::{StepPaintFlags, paint_autoconnect, paint_shape_outline, paint_step};
 use crate::camera::{Camera, snap_px};
+use crate::theme;
 
 /// Palette of colors matching `flow-core::style` and Visio-inspired editor accents.
 pub fn color_ink() -> Hsla {
     rgb(0x000000).into()
 }
 pub fn color_paper() -> Hsla {
-    rgb(0xFFFFFF).into()
+    rgb(theme::CARD_BG).into()
 }
 pub fn color_canvas_bg() -> Hsla {
-    rgb(0xE6E6E6).into()
+    rgb(theme::PASTEBOARD_BG).into()
 }
 pub fn color_frame_line() -> Hsla {
     rgb(0xD9D9D9).into()
@@ -43,19 +44,19 @@ pub fn color_lane_divider() -> Hsla {
     rgb(0x808080).into()
 }
 pub fn color_logo() -> Hsla {
-    rgb(0x1D3863).into()
+    rgb(theme::BRAND_NAVY).into()
 }
 pub fn color_accent() -> Hsla {
-    rgb(0x2B579A).into()
+    rgb(theme::ACCENT).into()
 }
 pub fn color_accent_soft() -> Hsla {
-    rgba(0x2B579A22).into()
+    rgba((theme::ACCENT << 8) | 0x22).into()
 }
 pub fn color_danger() -> Hsla {
-    rgb(0xC42B1C).into()
+    rgb(theme::DANGER).into()
 }
 pub fn color_muted_border() -> Hsla {
-    rgb(0xC8C6C4).into()
+    rgb(theme::PAGE_BORDER).into()
 }
 
 /// Snapshot of editor overlay state painted onto the canvas in one pass.

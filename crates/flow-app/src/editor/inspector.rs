@@ -15,16 +15,11 @@ use gpui_component::{Disableable as _, Sizable as _, h_flex, v_flex};
 
 use super::state::PaneVisibility;
 use super::{DeleteSelected, FlowchartEditor};
-
-const VISIO_BLUE: u32 = 0x2B579A;
-const PANE_BG: u32 = 0xFAFAFA;
-const CARD_BG: u32 = 0xFFFFFF;
-const BORDER_SUBTLE: u32 = 0xE1DFDD;
-const BORDER_STRONG: u32 = 0xD2D0CE;
-const TEXT_PRIMARY: u32 = 0x201F1E;
-const TEXT_MUTED: u32 = 0x605E5C;
-const HOVER_BG: u32 = 0xEDEBE9;
-const ACTIVE_BG: u32 = 0xDEECF9;
+use crate::theme::{
+    ACCENT as VISIO_BLUE, ACCENT_SOFT as ACTIVE_BG, BORDER_STRONG, BORDER_SUBTLE, CARD_BG,
+    HOVER_BG, PANE_BG, PANE_HEADER_HEIGHT, PROPERTIES_PANE_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
+    field_label, section_heading,
+};
 
 impl FlowchartEditor {
     /// Render the collapsible Visio-style right `Properties` task pane.
@@ -258,7 +253,7 @@ impl FlowchartEditor {
 
         v_flex()
             .id("inspector-panel")
-            .w(px(272.0))
+            .w(px(PROPERTIES_PANE_WIDTH))
             .h_full()
             .bg(rgb(PANE_BG))
             .border_l_1()
@@ -266,7 +261,7 @@ impl FlowchartEditor {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(36.0))
+                    .h(px(PANE_HEADER_HEIGHT))
                     .px(px(12.0))
                     .items_center()
                     .justify_between()
@@ -302,19 +297,4 @@ impl FlowchartEditor {
             .child(body.child(lanes_section))
             .into_any_element()
     }
-}
-
-fn section_heading(title: &str) -> impl IntoElement {
-    div()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT_PRIMARY))
-        .child(title.to_owned())
-}
-
-fn field_label(label: &str) -> impl IntoElement {
-    div()
-        .text_size(px(11.0))
-        .text_color(rgb(TEXT_MUTED))
-        .child(label.to_owned())
 }

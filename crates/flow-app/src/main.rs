@@ -4,6 +4,7 @@ mod camera;
 mod canvas_geom;
 mod editor;
 mod paint;
+mod theme;
 
 use gpui::{
     AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -50,7 +51,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Flowchart Editor".into()),
+                title: Some("Simpul".into()),
                 ..TitlebarOptions::default()
             }),
             ..WindowOptions::default()
@@ -60,7 +61,7 @@ fn main() {
             let view = cx.new(|cx| FlowchartEditor::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         }) {
-            eprintln!("Failed to open Flowchart Editor window: {err}");
+            eprintln!("Failed to open Simpul window: {err}");
         }
     });
 }
