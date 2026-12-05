@@ -82,9 +82,17 @@ impl<T: Clone + PartialEq> History<T> {
             });
 
         if can_merge {
-            self.present = next;
             self.future.clear();
-            self.last_coalesce = Some((group_key, now));
+            if self.past.back() == Some(&next) {
+                // Coalesced edits returned to the pre-edit snapshot: drop the redundant past
+                // entry so Undo never becomes a no-op (`NoAdjacentDuplicatePast`).
+                self.past.pop_back();
+                self.present = next;
+                self.last_coalesce = None;
+            } else {
+                self.present = next;
+                self.last_coalesce = Some((group_key, now));
+            }
             return true;
         }
 

@@ -1,0 +1,47 @@
+# Engineering Rules (`flowchart-editor`)
+
+This repository is a native Rust desktop swimlane flowchart editor built with GPUI.
+Follow these engineering rules for every change in this workspace.
+
+## Architecture and Crate Boundaries
+
+- Keep all domain logic, layout, routing, crossing hops, undo history, JSON validation, and `.drawio` / `.vsdx` exporters in `crates/flow-core`.
+- Keep `crates/flow-core` free of UI dependencies such as `gpui`, `gpui-pre`, or `gpui-component`.
+- Keep all GPUI views, painting, pointer handlers, and file dialogs in `crates/flow-app`.
+- Keep every `.rs` source file at or below 800 lines.
+- Split large modules by responsibility when a file approaches 650 lines.
+
+## No Tests Policy
+
+- Do not write unit tests, integration tests, `#[test]`, `#[cfg(test)]`, `tests/`, `*_test.rs`, `*_tests.rs`, or `tests.rs` in this repository.
+- Write application code only.
+- Verify behavior with four methods instead:
+  1. Formal model checking with `everystate` over `specs/*.tla`.
+  2. Static guardrails via `./scripts/guardrails.sh`, `cargo fmt --check`, and `cargo clippy --workspace --all-targets -- -D warnings`.
+  3. Live CLI export checks (`cargo run -p flow-core --example export_sample -- <dir>`) and artifact validation.
+  4. Real desktop application inspection (GPUI binary and Microsoft Visio COM checks for `.vsdx` output).
+
+## Explicit State Machines
+
+- Do not encode interaction, lifecycle, or async state in combinations of booleans, `Option` fields, or wall-clock `Instant` deadlines.
+- Model each stateful subsystem as an explicit `enum` whose variants carry only the data valid in that state.
+- Put pure transition and reconciliation functions in a UI-independent state module (such as `crates/flow-app/src/editor/state.rs`).
+- Deliver timer expirations and async completions as explicit events guarded by monotonic tokens or generation numbers.
+- Reconcile dependent state (`selection`, `EditorMode`, `HoverState`) through one central function on every document change.
+
+## Formal Verification with `everystate`
+
+- Maintain bounded TLA+ models in `specs/` for stateful subsystems:
+  - `specs/FlowDocument.tla` for `crates/flow-core/src/edits.rs` and `crates/flow-core/src/parse.rs`.
+  - `specs/UndoHistory.tla` for `crates/flow-core/src/history.rs`.
+  - `specs/EditorStateMachine.tla` for `crates/flow-app/src/editor/state.rs` and editor actions.
+- Update the matching TLA+ specification whenever you add or change a state transition or invariant.
+- Run `./scripts/guardrails.sh` before every commit.
+
+## Rust Safety and Code Quality
+
+- Keep `unsafe_code = "forbid"` in the root `Cargo.toml`.
+- Do not use `.unwrap()` in `crates/`.
+- Handle errors with typed error enums (`thiserror`) or explicit `Option` / `Result` branches.
+- Keep `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- Never copy confidential client data into this repository.

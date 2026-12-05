@@ -21,6 +21,8 @@ The Cargo workspace contains two crates:
 - Step moves, resizes, and quick-adds clamp steps inside the lane body and automatically grow lane height when a step reaches the bottom edge.
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
+- Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, and `OpenFileState`) in `crates/flow-app/src/editor/state.rs`.
+- Formal safety invariants are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
 
 ## Prerequisites
 
@@ -59,14 +61,17 @@ Export the built-in non-confidential sample flowchart to `.json`, `.drawio`, and
 cargo run -p flow-core --example export_sample -- ./out
 ```
 
-Run formatting, linting, tests, and build checks:
+Run guardrails, formal verification (`everystate`), formatting, linting, and build checks:
 
 ```bash
+./scripts/guardrails.sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 cargo build --workspace
 ```
+
+This repository follows a no-test policy (see `AGENTS.md`).
+Correctness is checked through `everystate` formal models in `specs/`, strict compiler and clippy lints, static guardrails in `scripts/guardrails.sh`, CLI export validation, and real desktop verification.
 
 ## Keyboard Shortcuts and Controls
 

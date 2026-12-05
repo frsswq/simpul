@@ -88,28 +88,3 @@ impl Camera {
 pub fn snap_px(value: f64) -> f32 {
     value.round() as f32
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zoom_at_keeps_world_point_invariant() {
-        let mut cam = Camera::default();
-        let cursor = Point::new(320.0, 240.0);
-        let before = cam.local_to_world(cursor);
-        cam.zoom_at(cursor, 1.5);
-        let after = cam.local_to_world(cursor);
-        assert!((before.x - after.x).abs() < 1e-6);
-        assert!((before.y - after.y).abs() < 1e-6);
-    }
-
-    #[test]
-    fn fit_rect_centers_world_content() {
-        let mut cam = Camera::default();
-        cam.fit_rect(1000.0, 600.0, Rect::new(0.0, 0.0, 1200.0, 500.0), 40.0);
-        let center_local = cam.world_to_local(Point::new(600.0, 250.0));
-        assert!((center_local.x - 500.0).abs() < 1e-3);
-        assert!((center_local.y - 300.0).abs() < 1e-3);
-    }
-}

@@ -34,10 +34,19 @@ fn check_point(point: Point, where_label: &str) -> Result<Point, FlowError> {
 pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
     let mut flow: Flow = serde_json::from_str(input)?;
 
+    if flow.lanes.is_empty() {
+        return Err(FlowError::Validation(
+            "flow must contain at least one lane".to_owned(),
+        ));
+    }
+
     for (index, lane) in flow.lanes.iter_mut().enumerate() {
         let h = check_finite(lane.height, &format!("lanes[{index}].height"))?;
         lane.height = h.max(40.0);
     }
+
+    let lane_ids: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
+    let fallback_lane = flow.lanes[0].id.clone();
 
     for (index, step) in flow.steps.iter_mut().enumerate() {
         let where_label = format!("steps[{index}]");
@@ -45,12 +54,16 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         step.y = check_finite(step.y, &format!("{where_label}.y"))?;
         step.width = check_finite(step.width, &format!("{where_label}.width"))?.max(20.0);
         step.height = check_finite(step.height, &format!("{where_label}.height"))?.max(20.0);
+        if !lane_ids.contains(step.lane.as_str()) {
+            step.lane.clone_from(&fallback_lane);
+        }
         if step.document.as_deref() == Some("") {
             step.document = None;
         }
     }
 
     let step_ids: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     for (index, line) in flow.lines.iter_mut().enumerate() {
         let where_label = format!("lines[{index}]");
         line.from.at =
@@ -62,9 +75,20 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 "{where_label} goes to a step that does not exist"
             )));
         }
+        if line.from.step == line.to.step {
+            return Err(FlowError::Validation(format!(
+                "{where_label} cannot connect a step to itself"
+            )));
+        }
+        if !seen_pairs.insert((line.from.step.clone(), line.to.step.clone())) {
+            return Err(FlowError::Validation(format!(
+                "{where_label} duplicates an existing directed connector"
+            )));
+        }
         for (via_idx, point) in line.via.iter_mut().enumerate() {
             *point = check_point(*point, &format!("{where_label}.via[{via_idx}]"))?;
         }
+        line.pinned = !line.via.is_empty();
         if line.label.as_deref() == Some("") {
             line.label = None;
         }

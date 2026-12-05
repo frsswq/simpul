@@ -1,0 +1,405 @@
+//! OPC `.vsdx` zip container, master discovery, `pages.xml` patching, and metadata cleanup.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Cursor, Read as _, Write as _};
+
+use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
+use quick_xml::{Reader, Writer, XmlVersion};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use super::VsdxError;
+
+pub type XmlWriter = Writer<Cursor<Vec<u8>>>;
+
+pub type Parts = BTreeMap<String, Vec<u8>>;
+
+#[derive(Debug, Clone)]
+pub struct MasterInfo {
+    pub id: String,
+    pub geometry_rows: usize,
+}
+
+pub fn unzip_parts(bytes: &[u8]) -> Result<Parts, VsdxError> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    let mut parts = Parts::new();
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let mut buf = Vec::with_capacity(entry.size() as usize);
+        entry.read_to_end(&mut buf)?;
+        parts.insert(entry.name().to_owned(), buf);
+    }
+    Ok(parts)
+}
+
+pub fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(6));
+
+        // Write [Content_Types].xml first because some OPC readers expect it at entry 0.
+        if let Some(ct) = parts.get("[Content_Types].xml") {
+            writer.start_file("[Content_Types].xml", options)?;
+            writer.write_all(ct)?;
+        }
+        for (name, data) in parts {
+            if name == "[Content_Types].xml" {
+                continue;
+            }
+            writer.start_file(name, options)?;
+            writer.write_all(data)?;
+        }
+        writer.finish()?;
+    }
+    Ok(cursor.into_inner())
+}
+
+pub fn part_text(parts: &Parts, name: &str) -> Result<String, VsdxError> {
+    let bytes = parts
+        .get(name)
+        .ok_or_else(|| VsdxError::MissingPart(name.to_owned()))?;
+    String::from_utf8(bytes.clone()).map_err(|_| VsdxError::Utf8(name.to_owned()))
+}
+
+/// Structurally read Visio masters from `masters.xml`, `masters.xml.rels`, and `masterN.xml`.
+pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxError> {
+    let index = part_text(parts, "visio/masters/masters.xml")?;
+    let rels = part_text(parts, "visio/masters/_rels/masters.xml.rels")?;
+
+    let mut targets: HashMap<String, String> = HashMap::new();
+    let mut rel_reader = Reader::from_str(&rels);
+    loop {
+        match rel_reader.read_event()? {
+            Event::Eof => break,
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"Relationship" => {
+                if let (Some(id), Some(target)) =
+                    (attr_string(&e, b"Id"), attr_string(&e, b"Target"))
+                {
+                    targets.insert(id, target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut masters = HashMap::new();
+    let mut reader = Reader::from_str(&index);
+    let mut current_master: Option<(String, String)> = None;
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e) if e.name().as_ref() == b"Master" => {
+                let id = attr_string(&e, b"ID").unwrap_or_default();
+                let name_u = attr_string(&e, b"NameU").unwrap_or_default();
+                current_master = Some((id, name_u));
+            }
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"Rel" => {
+                if let (Some((id, name_u)), Some(rel_id)) =
+                    (current_master.as_ref(), attr_string(&e, b"r:id"))
+                    && let Some(target) = targets.get(&rel_id)
+                {
+                    let master_path = format!("visio/masters/{target}");
+                    let content = part_text(parts, &master_path)?;
+                    let geometry_rows = count_first_geometry_rows(&content)?;
+                    masters.insert(
+                        name_u.clone(),
+                        MasterInfo {
+                            id: id.clone(),
+                            geometry_rows,
+                        },
+                    );
+                }
+            }
+            Event::End(e) if e.name().as_ref() == b"Master" => {
+                current_master = None;
+            }
+            _ => {}
+        }
+    }
+    Ok(masters)
+}
+
+fn count_first_geometry_rows(master_xml: &str) -> Result<usize, VsdxError> {
+    let mut reader = Reader::from_str(master_xml);
+    let mut in_geom0 = false;
+    let mut count = 0usize;
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e) if e.name().as_ref() == b"Section" => {
+                if attr_string(&e, b"N").as_deref() == Some("Geometry")
+                    && attr_string(&e, b"IX").as_deref() == Some("0")
+                {
+                    in_geom0 = true;
+                }
+            }
+            Event::Start(e) | Event::Empty(e) if in_geom0 && e.name().as_ref() == b"Row" => {
+                if attr_string(&e, b"T").is_some() {
+                    count += 1;
+                }
+            }
+            Event::End(e) if in_geom0 && e.name().as_ref() == b"Section" => break,
+            _ => {}
+        }
+    }
+    Ok(count)
+}
+
+/// Structurally transform `visio/pages/pages.xml` with `quick-xml`: update `PageWidth`,
+/// `PageHeight`, `DrawingResizeType`, `Page` name attributes, and inject line jump rules.
+pub fn update_pages_xml(
+    xml: &str,
+    page_width: f64,
+    page_height: f64,
+) -> Result<Vec<u8>, VsdxError> {
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let pw_s = num(page_width);
+    let ph_s = num(page_height);
+
+    let jump_cells = [
+        ("LineJumpCode", "4"),
+        ("LineJumpStyle", "1"),
+        ("PageLineJumpDirX", "1"),
+        ("PageLineJumpDirY", "2"),
+    ];
+    let has_jump_code = xml_has_cell(xml, "LineJumpCode")?;
+
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e) if e.name().as_ref() == b"Page" => {
+                let mut rebuilt = BytesStart::new("Page");
+                for attr in e.attributes().flatten() {
+                    let key = attr.key.as_ref();
+                    if key == b"NameU" || key == b"Name" {
+                        let k = std::str::from_utf8(key).unwrap_or("Name");
+                        rebuilt.push_attribute((k, "Flowchart"));
+                    } else {
+                        rebuilt.push_attribute(attr);
+                    }
+                }
+                writer.write_event(Event::Start(rebuilt))?;
+            }
+            Event::Empty(e) if e.name().as_ref() == b"Cell" => {
+                let cell_name = attr_string(&e, b"N");
+                if cell_name.as_deref() == Some("RouteStyle") && !has_jump_code {
+                    for (name, val) in jump_cells {
+                        write_cell_str(&mut writer, name, val, None)?;
+                    }
+                }
+                let replacement = match cell_name.as_deref() {
+                    Some("PageWidth") => Some(pw_s.as_str()),
+                    Some("PageHeight") => Some(ph_s.as_str()),
+                    Some("DrawingResizeType") => Some("2"),
+                    _ => None,
+                };
+                if let Some(new_val) = replacement {
+                    let mut rebuilt = BytesStart::new("Cell");
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"V" {
+                            rebuilt.push_attribute(("V", new_val));
+                        } else {
+                            rebuilt.push_attribute(attr);
+                        }
+                    }
+                    writer.write_event(Event::Empty(rebuilt))?;
+                } else {
+                    writer.write_event(Event::Empty(e))?;
+                }
+            }
+            other => writer.write_event(other)?,
+        }
+    }
+    Ok(writer.into_inner().into_inner())
+}
+
+fn xml_has_cell(xml: &str, target_name: &str) -> Result<bool, VsdxError> {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event()? {
+            Event::Eof => return Ok(false),
+            Event::Empty(e) | Event::Start(e)
+                if e.name().as_ref() == b"Cell"
+                    && attr_string(&e, b"N").as_deref() == Some(target_name) =>
+            {
+                return Ok(true);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Remove starter author/thumbnail/custom metadata and emit clean OPC package XML.
+pub fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> {
+    parts.remove("docProps/thumbnail.emf");
+    parts.remove("docProps/custom.xml");
+
+    let content_types = part_text(&parts, "[Content_Types].xml")?;
+    let cleaned_ct = strip_custom_content_type(&content_types)?;
+    parts.insert("[Content_Types].xml".to_owned(), cleaned_ct);
+
+    parts.insert("_rels/.rels".to_owned(), build_root_rels_xml()?);
+    parts.insert("docProps/core.xml".to_owned(), build_core_props_xml(title)?);
+    parts.insert("docProps/app.xml".to_owned(), build_app_props_xml()?);
+
+    Ok(parts)
+}
+
+fn strip_custom_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Empty(e) if e.name().as_ref() == b"Override" => {
+                if attr_string(&e, b"PartName").as_deref() == Some("/docProps/custom.xml") {
+                    continue;
+                }
+                writer.write_event(Event::Empty(e))?;
+            }
+            other => writer.write_event(other)?,
+        }
+    }
+    Ok(writer.into_inner().into_inner())
+}
+
+fn build_root_rels_xml() -> Result<Vec<u8>, VsdxError> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("yes"),
+    )))?;
+    writer
+        .create_element("Relationships")
+        .with_attribute((
+            "xmlns",
+            "http://schemas.openxmlformats.org/package/2006/relationships",
+        ))
+        .write_inner_content(|w| {
+            for (id, ty, target) in [
+                (
+                    "rId1",
+                    "http://schemas.microsoft.com/visio/2010/relationships/document",
+                    "visio/document.xml",
+                ),
+                (
+                    "rId2",
+                    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+                    "docProps/core.xml",
+                ),
+                (
+                    "rId3",
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
+                    "docProps/app.xml",
+                ),
+            ] {
+                w.create_element("Relationship")
+                    .with_attributes([("Id", id), ("Type", ty), ("Target", target)])
+                    .write_empty()?;
+            }
+            Ok(())
+        })?;
+    Ok(writer.into_inner().into_inner())
+}
+
+fn build_core_props_xml(title: &str) -> Result<Vec<u8>, VsdxError> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("yes"),
+    )))?;
+    writer
+        .create_element("cp:coreProperties")
+        .with_attributes([
+            (
+                "xmlns:cp",
+                "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+            ),
+            ("xmlns:dc", "http://purl.org/dc/elements/1.1/"),
+        ])
+        .write_inner_content(|w| {
+            w.create_element("dc:title")
+                .write_text_content(BytesText::new(title))?;
+            w.create_element("dc:language")
+                .write_text_content(BytesText::new("en-US"))?;
+            Ok(())
+        })?;
+    Ok(writer.into_inner().into_inner())
+}
+
+fn build_app_props_xml() -> Result<Vec<u8>, VsdxError> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("yes"),
+    )))?;
+    writer
+        .create_element("Properties")
+        .with_attribute((
+            "xmlns",
+            "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+        ))
+        .write_inner_content(|w| {
+            w.create_element("Application")
+                .write_text_content(BytesText::new("Microsoft Visio"))?;
+            Ok(())
+        })?;
+    Ok(writer.into_inner().into_inner())
+}
+
+fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if attr.key.as_ref() == name {
+            return attr
+                .normalized_value(XmlVersion::Implicit1_0)
+                .ok()
+                .map(std::borrow::Cow::into_owned);
+        }
+    }
+    None
+}
+
+pub fn write_cell_num(
+    w: &mut XmlWriter,
+    name: &str,
+    value: f64,
+    formula: Option<&str>,
+) -> std::io::Result<()> {
+    let val_s = num(value);
+    write_cell_str(w, name, &val_s, formula)
+}
+
+pub fn write_cell_str(
+    w: &mut XmlWriter,
+    name: &str,
+    value: &str,
+    formula: Option<&str>,
+) -> std::io::Result<()> {
+    let mut elem = w
+        .create_element("Cell")
+        .with_attributes([("N", name), ("V", value)]);
+    if let Some(f) = formula {
+        elem = elem.with_attribute(("F", f));
+    }
+    elem.write_empty()?;
+    Ok(())
+}
+
+pub fn num(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    let rounded = (value * 1e6).round() / 1e6;
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    format!("{normalized}")
+}

@@ -319,27 +319,3 @@ fn point_to_segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let proj = Point::new(a.x + t * dx, a.y + t * dy);
     p.distance(proj)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use flow_core::sample_flow;
-
-    #[test]
-    fn resize_handle_clamps_minimum_size() {
-        let start = Rect::new(100.0, 100.0, 120.0, 80.0);
-        let resized = ResizeHandle::SouthEast.apply(start, Point::new(110.0, 105.0));
-        assert_eq!(resized.width, MIN_STEP_WIDTH);
-        assert_eq!(resized.height, MIN_STEP_HEIGHT);
-    }
-
-    #[test]
-    fn hit_step_and_line_on_sample_flow() {
-        let flow = sample_flow();
-        let step = hit_step(&flow, Point::new(340.0, 120.0)).expect("step 2");
-        assert_eq!(step.id, "2");
-
-        let line = hit_line(&flow, Point::new(270.0, 139.0), 1.0);
-        assert_eq!(line.as_deref(), Some("a"));
-    }
-}

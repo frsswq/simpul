@@ -311,9 +311,13 @@ pub fn set_document(flow: &Flow, id: &str, document: Option<String>) -> Flow {
     out
 }
 
-/// Add a line between two distinct steps if one does not already exist between them (Rule D3).
+fn has_step(flow: &Flow, step_id: &str) -> bool {
+    flow.steps.iter().any(|step| step.id == step_id)
+}
+
+/// Add a line between two distinct existing steps if one does not already exist between them (Rule D3).
 pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
-    if from.step == to.step {
+    if from.step == to.step || !has_step(flow, &from.step) || !has_step(flow, &to.step) {
         return (flow.clone(), None);
     }
     let exists = flow
@@ -338,8 +342,17 @@ pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
 }
 
 /// Reconnect a line to new ends, clearing any manual bends.
+///
+/// Rejects unknown endpoints, self-loops, and duplicate directed lines between the same pair of steps.
 pub fn reconnect_line(flow: &Flow, id: &str, from: End, to: End) -> Flow {
-    if from.step == to.step {
+    if from.step == to.step || !has_step(flow, &from.step) || !has_step(flow, &to.step) {
+        return flow.clone();
+    }
+    let duplicate = flow
+        .lines
+        .iter()
+        .any(|line| line.id != id && line.from.step == from.step && line.to.step == to.step);
+    if duplicate {
         return flow.clone();
     }
     let mut out = flow.clone();
@@ -356,6 +369,8 @@ pub fn reconnect_line(flow: &Flow, id: &str, from: End, to: End) -> Flow {
 }
 
 /// Store user-adjusted bend points on a line and pin it (Rule C6).
+///
+/// An empty bend slice unpins the line so `pinned <=> !via.is_empty()` always holds.
 pub fn set_bends(flow: &Flow, id: &str, via: &[Point]) -> Flow {
     let mut out = flow.clone();
     for line in &mut out.lines {
@@ -364,7 +379,7 @@ pub fn set_bends(flow: &Flow, id: &str, via: &[Point]) -> Flow {
                 .iter()
                 .map(|p| Point::new(p.x.round(), p.y.round()))
                 .collect();
-            line.pinned = true;
+            line.pinned = !line.via.is_empty();
             break;
         }
     }
@@ -420,7 +435,12 @@ pub fn set_field(flow: &Flow, key: &str, value: String) -> Flow {
 }
 
 /// Update lanes (order, names, heights), keeping steps aligned inside their lanes (Rule F2).
+///
+/// Rejects an empty lane list so `AtLeastOneLane` and `ValidStepLanes` always hold.
 pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
+    if lanes.is_empty() {
+        return flow.clone();
+    }
     let spec = template_for(&flow.template).frame;
     let top_of = |list: &[Lane]| -> HashMap<String, f64> {
         let mut tops = HashMap::new();
