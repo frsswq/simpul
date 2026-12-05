@@ -17,10 +17,14 @@ use super::state::{EditorMode, PaneVisibility};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::paint::{CanvasPaintState, paint_canvas};
 use crate::theme::{
-    ACCENT as VISIO_BLUE, ACCENT_BORDER, ACCENT_SOFT as ACTIVE_BG, BORDER_STRONG, BORDER_SUBTLE,
-    CARD_BG, CHROME_BG, DANGER, HOVER_BG, PAGE_TAB_HEIGHT, PANE_BG, PANE_HEADER_HEIGHT,
-    SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SLIDER_TRACK, STATUS_BAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
+    CARD_FOREGROUND, CTRL_MD, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
+    ICON_STENCIL, MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM,
+    RADIUS_XS, RING, SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER,
+    SIDEBAR_FOREGROUND, SIDEBAR_HEADER, SLIDER_TRACK, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2,
+    SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_CAPTION, TYPE_CONTROL,
+    TYPE_NUMERIC, TYPE_PANE_TITLE, TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular,
+    shadow_popover, typeset,
 };
 
 impl FlowchartEditor {
@@ -30,19 +34,19 @@ impl FlowchartEditor {
             return v_flex()
                 .w(px(SHAPES_RAIL_WIDTH))
                 .h_full()
-                .py(px(6.0))
-                .gap(px(6.0))
+                .py(px(SPACE_1_5))
+                .gap(px(SPACE_1_5))
                 .items_center()
-                .bg(rgb(CHROME_BG))
+                .bg(rgb(BACKGROUND))
                 .border_r_1()
-                .border_color(rgb(BORDER_STRONG))
+                .border_color(rgb(SIDEBAR_BORDER))
                 .child(
                     div()
                         .id("shapes-expand-rail")
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(rgb(HOVER_BG)))
+                        .w(px(CTRL_SM))
+                        .h(px(CTRL_SM))
+                        .rounded(px(RADIUS_XS))
+                        .hover(|s| s.bg(rgb(HOVER)))
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -51,15 +55,15 @@ impl FlowchartEditor {
                             this.shapes_pane = PaneVisibility::Expanded;
                             cx.notify();
                         }))
-                        .child(svg_icon(ICON_CHEVRON_RIGHT, 14.0, TEXT_MUTED)),
+                        .child(svg_icon(ICON_CHEVRON_RIGHT, ICON_MD, MUTED_FOREGROUND)),
                 )
                 .child(
                     div()
                         .id("shapes-expand-icon")
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(rgb(HOVER_BG)))
+                        .w(px(CTRL_SM))
+                        .h(px(CTRL_SM))
+                        .rounded(px(RADIUS_XS))
+                        .hover(|s| s.bg(rgb(HOVER)))
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -68,7 +72,7 @@ impl FlowchartEditor {
                             this.shapes_pane = PaneVisibility::Expanded;
                             cx.notify();
                         }))
-                        .child(svg_icon(ICON_SHAPES, 15.0, VISIO_BLUE)),
+                        .child(svg_icon(ICON_SHAPES, ICON_MD, PRIMARY)),
                 )
                 .into_any_element();
         }
@@ -76,30 +80,24 @@ impl FlowchartEditor {
         v_flex()
             .w(px(SHAPES_PANE_WIDTH))
             .h_full()
-            .bg(rgb(PANE_BG))
+            .bg(rgb(SIDEBAR))
             .border_r_1()
-            .border_color(rgb(BORDER_STRONG))
+            .border_color(rgb(SIDEBAR_BORDER))
             .child(
                 h_flex()
                     .w_full()
                     .h(px(PANE_HEADER_HEIGHT))
-                    .px(px(12.0))
+                    .px(px(SPACE_3))
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(VISIO_BLUE))
-                            .child("Shapes"),
-                    )
+                    .child(typeset(TYPE_PANE_TITLE, "Shapes"))
                     .child(
                         div()
                             .id("shapes-collapse-btn")
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(3.0))
-                            .hover(|s| s.bg(rgb(HOVER_BG)))
+                            .w(px(CTRL_SM))
+                            .h(px(CTRL_SM))
+                            .rounded(px(RADIUS_XS))
+                            .hover(|s| s.bg(rgb(HOVER)))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -108,105 +106,111 @@ impl FlowchartEditor {
                                 this.shapes_pane = PaneVisibility::Collapsed;
                                 cx.notify();
                             }))
-                            .child(svg_icon(ICON_CHEVRON_LEFT, 14.0, TEXT_MUTED)),
+                            .child(svg_icon(ICON_CHEVRON_LEFT, ICON_MD, MUTED_FOREGROUND)),
                     ),
             )
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(26.0))
-                    .px(px(12.0))
+                    .h(px(STENCIL_BANNER_HEIGHT))
+                    .px(px(SPACE_3))
                     .items_center()
-                    .bg(rgb(CHROME_BG))
+                    .bg(rgb(SIDEBAR_HEADER))
                     .border_y_1()
                     .border_color(rgb(BORDER_SUBTLE))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child("Basic Flowchart Shapes"),
+                    .child(typeset(TYPE_SECTION, "Basic Flowchart Shapes")),
             )
-            .child(v_flex().flex_1().p(px(6.0)).gap(px(2.0)).children(
-                StepKind::ALL.into_iter().map(|kind| {
-                    let is_active = self.quick_kind == kind;
-                    let icon_svg = shape_icon_svg(kind);
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "palette-{kind:?}"
-                        ))))
-                        .w_full()
-                        .h(px(36.0))
-                        .px(px(10.0))
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(if is_active {
-                            rgb(ACCENT_BORDER)
-                        } else {
-                            rgb(PANE_BG)
-                        })
-                        .bg(if is_active {
-                            rgb(ACTIVE_BG)
-                        } else {
-                            rgb(PANE_BG)
-                        })
-                        .hover(move |s| s.bg(rgb(if is_active { ACTIVE_BG } else { HOVER_BG })))
-                        .cursor_grab()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                if this.mode.is_editing() {
-                                    let value = this.inline_editor.read(cx).value().to_string();
-                                    this.commit_inline_edit(Some(value), window, cx);
-                                }
-                                this.quick_kind = kind;
-                                this.mode = EditorMode::DraggingPaletteShape {
-                                    kind,
-                                    start_screen: Point::new(
-                                        f64::from(event.position.x),
-                                        f64::from(event.position.y),
+            .child(
+                v_flex()
+                    .flex_1()
+                    .p(px(SPACE_1_5))
+                    .gap(px(SPACE_0_5))
+                    .children(StepKind::ALL.into_iter().map(|kind| {
+                        let is_active = self.quick_kind == kind;
+                        let icon_svg = shape_icon_svg(kind);
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "palette-{kind:?}"
+                            ))))
+                            .w_full()
+                            .h(px(CTRL_MD))
+                            .px(px(SPACE_2_5))
+                            .rounded(px(RADIUS_XS))
+                            .border_1()
+                            .border_color(rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
+                            .bg(rgb(if is_active { ACCENT } else { SIDEBAR }))
+                            .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
+                            .cursor_grab()
+                            .flex()
+                            .items_center()
+                            .gap(px(SPACE_2_5))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    if this.mode.is_editing() {
+                                        let value = this.inline_editor.read(cx).value().to_string();
+                                        this.commit_inline_edit(Some(value), window, cx);
+                                    }
+                                    this.quick_kind = kind;
+                                    this.mode = EditorMode::DraggingPaletteShape {
+                                        kind,
+                                        start_screen: Point::new(
+                                            f64::from(event.position.x),
+                                            f64::from(event.position.y),
+                                        ),
+                                        cursor_world: None,
+                                        dragged: false,
+                                    };
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(28.0))
+                                    .h(px(CTRL_SM))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .data(icon_svg.as_bytes())
+                                            .size(px(ICON_STENCIL))
+                                            .text_color(rgb(if is_active {
+                                                ACCENT_FOREGROUND
+                                            } else {
+                                                SIDEBAR_FOREGROUND
+                                            })),
                                     ),
-                                    cursor_world: None,
-                                    dragged: false,
-                                };
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .w(px(28.0))
-                                .h(px(24.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(svg().data(icon_svg.as_bytes()).size(px(22.0)).text_color(
-                                    rgb(if is_active { VISIO_BLUE } else { TEXT_PRIMARY }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(kind.label()),
-                        )
-                }),
-            ))
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TYPE_CONTROL.size))
+                                    .line_height(px(TYPE_CONTROL.line_height))
+                                    .font_weight(if is_active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if is_active {
+                                        ACCENT_FOREGROUND
+                                    } else {
+                                        SIDEBAR_FOREGROUND
+                                    }))
+                                    .child(kind.label()),
+                            )
+                    })),
+            )
             .child(
                 div()
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .border_t_1()
                     .border_color(rgb(BORDER_SUBTLE))
-                    .text_size(px(10.5))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Drag shape to canvas or hover arrow."),
+                    .child(typeset(
+                        TYPE_CAPTION,
+                        "Drag shape to canvas or hover arrow.",
+                    )),
             )
             .into_any_element()
     }
@@ -311,17 +315,18 @@ impl FlowchartEditor {
                 .size_full(),
             )
             .children(inline_overlay.map(|rect| {
-                let pad = 4.0;
+                let pad = f64::from(SPACE_1);
                 div()
                     .absolute()
                     .left(px((rect.x + pad) as f32))
                     .top(px((rect.y + pad) as f32))
                     .w(px((rect.width - pad * 2.0).max(80.0) as f32))
                     .h(px((rect.height - pad * 2.0).max(36.0) as f32))
-                    .bg(rgb(CARD_BG))
-                    .rounded(px(2.0))
+                    .bg(rgb(CARD))
+                    .rounded(px(RADIUS_SM))
                     .border_2()
-                    .border_color(rgb(VISIO_BLUE))
+                    .border_color(rgb(RING))
+                    .shadow(shadow_popover())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -336,11 +341,11 @@ impl FlowchartEditor {
     /// Render the Visio-style bottom page tab strip and status/zoom bar.
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (msg_text, msg_color) = match &self.status {
-            Some(s) if s.is_error => (s.text.clone(), rgb(DANGER)),
-            Some(s) => (s.text.clone(), rgb(TEXT_MUTED)),
+            Some(s) if s.is_error => (s.text.clone(), DESTRUCTIVE),
+            Some(s) => (s.text.clone(), MUTED_FOREGROUND),
             None => (
                 "Space+Drag to pan  ·  Scroll to zoom  ·  Double-click step to edit".to_owned(),
-                rgb(TEXT_MUTED),
+                MUTED_FOREGROUND,
             ),
         };
         let counts = format!(
@@ -356,43 +361,45 @@ impl FlowchartEditor {
 
         v_flex()
             .w_full()
-            .bg(rgb(CHROME_BG))
+            .bg(rgb(BACKGROUND))
             .child(
                 h_flex()
                     .w_full()
                     .h(px(PAGE_TAB_HEIGHT))
-                    .px(px(10.0))
+                    .px(px(SPACE_2_5))
                     .items_center()
                     .justify_between()
-                    .bg(rgb(CHROME_BG))
+                    .bg(rgb(BACKGROUND))
                     .border_t_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(BORDER))
                     .child(
-                        h_flex().h_full().items_end().gap(px(4.0)).child(
+                        h_flex().h_full().items_end().gap(px(SPACE_1)).child(
                             v_flex()
                                 .h(px(23.0))
-                                .px(px(12.0))
-                                .bg(rgb(CARD_BG))
+                                .px(px(SPACE_3))
+                                .bg(rgb(CARD))
                                 .border_x_1()
                                 .border_t_1()
-                                .border_color(rgb(BORDER_STRONG))
+                                .border_color(rgb(BORDER))
                                 .justify_between()
                                 .items_center()
                                 .pt(px(3.0))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(TYPE_RIBBON_ITEM.size))
+                                        .line_height(px(TYPE_RIBBON_ITEM.line_height))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(CARD_FOREGROUND))
                                         .child("Flowchart"),
                                 )
-                                .child(div().w_full().h(px(2.5)).bg(rgb(VISIO_BLUE))),
+                                .child(div().w_full().h(px(2.5)).bg(rgb(PRIMARY))),
                         ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(msg_color)
+                            .text_size(px(TYPE_RIBBON_ITEM.size))
+                            .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                            .text_color(rgb(msg_color))
                             .child(msg_text),
                     ),
             )
@@ -400,37 +407,31 @@ impl FlowchartEditor {
                 h_flex()
                     .w_full()
                     .h(px(STATUS_BAR_HEIGHT))
-                    .px(px(10.0))
+                    .px(px(SPACE_2_5))
                     .justify_between()
                     .items_center()
-                    .bg(rgb(CHROME_BG))
+                    .bg(rgb(BACKGROUND))
                     .border_t_1()
                     .border_color(rgb(BORDER_SUBTLE))
-                    .text_size(px(11.0))
-                    .text_color(rgb(TEXT_MUTED))
                     .child(
                         h_flex()
-                            .gap(px(14.0))
+                            .gap(px(SPACE_3_5_PX))
                             .items_center()
-                            .child("Page 1 of 1")
-                            .child(counts),
+                            .child(typeset(TYPE_NUMERIC, "Page 1 of 1"))
+                            .child(typeset(TYPE_NUMERIC, counts)),
                     )
                     .child(
                         h_flex()
-                            .gap(px(6.0))
+                            .gap(px(SPACE_1_5))
                             .items_center()
                             .child(
                                 div()
                                     .id("status-minimap")
                                     .w(px(22.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
-                                    .bg(if show_minimap {
-                                        rgb(ACTIVE_BG)
-                                    } else {
-                                        rgb(CHROME_BG)
-                                    })
-                                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                                    .h(px(CTRL_XS))
+                                    .rounded(px(RADIUS_XS))
+                                    .bg(rgb(if show_minimap { ACCENT } else { BACKGROUND }))
+                                    .hover(|s| s.bg(rgb(HOVER)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -440,17 +441,21 @@ impl FlowchartEditor {
                                     }))
                                     .child(svg_icon(
                                         ICON_MINIMAP,
-                                        13.0,
-                                        if show_minimap { VISIO_BLUE } else { TEXT_MUTED },
+                                        ICON_SM,
+                                        if show_minimap {
+                                            ACCENT_FOREGROUND
+                                        } else {
+                                            MUTED_FOREGROUND
+                                        },
                                     )),
                             )
                             .child(
                                 div()
                                     .id("status-fit")
                                     .w(px(22.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
-                                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                                    .h(px(CTRL_XS))
+                                    .rounded(px(RADIUS_XS))
+                                    .hover(|s| s.bg(rgb(HOVER)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -458,19 +463,21 @@ impl FlowchartEditor {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_zoom_fit(&ZoomFit, window, cx);
                                     }))
-                                    .child(svg_icon(ICON_FIT, 13.0, TEXT_MUTED)),
+                                    .child(svg_icon(ICON_FIT, ICON_SM, MUTED_FOREGROUND)),
                             )
                             .child(
                                 div()
                                     .id("status-zoom-out")
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
-                                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                                    .w(px(CTRL_XS))
+                                    .h(px(CTRL_XS))
+                                    .rounded(px(RADIUS_XS))
+                                    .hover(|s| s.bg(rgb(HOVER)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .text_size(px(TYPE_NUMERIC.size))
+                                    .text_color(rgb(MUTED_FOREGROUND))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_zoom_out(&ZoomOut, window, cx);
                                     }))
@@ -492,20 +499,22 @@ impl FlowchartEditor {
                                             .w(px(6.0))
                                             .h(px(10.0))
                                             .rounded(px(2.0))
-                                            .bg(rgb(TEXT_MUTED)),
+                                            .bg(rgb(MUTED_FOREGROUND)),
                                     ),
                             )
                             .child(
                                 div()
                                     .id("status-zoom-in")
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
-                                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                                    .w(px(CTRL_XS))
+                                    .h(px(CTRL_XS))
+                                    .rounded(px(RADIUS_XS))
+                                    .hover(|s| s.bg(rgb(HOVER)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .text_size(px(TYPE_NUMERIC.size))
+                                    .text_color(rgb(MUTED_FOREGROUND))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_zoom_in(&ZoomIn, window, cx);
                                     }))
@@ -514,15 +523,18 @@ impl FlowchartEditor {
                             .child(
                                 div()
                                     .id("status-zoom-reset")
-                                    .w(px(40.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
-                                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                                    .w(px(42.0))
+                                    .h(px(CTRL_XS))
+                                    .rounded(px(RADIUS_XS))
+                                    .hover(|s| s.bg(rgb(HOVER)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_size(px(TYPE_NUMERIC.size))
+                                    .line_height(px(TYPE_NUMERIC.line_height))
+                                    .font_features(font_features_tabular())
+                                    .text_color(rgb(FOREGROUND))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let center = Point::new(
                                             f64::from(this.canvas_bounds.size.width) / 2.0,
@@ -539,3 +551,5 @@ impl FlowchartEditor {
             )
     }
 }
+
+const SPACE_3_5_PX: f32 = crate::theme::SPACE_3_5;

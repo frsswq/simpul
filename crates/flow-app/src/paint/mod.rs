@@ -27,15 +27,15 @@ use self::shapes::{StepPaintFlags, paint_autoconnect, paint_shape_outline, paint
 use crate::camera::{Camera, snap_px};
 use crate::theme;
 
-/// Palette of colors matching `flow-core::style` and Visio-inspired editor accents.
+/// Palette of colors matching `flow-core::style` and shared semantic tokens in `crate::theme`.
 pub fn color_ink() -> Hsla {
     rgb(0x000000).into()
 }
 pub fn color_paper() -> Hsla {
-    rgb(theme::CARD_BG).into()
+    rgb(theme::CARD).into()
 }
 pub fn color_canvas_bg() -> Hsla {
-    rgb(theme::PASTEBOARD_BG).into()
+    rgb(theme::PASTEBOARD).into()
 }
 pub fn color_frame_line() -> Hsla {
     rgb(0xD9D9D9).into()
@@ -47,13 +47,13 @@ pub fn color_logo() -> Hsla {
     rgb(theme::BRAND_NAVY).into()
 }
 pub fn color_accent() -> Hsla {
-    rgb(theme::ACCENT).into()
+    rgb(theme::PRIMARY).into()
 }
 pub fn color_accent_soft() -> Hsla {
-    rgba((theme::ACCENT << 8) | 0x22).into()
+    rgba((theme::PRIMARY << 8) | 0x22).into()
 }
 pub fn color_danger() -> Hsla {
-    rgb(theme::DANGER).into()
+    rgb(theme::DESTRUCTIVE).into()
 }
 pub fn color_muted_border() -> Hsla {
     rgb(theme::PAGE_BORDER).into()

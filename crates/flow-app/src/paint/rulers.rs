@@ -3,15 +3,15 @@
 use flow_core::style::PX_PER_INCH;
 use flow_core::{Frame, Point, Rect};
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Pixels,
-    SharedString, TextRun, Window, fill, point, px, quad, rgb, rgba, size,
+    App, BorderStyle, Bounds, Corners, Edges, Font, FontStyle, FontWeight, Pixels, SharedString,
+    TextRun, Window, fill, point, px, quad, rgb, rgba, size,
 };
 
 use super::{color_paper, rect_to_screen};
 use crate::camera::Camera;
 use crate::theme::{
-    BORDER_STRONG, CHROME_BG, GRID_MAJOR, GRID_MINOR, PAGE_BORDER, RULER_BG, RULER_THICKNESS,
-    RULER_TICK, TEXT_MUTED,
+    BACKGROUND, BORDER, GRID_MAJOR, GRID_MINOR, MUTED_FOREGROUND, PAGE_BORDER, RULER_BG,
+    RULER_THICKNESS, RULER_TICK, TYPE_RULER_LEADING, TYPE_RULER_SIZE, font_features_tabular,
 };
 
 const PAGE_MARGIN_WORLD: f64 = 24.0;
@@ -148,9 +148,9 @@ pub(super) fn paint_rulers(
     }
 
     let ruler_bg = rgb(RULER_BG);
-    let ruler_border = rgb(BORDER_STRONG);
+    let ruler_border = rgb(BORDER);
     let tick_color = rgb(RULER_TICK);
-    let label_color: gpui::Hsla = rgb(TEXT_MUTED).into();
+    let label_color: gpui::Hsla = rgb(MUTED_FOREGROUND).into();
 
     // Top horizontal ruler surface + bottom divider line
     window.paint_quad(fill(
@@ -191,7 +191,7 @@ pub(super) fn paint_rulers(
     let label_every_inches: i32 = if px_per_inch_screen < 24.0 { 2 } else { 1 };
     let font = Font {
         family: SharedString::from("Segoe UI"),
-        features: FontFeatures::default(),
+        features: font_features_tabular(),
         fallbacks: None,
         weight: FontWeight::NORMAL,
         style: FontStyle::Normal,
@@ -238,10 +238,13 @@ pub(super) fn paint_rulers(
                     underline: None,
                     strikethrough: None,
                 };
-                let shaped = window.text_system().shape_line(text, px(9.0), &[run], None);
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(text, px(TYPE_RULER_SIZE), &[run], None);
                 let _ = shaped.paint(
                     point(px(sx + 3.0), px(oy + 2.0)),
-                    px(11.0),
+                    px(TYPE_RULER_LEADING),
                     gpui::TextAlign::Left,
                     None,
                     window,
@@ -292,10 +295,13 @@ pub(super) fn paint_rulers(
                     underline: None,
                     strikethrough: None,
                 };
-                let shaped = window.text_system().shape_line(text, px(9.0), &[run], None);
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(text, px(TYPE_RULER_SIZE), &[run], None);
                 let _ = shaped.paint(
                     point(px(ox + 2.0), px(sy + 2.0)),
-                    px(11.0),
+                    px(TYPE_RULER_LEADING),
                     gpui::TextAlign::Left,
                     None,
                     window,
@@ -309,7 +315,7 @@ pub(super) fn paint_rulers(
     window.paint_quad(quad(
         Bounds::new(point(px(ox), px(oy)), size(px(r), px(r))),
         Corners::all(px(0.0)),
-        rgb(CHROME_BG),
+        rgb(BACKGROUND),
         Edges {
             top: px(0.0),
             left: px(0.0),

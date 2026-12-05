@@ -1,4 +1,4 @@
-//! Visio-inspired title/quick-access bar, tabbed ribbon strip, and command groups.
+//! Visio-inspired title/quick-access bar, tabbed ribbon strip, and elevated command card.
 
 use flow_core::{StepKind, add_lane};
 use gpui::{
@@ -20,20 +20,22 @@ use super::{
     Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use crate::theme::{
-    ACCENT as VISIO_BLUE, ACCENT_BORDER, ACCENT_HOVER as VISIO_BLUE_HOVER,
-    ACCENT_SOFT as ACTIVE_BG, BORDER_STRONG, BORDER_SUBTLE, BRAND_NAVY as LOGO_NAVY, CARD_BG,
-    CHROME_BG as RIBBON_SURFACE, HOVER_BG, QAT_HEIGHT, RIBBON_CARD_HEIGHT, TAB_BAR_HEIGHT,
-    TEXT_DISABLED, TEXT_MUTED, TEXT_PRIMARY, ribbon_divider,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, BRAND_NAVY, CARD,
+    CTRL_RIBBON_LG, CTRL_RIBBON_SM, CTRL_SM, DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_LG,
+    ICON_MD, ICON_SM, MUTED_FOREGROUND, PRIMARY, PRIMARY_FOREGROUND, PRIMARY_HOVER, QAT_HEIGHT,
+    RADIUS_MD, RADIUS_SM, RADIUS_XS, RIBBON_CARD_HEIGHT, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2,
+    SPACE_2_5, SPACE_3, TAB_BAR_HEIGHT, TYPE_CAPTION, TYPE_CONTROL, TYPE_DOC_TITLE,
+    TYPE_RIBBON_ITEM, ribbon_divider, shadow_ribbon_card, typeset,
 };
 
 impl FlowchartEditor {
-    /// Render the Visio-style quick-access header, ribbon tab bar, and command card.
+    /// Render the Visio-style quick-access header, ribbon tab bar, and elevated command card.
     pub(super) fn render_ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w_full()
-            .bg(rgb(RIBBON_SURFACE))
+            .bg(rgb(BACKGROUND))
             .border_b_1()
-            .border_color(rgb(BORDER_STRONG))
+            .border_color(rgb(BORDER))
             .child(self.render_quick_access_bar(cx))
             .child(self.render_ribbon_tabs(cx))
             .child(self.render_ribbon_card(cx))
@@ -61,18 +63,17 @@ impl FlowchartEditor {
         h_flex()
             .w_full()
             .h(px(QAT_HEIGHT))
-            .px(px(10.0))
+            .px(px(SPACE_3))
             .items_center()
             .justify_between()
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(SPACE_1))
                     .child(
                         div()
-                            .h(px(24.0))
-                            .pl(px(2.0))
-                            .pr(px(8.0))
+                            .h(px(CTRL_SM))
+                            .pr(px(SPACE_2))
                             .flex()
                             .items_center()
                             .child(
@@ -80,15 +81,15 @@ impl FlowchartEditor {
                                     .data(brand_logo_bytes())
                                     .w(px(90.0))
                                     .h(px(14.0))
-                                    .text_color(rgb(LOGO_NAVY)),
+                                    .text_color(rgb(BRAND_NAVY)),
                             ),
                     )
                     .child(
                         div()
                             .w(px(1.0))
                             .h(px(16.0))
-                            .mr(px(2.0))
-                            .bg(rgb(BORDER_STRONG)),
+                            .mr(px(SPACE_0_5))
+                            .bg(rgb(BORDER)),
                     )
                     .child(qat_icon_button(
                         "qat-save",
@@ -116,81 +117,76 @@ impl FlowchartEditor {
                     ))
                     .child(
                         div()
-                            .pl(px(10.0))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("{doc_label}  -  Simpul")),
+                            .pl(px(SPACE_2_5))
+                            .child(typeset(TYPE_DOC_TITLE, format!("{doc_label}  -  Simpul"))),
                     ),
             )
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(SPACE_1_5))
                     .child(
                         div()
                             .id("top-toggle-properties")
-                            .h(px(24.0))
-                            .px(px(10.0))
-                            .rounded(px(4.0))
+                            .h(px(CTRL_SM))
+                            .px(px(SPACE_2_5))
+                            .rounded(px(RADIUS_SM))
                             .border_1()
-                            .border_color(if props_open {
-                                rgb(VISIO_BLUE)
-                            } else {
-                                rgb(BORDER_STRONG)
-                            })
-                            .bg(if props_open {
-                                rgb(ACTIVE_BG)
-                            } else {
-                                rgb(CARD_BG)
-                            })
-                            .hover(|s| s.bg(rgb(if props_open { ACTIVE_BG } else { HOVER_BG })))
+                            .border_color(rgb(if props_open { ACCENT_BORDER } else { BORDER }))
+                            .bg(rgb(if props_open { ACCENT } else { CARD }))
+                            .hover(|s| s.bg(rgb(if props_open { ACCENT } else { HOVER })))
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(px(SPACE_1_5))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.properties_pane.toggle();
                                 cx.notify();
                             }))
                             .child(svg_icon(
                                 ICON_SLIDERS,
-                                13.0,
-                                if props_open { VISIO_BLUE } else { TEXT_PRIMARY },
+                                ICON_SM,
+                                if props_open {
+                                    ACCENT_FOREGROUND
+                                } else {
+                                    FOREGROUND
+                                },
                             ))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(TYPE_CONTROL.size))
+                                    .line_height(px(TYPE_CONTROL.line_height))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if props_open {
-                                        rgb(VISIO_BLUE)
+                                    .text_color(rgb(if props_open {
+                                        ACCENT_FOREGROUND
                                     } else {
-                                        rgb(TEXT_PRIMARY)
-                                    })
+                                        FOREGROUND
+                                    }))
                                     .child("Properties"),
                             ),
                     )
                     .child(
                         div()
                             .id("top-export-vsdx")
-                            .h(px(24.0))
-                            .px(px(10.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(VISIO_BLUE))
-                            .hover(|s| s.bg(rgb(VISIO_BLUE_HOVER)))
+                            .h(px(CTRL_SM))
+                            .px(px(SPACE_2_5))
+                            .rounded(px(RADIUS_SM))
+                            .bg(rgb(PRIMARY))
+                            .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(px(SPACE_1_5))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.action_export_vsdx(&ExportVsdx, window, cx);
                             }))
-                            .child(svg_icon(ICON_EXPORT, 13.0, 0xFFFFFF))
+                            .child(svg_icon(ICON_EXPORT, ICON_SM, PRIMARY_FOREGROUND))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(TYPE_CONTROL.size))
+                                    .line_height(px(TYPE_CONTROL.line_height))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xFFFFFF))
+                                    .text_color(rgb(PRIMARY_FOREGROUND))
                                     .child("Export .vsdx"),
                             ),
                     ),
@@ -201,8 +197,8 @@ impl FlowchartEditor {
         h_flex()
             .w_full()
             .h(px(TAB_BAR_HEIGHT))
-            .px(px(12.0))
-            .gap(px(4.0))
+            .px(px(SPACE_3))
+            .gap(px(SPACE_1))
             .items_end()
             .children(RibbonTab::ALL.into_iter().map(|tab| {
                 let active = self.ribbon_tab == tab;
@@ -211,35 +207,36 @@ impl FlowchartEditor {
                         "ribbon-tab-{tab:?}"
                     ))))
                     .h(px(26.0))
-                    .px(px(10.0))
-                    .rounded_t(px(4.0))
+                    .px(px(SPACE_2_5))
+                    .rounded_t(px(RADIUS_SM))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_between()
-                    .pt(px(4.0))
+                    .pt(px(SPACE_1))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                    .hover(|s| s.bg(rgb(HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ribbon_tab = tab;
                         cx.notify();
                     }))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(TYPE_CONTROL.size))
+                            .line_height(px(TYPE_CONTROL.line_height))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_MUTED }))
+                            .text_color(rgb(if active { FOREGROUND } else { MUTED_FOREGROUND }))
                             .child(tab.label()),
                     )
-                    .child(div().w_full().h(px(2.5)).rounded_full().bg(if active {
-                        rgb(VISIO_BLUE)
+                    .child(div().w_full().h(px(2.5)).rounded_full().bg(rgb(if active {
+                        PRIMARY
                     } else {
-                        rgb(RIBBON_SURFACE)
-                    }))
+                        BACKGROUND
+                    })))
             }))
     }
 
@@ -247,14 +244,15 @@ impl FlowchartEditor {
         let mut row = h_flex()
             .w_full()
             .h(px(RIBBON_CARD_HEIGHT))
-            .px(px(8.0))
-            .py(px(4.0))
-            .gap(px(4.0))
+            .px(px(SPACE_2))
+            .py(px(SPACE_1))
+            .gap(px(SPACE_1))
             .items_stretch()
-            .bg(rgb(CARD_BG))
-            .rounded(px(6.0))
+            .bg(rgb(CARD))
+            .rounded(px(RADIUS_MD))
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE));
+            .border_color(rgb(BORDER_SUBTLE))
+            .shadow(shadow_ribbon_card());
 
         match self.ribbon_tab {
             RibbonTab::Home => {
@@ -267,7 +265,7 @@ impl FlowchartEditor {
                     .child(ribbon_group(
                         "File",
                         h_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-new",
@@ -281,7 +279,7 @@ impl FlowchartEditor {
                             ))
                             .child(
                                 v_flex()
-                                    .gap(px(2.0))
+                                    .gap(px(SPACE_0_5))
                                     .child(ribbon_small_btn(
                                         "rib-open",
                                         ICON_OPEN,
@@ -304,11 +302,11 @@ impl FlowchartEditor {
                                     )),
                             ),
                     ))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "History",
                         v_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .child(ribbon_small_btn(
                                 "rib-undo",
                                 ICON_UNDO,
@@ -330,15 +328,15 @@ impl FlowchartEditor {
                                 }),
                             )),
                     ))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "Tools",
                         h_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .items_center()
                             .child(
                                 v_flex()
-                                    .gap(px(2.0))
+                                    .gap(px(SPACE_0_5))
                                     .child(ribbon_small_btn(
                                         "rib-pointer",
                                         ICON_POINTER,
@@ -376,11 +374,11 @@ impl FlowchartEditor {
                                 }),
                             )),
                     ))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "Process",
                         h_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-renumber",
@@ -407,11 +405,11 @@ impl FlowchartEditor {
                                 }),
                             )),
                     ))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "Export",
                         h_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-vsdx",
@@ -436,7 +434,7 @@ impl FlowchartEditor {
                     ));
             }
             RibbonTab::Insert => {
-                let mut shapes_row = h_flex().gap(px(2.0)).items_center();
+                let mut shapes_row = h_flex().gap(px(SPACE_0_5)).items_center();
                 for kind in StepKind::ALL {
                     let active = self.quick_kind == kind;
                     shapes_row = shapes_row.child(ribbon_large_btn(
@@ -454,7 +452,7 @@ impl FlowchartEditor {
                 }
                 row = row
                     .child(ribbon_group("Quick Shape", shapes_row))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "Swimlanes",
                         ribbon_large_btn(
@@ -474,7 +472,7 @@ impl FlowchartEditor {
                     .child(ribbon_group(
                         "Layout",
                         h_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-des-renumber",
@@ -497,7 +495,7 @@ impl FlowchartEditor {
                                 }),
                             )),
                     ))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "Document",
                         ribbon_large_btn(
@@ -518,11 +516,11 @@ impl FlowchartEditor {
                     .child(ribbon_group(
                         "Show",
                         h_flex()
-                            .gap(px(4.0))
+                            .gap(px(SPACE_1))
                             .items_center()
                             .child(
                                 v_flex()
-                                    .gap(px(2.0))
+                                    .gap(px(SPACE_0_5))
                                     .child(ribbon_small_btn(
                                         "rib-view-rulers",
                                         ICON_RULER,
@@ -548,7 +546,7 @@ impl FlowchartEditor {
                             )
                             .child(
                                 v_flex()
-                                    .gap(px(2.0))
+                                    .gap(px(SPACE_0_5))
                                     .child(ribbon_small_btn(
                                         "rib-view-shapes",
                                         ICON_SHAPES,
@@ -583,11 +581,11 @@ impl FlowchartEditor {
                                 }),
                             )),
                     ))
-                    .child(ribbon_sep())
+                    .child(ribbon_divider())
                     .child(ribbon_group(
                         "Zoom",
                         h_flex()
-                            .gap(px(2.0))
+                            .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-view-fit",
@@ -601,7 +599,7 @@ impl FlowchartEditor {
                             ))
                             .child(
                                 v_flex()
-                                    .gap(px(2.0))
+                                    .gap(px(SPACE_0_5))
                                     .child(ribbon_small_btn(
                                         "rib-view-zin",
                                         ICON_ZOOM_IN,
@@ -627,28 +625,19 @@ impl FlowchartEditor {
             }
         }
 
-        div().px(px(8.0)).pb(px(6.0)).child(row)
+        div().px(px(SPACE_2)).pb(px(SPACE_1_5)).child(row)
     }
 }
 
 fn ribbon_group(title: &'static str, body: impl IntoElement) -> AnyElement {
     v_flex()
         .h_full()
-        .px(px(6.0))
+        .px(px(SPACE_1_5))
         .justify_between()
         .items_center()
         .child(div().flex_1().flex().items_center().child(body))
-        .child(
-            div()
-                .text_size(px(10.0))
-                .text_color(rgb(TEXT_MUTED))
-                .child(title),
-        )
+        .child(typeset(TYPE_CAPTION, title))
         .into_any_element()
-}
-
-fn ribbon_sep() -> impl IntoElement {
-    ribbon_divider()
 }
 
 fn qat_icon_button(
@@ -657,20 +646,24 @@ fn qat_icon_button(
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let fg = if enabled { TEXT_PRIMARY } else { TEXT_DISABLED };
+    let fg = if enabled {
+        FOREGROUND
+    } else {
+        DISABLED_FOREGROUND
+    };
     let base = div()
         .id(id)
-        .w(px(24.0))
-        .h(px(24.0))
-        .rounded(px(4.0))
+        .w(px(CTRL_SM))
+        .h(px(CTRL_SM))
+        .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
-        .child(svg_icon(icon_data, 14.0, fg));
+        .child(svg_icon(icon_data, ICON_MD, fg));
 
     if enabled {
         base.cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER_BG)))
+            .hover(|s| s.bg(rgb(HOVER)))
             .on_click(on_click)
     } else {
         base
@@ -686,34 +679,31 @@ fn ribbon_large_btn(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let fg = if !enabled {
-        TEXT_DISABLED
+        DISABLED_FOREGROUND
     } else if active {
-        VISIO_BLUE
+        ACCENT_FOREGROUND
     } else {
-        TEXT_PRIMARY
+        FOREGROUND
     };
     let mut el = div()
         .id(id)
-        .min_w(px(48.0))
-        .h(px(48.0))
-        .px(px(6.0))
-        .rounded(px(4.0))
+        .min_w(px(CTRL_RIBBON_LG))
+        .h(px(CTRL_RIBBON_LG))
+        .px(px(SPACE_1_5))
+        .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(if active {
-            rgb(ACCENT_BORDER)
-        } else {
-            rgb(CARD_BG)
-        })
-        .bg(if active { rgb(ACTIVE_BG) } else { rgb(CARD_BG) })
+        .border_color(rgb(if active { ACCENT_BORDER } else { CARD }))
+        .bg(rgb(if active { ACCENT } else { CARD }))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(px(3.0))
-        .child(svg_icon(icon_data, 18.0, fg))
+        .child(svg_icon(icon_data, ICON_LG, fg))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(TYPE_RIBBON_ITEM.size))
+                .line_height(px(TYPE_RIBBON_ITEM.line_height))
                 .text_color(rgb(fg))
                 .whitespace_nowrap()
                 .child(label),
@@ -722,7 +712,7 @@ fn ribbon_large_btn(
     if enabled {
         el = el
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(if active { ACTIVE_BG } else { HOVER_BG })))
+            .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
             .on_click(on_click);
     }
     el
@@ -737,31 +727,28 @@ fn ribbon_small_btn(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let fg = if !enabled {
-        TEXT_DISABLED
+        DISABLED_FOREGROUND
     } else if active {
-        VISIO_BLUE
+        ACCENT_FOREGROUND
     } else {
-        TEXT_PRIMARY
+        FOREGROUND
     };
     let mut el = div()
         .id(id)
-        .h(px(22.0))
-        .px(px(6.0))
-        .rounded(px(3.0))
+        .h(px(CTRL_RIBBON_SM))
+        .px(px(SPACE_1_5))
+        .rounded(px(RADIUS_XS))
         .border_1()
-        .border_color(if active {
-            rgb(ACCENT_BORDER)
-        } else {
-            rgb(CARD_BG)
-        })
-        .bg(if active { rgb(ACTIVE_BG) } else { rgb(CARD_BG) })
+        .border_color(rgb(if active { ACCENT_BORDER } else { CARD }))
+        .bg(rgb(if active { ACCENT } else { CARD }))
         .flex()
         .items_center()
-        .gap(px(5.0))
-        .child(svg_icon(icon_data, 13.0, fg))
+        .gap(px(SPACE_1_5))
+        .child(svg_icon(icon_data, ICON_SM, fg))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(TYPE_RIBBON_ITEM.size))
+                .line_height(px(TYPE_RIBBON_ITEM.line_height))
                 .text_color(rgb(fg))
                 .whitespace_nowrap()
                 .child(label),
@@ -770,7 +757,7 @@ fn ribbon_small_btn(
     if enabled {
         el = el
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(if active { ACTIVE_BG } else { HOVER_BG })))
+            .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
             .on_click(on_click);
     }
     el
