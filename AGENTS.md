@@ -16,10 +16,10 @@ Follow these engineering rules for every change in this workspace.
 - Do not write unit tests, integration tests, `#[test]`, `#[cfg(test)]`, `tests/`, `*_test.rs`, `*_tests.rs`, or `tests.rs` in this repository.
 - Write application code only.
 - Verify behavior with four methods instead:
-  1. Formal model checking with `everystate` over `specs/*.tla`.
-  2. Static guardrails via `./scripts/guardrails.sh`, `cargo fmt --check`, and `cargo clippy --workspace --all-targets -- -D warnings`.
-  3. Live CLI export checks (`cargo run -p flow-core --example export_sample -- <dir>`) and artifact validation.
-  4. Real desktop application inspection (GPUI binary and Microsoft Visio COM checks for `.vsdx` output).
+  1. Formal model checking with `everystate` over `specs/*.tla`, paired with debug-mode invariant assertions in `Flow::check_invariants`, `History::check_invariants`, and `check_editor_invariants`.
+  2. Static guardrails, formatting, linting, and live verification via `./scripts/guardrails.sh`.
+  3. Live CLI export and core verification (`cargo run -p flow-core --example verify_core` and `cargo run -p flow-core --example export_sample -- <dir>`).
+  4. Real desktop application inspection (GPUI binary and `./scripts/guardrails.sh --visio` via `scripts/verify_vsdx_visio.ps1`).
 
 ## Explicit State Machines
 
@@ -41,7 +41,7 @@ Follow these engineering rules for every change in this workspace.
 ## Rust Safety and Code Quality
 
 - Keep `unsafe_code = "forbid"` in the root `Cargo.toml`.
-- Do not use `.unwrap()` in `crates/`.
+- Do not use `.unwrap()`, `.expect()`, `panic!`, `unimplemented!`, or `todo!` in `crates/`.
 - Handle errors with typed error enums (`thiserror`) or explicit `Option` / `Result` branches.
 - Keep `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean.
 - Never copy confidential client data into this repository.

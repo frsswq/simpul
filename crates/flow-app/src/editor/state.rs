@@ -336,6 +336,139 @@ pub(super) struct StatusMessage {
     pub is_error: bool,
 }
 
+/// Active Visio-style ribbon tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum RibbonTab {
+    #[default]
+    Home,
+    Insert,
+    Design,
+    View,
+}
+
+impl RibbonTab {
+    pub(super) const ALL: [Self; 4] = [Self::Home, Self::Insert, Self::Design, Self::View];
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Insert => "Insert",
+            Self::Design => "Design",
+            Self::View => "View",
+        }
+    }
+}
+
+/// Explicit visibility state for collapsible Visio side panes (Shapes / Properties).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaneVisibility {
+    Expanded,
+    Collapsed,
+}
+
+impl PaneVisibility {
+    pub(super) const fn is_expanded(self) -> bool {
+        matches!(self, Self::Expanded)
+    }
+
+    pub(super) fn toggle(&mut self) {
+        *self = match *self {
+            Self::Expanded => Self::Collapsed,
+            Self::Collapsed => Self::Expanded,
+        };
+    }
+}
+
+/// Verify the editor state-machine invariants modeled in `specs/EditorStateMachine.tla`.
+pub(super) fn check_editor_invariants(
+    flow: &Flow,
+    selection: &HashSet<String>,
+    mode: &EditorMode,
+    hover: &HoverState,
+) -> Result<(), String> {
+    let valid_steps: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
+    let valid_lines: HashSet<&str> = flow.lines.iter().map(|l| l.id.as_str()).collect();
+
+    for id in selection {
+        if !valid_steps.contains(id.as_str()) && !valid_lines.contains(id.as_str()) {
+            return Err(format!(
+                "SelectionExistsInFlow violated: selected id \"{id}\" missing from flow"
+            ));
+        }
+    }
+
+    match mode {
+        EditorMode::Idle
+        | EditorMode::Panning { .. }
+        | EditorMode::MarqueeSelect { .. }
+        | EditorMode::DraggingPaletteShape { .. }
+        | EditorMode::DraggingMinimap => {}
+        EditorMode::InlineEditing { step_id } | EditorMode::ResizingStep { step_id, .. } => {
+            if !valid_steps.contains(step_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: step \"{step_id}\" missing from flow"
+                ));
+            }
+        }
+        EditorMode::DraggingSteps {
+            initial_positions, ..
+        } => {
+            for id in initial_positions.keys() {
+                if !valid_steps.contains(id.as_str()) {
+                    return Err(format!(
+                        "ModeTargetExistsInFlow violated: dragged step \"{id}\" missing from flow"
+                    ));
+                }
+            }
+        }
+        EditorMode::ConnectingLine { from, .. } => {
+            if !valid_steps.contains(from.step.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: source step \"{}\" missing from flow",
+                    from.step
+                ));
+            }
+        }
+        EditorMode::ReconnectingLine {
+            line_id, fixed_end, ..
+        } => {
+            if !valid_lines.contains(line_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: reconnecting line \"{line_id}\" missing from flow"
+                ));
+            }
+            if !valid_steps.contains(fixed_end.step.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: fixed step \"{}\" missing from flow",
+                    fixed_end.step
+                ));
+            }
+        }
+        EditorMode::DraggingBend { line_id, .. } => {
+            if !valid_lines.contains(line_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: bend line \"{line_id}\" missing from flow"
+                ));
+            }
+        }
+    }
+
+    if let Some(step_id) = hover.step_id()
+        && !valid_steps.contains(step_id)
+    {
+        return Err(format!(
+            "HoverTargetExistsInFlow violated: hovered step \"{step_id}\" missing from flow"
+        ));
+    }
+    if let HoverState::GraceHiding { token, .. } = hover
+        && *token == 0
+    {
+        return Err("HoverConsistency violated: GraceHiding token must be > 0".to_owned());
+    }
+
+    Ok(())
+}
+
 /// Reconcile selection, editor mode, and hover state against the current `Flow`.
 ///
 /// Returns `true` if `InlineEditing` was cancelled because its step was removed.
@@ -352,6 +485,12 @@ pub(super) fn reconcile_editor_state(
     let was_editing = mode.is_editing();
     let mode_reset = mode.reconcile(&valid_steps, &valid_lines);
     hover.reconcile(&valid_steps);
+
+    debug_assert!(
+        check_editor_invariants(flow, selection, mode, hover).is_ok(),
+        "Editor state invariant violated after reconcile: {:?}",
+        check_editor_invariants(flow, selection, mode, hover)
+    );
 
     was_editing && mode_reset
 }

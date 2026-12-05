@@ -1,9 +1,12 @@
 //! Main GPUI desktop editor view: toolbar, stencil palette, custom `canvas()` viewport,
 //! direct manipulation, `AutoConnect`, inline step editing, and inspector panel.
 
+mod icons;
+mod inspector;
 mod io;
 mod panels;
 mod pointer;
+mod ribbon;
 mod state;
 
 use std::collections::HashSet;
@@ -23,7 +26,10 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
 
-use self::state::{EditorMode, HoverState, OpenFileState, StatusMessage, reconcile_editor_state};
+use self::state::{
+    EditorMode, HoverState, OpenFileState, PaneVisibility, RibbonTab, StatusMessage,
+    reconcile_editor_state,
+};
 use crate::camera::Camera;
 
 actions!(
@@ -56,6 +62,11 @@ pub struct FlowchartEditor {
     canvas_bounds: Bounds<Pixels>,
     needs_initial_fit: bool,
     show_minimap: bool,
+    show_rulers: bool,
+    show_grid: bool,
+    ribbon_tab: RibbonTab,
+    shapes_pane: PaneVisibility,
+    properties_pane: PaneVisibility,
     space_pan_held: bool,
     mode: EditorMode,
     hover: HoverState,
@@ -236,6 +247,11 @@ impl FlowchartEditor {
             canvas_bounds: Bounds::default(),
             needs_initial_fit: true,
             show_minimap: false,
+            show_rulers: true,
+            show_grid: true,
+            ribbon_tab: RibbonTab::Home,
+            shapes_pane: PaneVisibility::Expanded,
+            properties_pane: PaneVisibility::Collapsed,
             space_pan_held: false,
             mode: EditorMode::Idle,
             hover: HoverState::Hidden,
@@ -278,6 +294,16 @@ impl FlowchartEditor {
     ) {
         self.doc_gen = self.doc_gen.wrapping_add(1);
         let flow = self.history.current();
+        debug_assert!(
+            flow.check_invariants().is_ok(),
+            "Flow invariant violated after edit: {:?}",
+            flow.check_invariants()
+        );
+        debug_assert!(
+            self.history.check_invariants().is_ok(),
+            "History invariant violated after edit: {:?}",
+            self.history.check_invariants()
+        );
         let inline_cancelled =
             reconcile_editor_state(flow, &mut self.selection, &mut self.mode, &mut self.hover);
         if inline_cancelled && let Some(win) = window {
@@ -569,7 +595,7 @@ impl FlowchartEditor {
         self.set_status("Numbered process steps in flow order.", false, cx);
     }
 
-    fn action_edit_selected(
+    pub(super) fn action_edit_selected(
         &mut self,
         _: &EditSelectedStep,
         window: &mut Window,
@@ -602,12 +628,17 @@ impl FlowchartEditor {
 
     pub(super) fn fit_view(&mut self) {
         let frame = frame_of(self.flow());
+        let ruler_pad = if self.show_rulers { 20.0 } else { 0.0 };
+        let vw = (f64::from(self.canvas_bounds.size.width) - ruler_pad).max(120.0);
+        let vh = (f64::from(self.canvas_bounds.size.height) - ruler_pad).max(120.0);
         self.camera.fit_rect(
-            f64::from(self.canvas_bounds.size.width),
-            f64::from(self.canvas_bounds.size.height),
-            Rect::new(0.0, 0.0, frame.width, frame.height),
+            vw,
+            vh,
+            Rect::new(-24.0, -24.0, frame.width + 48.0, frame.height + 48.0),
             36.0,
         );
+        self.camera.offset.x += ruler_pad;
+        self.camera.offset.y += ruler_pad;
     }
 
     // --- Inline step text editing (Rules E1, E2, D9) ---
@@ -702,7 +733,7 @@ impl Render for FlowchartEditor {
             .key_context("FlowchartEditor")
             .track_focus(&self.focus_handle)
             .size_full()
-            .bg(rgb(0xF5F7FA))
+            .bg(rgb(0xE6E6E6))
             .on_action(cx.listener(Self::action_undo))
             .on_action(cx.listener(Self::action_redo))
             .on_action(cx.listener(Self::action_delete))
@@ -733,7 +764,7 @@ impl Render for FlowchartEditor {
             .on_mouse_move(cx.listener(Self::on_global_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_global_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_global_mouse_up))
-            .child(self.render_toolbar(cx))
+            .child(self.render_ribbon(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -743,6 +774,6 @@ impl Render for FlowchartEditor {
                     .child(self.render_canvas_viewport(cx))
                     .child(self.render_inspector(cx)),
             )
-            .child(self.render_status_bar())
+            .child(self.render_status_bar(cx))
     }
 }

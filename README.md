@@ -55,23 +55,26 @@ Run the desktop editor:
 cargo run -p flow-app
 ```
 
-Export the built-in non-confidential sample flowchart to `.json`, `.drawio`, and `.vsdx`:
+Export and validate the built-in non-confidential sample flowchart to `.json`, `.drawio`, and `.vsdx`:
 
 ```bash
 cargo run -p flow-core --example export_sample -- ./out
 ```
 
-Run guardrails, formal verification (`everystate`), formatting, linting, and build checks:
+Run the full verification suite (static guardrails, `everystate` formal checks, `cargo fmt --check`, `cargo clippy`, and live `flow-core` export, artifact, routing, hops, and layout checks):
 
 ```bash
 ./scripts/guardrails.sh
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace
+```
+
+Run the same verification suite plus Microsoft Visio COM checks on Windows/WSL (and optionally export rendered Visio PNG images):
+
+```bash
+./scripts/guardrails.sh --visio --visio-out ./out/visio
 ```
 
 This repository follows a no-test policy (see `AGENTS.md`).
-Correctness is checked through `everystate` formal models in `specs/`, strict compiler and clippy lints, static guardrails in `scripts/guardrails.sh`, CLI export validation, and real desktop verification.
+Correctness is checked through `everystate` formal models in `specs/`, debug-mode runtime invariant assertions, strict compiler and clippy lints, static guardrails in `scripts/guardrails.sh`, live CLI export and core verification (`verify_core`), and real desktop and Visio COM verification.
 
 ## Keyboard Shortcuts and Controls
 

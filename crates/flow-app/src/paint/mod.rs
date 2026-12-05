@@ -1,6 +1,7 @@
 //! Custom GPUI `canvas()` painting routines for the swimlane flowchart viewport and minimap.
 
 mod connectors;
+mod rulers;
 mod shapes;
 
 use std::collections::HashSet;
@@ -21,6 +22,7 @@ use gpui::{
 };
 
 use self::connectors::{paint_connector, paint_preview_line};
+use self::rulers::{paint_page_sheet, paint_rulers};
 use self::shapes::{StepPaintFlags, paint_autoconnect, paint_shape_outline, paint_step};
 use crate::camera::{Camera, snap_px};
 
@@ -32,10 +34,7 @@ pub fn color_paper() -> Hsla {
     rgb(0xFFFFFF).into()
 }
 pub fn color_canvas_bg() -> Hsla {
-    rgb(0xF5F7FA).into()
-}
-pub fn color_grid_dot() -> Hsla {
-    rgb(0xD5DCE6).into()
+    rgb(0xE6E6E6).into()
 }
 pub fn color_frame_line() -> Hsla {
     rgb(0xD9D9D9).into()
@@ -47,16 +46,16 @@ pub fn color_logo() -> Hsla {
     rgb(0x1D3863).into()
 }
 pub fn color_accent() -> Hsla {
-    rgb(0x2563EB).into()
+    rgb(0x2B579A).into()
 }
 pub fn color_accent_soft() -> Hsla {
-    rgba(0x2563EB24).into()
+    rgba(0x2B579A22).into()
 }
 pub fn color_danger() -> Hsla {
-    rgb(0xDC2626).into()
+    rgb(0xC42B1C).into()
 }
 pub fn color_muted_border() -> Hsla {
-    rgb(0xCBD5E1).into()
+    rgb(0xC8C6C4).into()
 }
 
 /// Snapshot of editor overlay state painted onto the canvas in one pass.
@@ -73,6 +72,8 @@ pub struct CanvasPaintState<'a> {
     pub palette_ghost: Option<(StepKind, Point)>,
     pub live_bend_drag: Option<(&'a str, Vec<Point>)>,
     pub show_minimap: bool,
+    pub show_rulers: bool,
+    pub show_grid: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -149,7 +150,11 @@ fn to_screen(viewport: Bounds<Pixels>, camera: Camera, pt: Point) -> GpuiPoint<P
     )
 }
 
-fn rect_to_screen(viewport: Bounds<Pixels>, camera: Camera, rect: Rect) -> Bounds<Pixels> {
+pub(super) fn rect_to_screen(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    rect: Rect,
+) -> Bounds<Pixels> {
     let tl = to_screen(viewport, camera, Point::new(rect.x, rect.y));
     let br = to_screen(viewport, camera, Point::new(rect.right(), rect.bottom()));
     Bounds::new(
@@ -158,19 +163,20 @@ fn rect_to_screen(viewport: Bounds<Pixels>, camera: Camera, rect: Rect) -> Bound
     )
 }
 
-/// Paint the entire flowchart canvas, including template frame, shapes, connectors, overlays, and minimap.
+/// Paint the entire flowchart canvas, including elevated page sheet, rulers, template frame,
+/// shapes, connectors, overlays, and minimap.
 pub fn paint_canvas(
     viewport: Bounds<Pixels>,
     state: &CanvasPaintState<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    // 1. Canvas background and subtle dot grid
-    window.paint_quad(fill(viewport, color_canvas_bg()));
-    paint_grid(viewport, state.camera, window);
-
     let frame = frame_of(state.flow);
     let template = template_for(&state.flow.template);
+
+    // 1. Neutral Visio pasteboard and elevated white page sheet with optional graph gridlines
+    window.paint_quad(fill(viewport, color_canvas_bg()));
+    paint_page_sheet(viewport, state.camera, &frame, state.show_grid, window);
 
     // 2. Template frame (title bar, logo box, vector logo, code, swimlanes, vertical headers, dashed dividers)
     paint_frame(
@@ -289,38 +295,10 @@ pub fn paint_canvas(
     if state.show_minimap {
         paint_minimap(viewport, state.camera, state.flow, &frame, &paths, window);
     }
-}
 
-fn paint_grid(viewport: Bounds<Pixels>, camera: Camera, window: &mut Window) {
-    let mut step = 20.0 * camera.zoom;
-    while step < 12.0 {
-        step *= 2.0;
-    }
-    if step < 8.0 {
-        return;
-    }
-    let ox = f64::from(viewport.origin.x);
-    let oy = f64::from(viewport.origin.y);
-    let w = f64::from(viewport.size.width);
-    let h = f64::from(viewport.size.height);
-
-    let start_x = camera.offset.x.rem_euclid(step);
-    let start_y = camera.offset.y.rem_euclid(step);
-    let dot_color = color_grid_dot();
-    let dot_size = px(1.5);
-
-    let mut y = start_y;
-    while y < h {
-        let mut x = start_x;
-        while x < w {
-            let dot_bounds = Bounds::new(
-                point(px((ox + x).round() as f32), px((oy + y).round() as f32)),
-                size(dot_size, dot_size),
-            );
-            window.paint_quad(fill(dot_bounds, dot_color));
-            x += step;
-        }
-        y += step;
+    // 10. Visio-style horizontal and vertical inch rulers along viewport edges
+    if state.show_rulers {
+        paint_rulers(viewport, state.camera, window, cx);
     }
 }
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -241,4 +241,103 @@ pub struct Flow {
     pub lanes: Vec<Lane>,
     pub steps: Vec<Step>,
     pub lines: Vec<Line>,
+}
+
+impl Flow {
+    /// Verify the structural invariants modeled in `specs/FlowDocument.tla`.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        if self.lanes.is_empty() {
+            return Err("AtLeastOneLane violated: flow has no lanes".to_owned());
+        }
+
+        let mut lane_ids = HashSet::with_capacity(self.lanes.len());
+        for lane in &self.lanes {
+            if !lane_ids.insert(lane.id.as_str()) {
+                return Err(format!("duplicate lane id \"{}\"", lane.id));
+            }
+            if !lane.height.is_finite() || lane.height <= 0.0 {
+                return Err(format!(
+                    "lane \"{}\" has invalid height {}",
+                    lane.id, lane.height
+                ));
+            }
+        }
+
+        let mut step_ids = HashSet::with_capacity(self.steps.len());
+        for step in &self.steps {
+            if !step_ids.insert(step.id.as_str()) {
+                return Err(format!("duplicate step id \"{}\"", step.id));
+            }
+            if !lane_ids.contains(step.lane.as_str()) {
+                return Err(format!(
+                    "ValidStepLanes violated: step \"{}\" references missing lane \"{}\"",
+                    step.id, step.lane
+                ));
+            }
+            if !step.x.is_finite()
+                || !step.y.is_finite()
+                || !step.width.is_finite()
+                || !step.height.is_finite()
+                || step.width <= 0.0
+                || step.height <= 0.0
+            {
+                return Err(format!("step \"{}\" has invalid geometry", step.id));
+            }
+        }
+
+        let mut line_ids = HashSet::with_capacity(self.lines.len());
+        let mut directed_pairs = HashSet::with_capacity(self.lines.len());
+        for line in &self.lines {
+            if !line_ids.insert(line.id.as_str()) {
+                return Err(format!("duplicate line id \"{}\"", line.id));
+            }
+            if !step_ids.contains(line.from.step.as_str())
+                || !step_ids.contains(line.to.step.as_str())
+            {
+                return Err(format!(
+                    "ValidLineEndpoints violated: line \"{}\" connects \"{}\" -> \"{}\"",
+                    line.id, line.from.step, line.to.step
+                ));
+            }
+            if line.from.step == line.to.step {
+                return Err(format!(
+                    "NoSelfLoops violated: line \"{}\" connects step \"{}\" to itself",
+                    line.id, line.from.step
+                ));
+            }
+            if !directed_pairs.insert((line.from.step.as_str(), line.to.step.as_str())) {
+                return Err(format!(
+                    "NoDuplicateDirectedLines violated: duplicate line \"{}\" -> \"{}\"",
+                    line.from.step, line.to.step
+                ));
+            }
+            if !line.from.at.is_finite()
+                || !(0.0..=1.0).contains(&line.from.at)
+                || !line.to.at.is_finite()
+                || !(0.0..=1.0).contains(&line.to.at)
+            {
+                return Err(format!(
+                    "line \"{}\" has out-of-range endpoint offset",
+                    line.id
+                ));
+            }
+            if line.pinned == line.via.is_empty() {
+                return Err(format!(
+                    "Pinned/HasVia invariant violated on line \"{}\": pinned={}, via.len()={}",
+                    line.id,
+                    line.pinned,
+                    line.via.len()
+                ));
+            }
+            if line
+                .via
+                .iter()
+                .any(|p| !p.x.is_finite() || !p.y.is_finite())
+            {
+                return Err(format!("line \"{}\" has non-finite bend point", line.id));
+            }
+        }
+
+        Ok(())
+    }
 }

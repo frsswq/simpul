@@ -42,6 +42,48 @@ impl<T: Clone + PartialEq> History<T> {
         !self.future.is_empty()
     }
 
+    /// Verify the history invariants modeled in `specs/UndoHistory.tla`.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        if self.past.len() > self.max_depth {
+            return Err(format!(
+                "BoundedPast violated: past.len()={} > max_depth={}",
+                self.past.len(),
+                self.max_depth
+            ));
+        }
+        if self.past.back() == Some(&self.present) {
+            return Err("NoAdjacentDuplicatePast violated: past.back() == present".to_owned());
+        }
+        for index in 1..self.past.len() {
+            if self.past[index - 1] == self.past[index] {
+                return Err("NoAdjacentDuplicatePast violated inside past stack".to_owned());
+            }
+        }
+        if self.future.last() == Some(&self.present) {
+            return Err("NoAdjacentDuplicateFuture violated: future.last() == present".to_owned());
+        }
+        for pair in self.future.windows(2) {
+            if pair[0] == pair[1] {
+                return Err("NoAdjacentDuplicateFuture violated inside future stack".to_owned());
+            }
+        }
+        if self.last_coalesce.is_some() && self.past.is_empty() {
+            return Err(
+                "CoalesceRequiresNonEmptyPast violated: active coalesce group with empty past"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    fn debug_check(&self) {
+        debug_assert!(
+            self.check_invariants().is_ok(),
+            "History invariant violated: {:?}",
+            self.check_invariants()
+        );
+    }
+
     /// Push a discrete snapshot if it differs from the current state. Returns true if changed.
     pub fn push(&mut self, next: T) -> bool {
         if next == self.present {
@@ -54,6 +96,7 @@ impl<T: Clone + PartialEq> History<T> {
         }
         self.future.clear();
         self.last_coalesce = None;
+        self.debug_check();
         true
     }
 
@@ -93,6 +136,7 @@ impl<T: Clone + PartialEq> History<T> {
                 self.present = next;
                 self.last_coalesce = Some((group_key, now));
             }
+            self.debug_check();
             return true;
         }
 
@@ -103,6 +147,7 @@ impl<T: Clone + PartialEq> History<T> {
         }
         self.future.clear();
         self.last_coalesce = Some((group_key, now));
+        self.debug_check();
         true
     }
 
@@ -114,6 +159,7 @@ impl<T: Clone + PartialEq> History<T> {
         let curr = std::mem::replace(&mut self.present, prev);
         self.future.push(curr);
         self.last_coalesce = None;
+        self.debug_check();
         true
     }
 
@@ -125,6 +171,7 @@ impl<T: Clone + PartialEq> History<T> {
         let curr = std::mem::replace(&mut self.present, next);
         self.past.push_back(curr);
         self.last_coalesce = None;
+        self.debug_check();
         true
     }
 
@@ -134,5 +181,6 @@ impl<T: Clone + PartialEq> History<T> {
         self.future.clear();
         self.present = value;
         self.last_coalesce = None;
+        self.debug_check();
     }
 }

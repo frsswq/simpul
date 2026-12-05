@@ -22,7 +22,7 @@ impl FlowchartEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(SharedString::from("Open Flowchart JSON (.json)")),
+            prompt: Some(SharedString::from("Open Flowchart")),
         });
         cx.spawn(async move |weak, cx| {
             let Ok(result) = rx.await else {
@@ -50,7 +50,7 @@ impl FlowchartEditor {
                                 let _ = weak.update(cx, |this, cx| {
                                     if this.open_state.finish_if_current(request_id) {
                                         this.set_status(
-                                            format!("Could not parse flowchart JSON: {err}"),
+                                            format!("Could not open flowchart file: {err}"),
                                             true,
                                             cx,
                                         );
@@ -156,7 +156,11 @@ impl FlowchartEditor {
                         }
                         Err(err) => {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_status(format!("Failed to save JSON: {err}"), true, cx);
+                                this.set_status(
+                                    format!("Failed to save flowchart: {err}"),
+                                    true,
+                                    cx,
+                                );
                             });
                         }
                     }

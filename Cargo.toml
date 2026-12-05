@@ -32,7 +32,9 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
+unimplemented = "deny"
 unwrap_used = "warn"
+expect_used = "warn"
 cast_precision_loss = "allow"
 cast_possible_truncation = "allow"
 cast_sign_loss = "allow"

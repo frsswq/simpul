@@ -25,8 +25,8 @@ Models the coalesced undo and redo stack in `crates/flow-core/src/history.rs`.
 
 Models the explicit editor state machines in `crates/flow-app/src/editor/state.rs`, `crates/flow-app/src/editor/mod.rs`, `crates/flow-app/src/editor/pointer.rs`, and `crates/flow-app/src/editor/io.rs`.
 
-- Bounds: 2 lane IDs, 2 step IDs, `MaxGen = 3`, `MaxToken = 2`, `MaxOpenReq = 2`.
-- Mapped state machines: `EditorMode`, `HoverState`, `OpenFileState`, and `reconcile_editor_state`.
+- Bounds: 2 lane IDs, 2 step IDs, 1 line ID, `MaxGen = 3`, `MaxToken = 2`, `MaxOpenReq = 2`.
+- Mapped state machines: `EditorMode` (step edits, connector bend drag, connector reconnect, and canvas gestures), `HoverState`, `OpenFileState`, and `reconcile_editor_state`.
 - Invariants: `TypeOK`, `SelectionExistsInFlow`, `ModeExclusivity`, `ModeTargetExistsInFlow`, `HoverConsistency`, `HoverTargetExistsInFlow`, `NoStaleGraceHide`, and `NoStaleAsyncOpenOverwrite`.
 
 ## How to Run

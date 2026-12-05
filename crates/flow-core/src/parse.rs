@@ -45,7 +45,15 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         lane.height = h.max(40.0);
     }
 
-    let lane_ids: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
+    let mut lane_ids: HashSet<&str> = HashSet::with_capacity(flow.lanes.len());
+    for (index, lane) in flow.lanes.iter().enumerate() {
+        if !lane_ids.insert(lane.id.as_str()) {
+            return Err(FlowError::Validation(format!(
+                "lanes[{index}] duplicates lane id \"{}\"",
+                lane.id
+            )));
+        }
+    }
     let fallback_lane = flow.lanes[0].id.clone();
 
     for (index, step) in flow.steps.iter_mut().enumerate() {
@@ -62,10 +70,26 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         }
     }
 
-    let step_ids: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
+    let mut step_ids: HashSet<&str> = HashSet::with_capacity(flow.steps.len());
+    for (index, step) in flow.steps.iter().enumerate() {
+        if !step_ids.insert(step.id.as_str()) {
+            return Err(FlowError::Validation(format!(
+                "steps[{index}] duplicates step id \"{}\"",
+                step.id
+            )));
+        }
+    }
+
+    let mut line_ids: HashSet<String> = HashSet::with_capacity(flow.lines.len());
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     for (index, line) in flow.lines.iter_mut().enumerate() {
         let where_label = format!("lines[{index}]");
+        if !line_ids.insert(line.id.clone()) {
+            return Err(FlowError::Validation(format!(
+                "{where_label} duplicates line id \"{}\"",
+                line.id
+            )));
+        }
         line.from.at =
             check_finite(line.from.at, &format!("{where_label}.from.at"))?.clamp(0.0, 1.0);
         line.to.at = check_finite(line.to.at, &format!("{where_label}.to.at"))?.clamp(0.0, 1.0);
@@ -94,6 +118,11 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         }
     }
 
+    debug_assert!(
+        flow.check_invariants().is_ok(),
+        "parsed flow violated invariants: {:?}",
+        flow.check_invariants()
+    );
     Ok(flow)
 }
 
