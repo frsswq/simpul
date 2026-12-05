@@ -9,6 +9,8 @@ SKIP_TLA=0
 SKIP_CARGO=0
 RUN_VISIO=0
 VISIO_OUT=""
+RUN_DRAWIO=0
+DRAWIO_OUT=""
 
 while (( $# > 0 )); do
     case "$1" in
@@ -24,8 +26,18 @@ while (( $# > 0 )); do
             VISIO_OUT="$1"
             RUN_VISIO=1
             ;;
+        --drawio) RUN_DRAWIO=1 ;;
+        --drawio-out)
+            shift
+            if (( $# == 0 )); then
+                echo "Missing directory argument for --drawio-out" >&2
+                exit 2
+            fi
+            DRAWIO_OUT="$1"
+            RUN_DRAWIO=1
+            ;;
         -h|--help)
-            echo "Usage: scripts/guardrails.sh [--skip-tla] [--skip-cargo] [--visio] [--visio-out <dir>]"
+            echo "Usage: scripts/guardrails.sh [--skip-tla] [--skip-cargo] [--visio] [--visio-out <dir>] [--drawio] [--drawio-out <dir>]"
             exit 0
             ;;
         *)
@@ -328,6 +340,31 @@ if (( SKIP_CARGO == 0 )); then
                             Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
                         }
                     " < /dev/null || true
+                    fail=1
+                fi
+            done
+        fi
+    fi
+
+    if (( RUN_DRAWIO == 1 && fail == 0 )); then
+        echo "[draw.io] Running draw.io CLI SVG verification on exported .drawio files..."
+        if ! command -v python3 >/dev/null 2>&1; then
+            echo "FAIL: --drawio requires python3." >&2
+            fail=1
+        else
+            if [[ -n "$DRAWIO_OUT" ]]; then
+                mkdir -p "$DRAWIO_OUT"
+            fi
+            for fixture in sample stress; do
+                drawio_args=("$tmp_out/${fixture}.drawio")
+                if [[ "$fixture" == "stress" ]]; then
+                    drawio_args+=(--expect-jump-arc)
+                fi
+                if [[ -n "$DRAWIO_OUT" ]]; then
+                    drawio_args+=(--export-png "$DRAWIO_OUT/${fixture}_drawio.png")
+                fi
+                if ! python3 "$ROOT/scripts/verify_drawio.py" "${drawio_args[@]}"; then
+                    echo "FAIL: draw.io CLI check failed for ${fixture}.drawio." >&2
                     fail=1
                 fi
             done
