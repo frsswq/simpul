@@ -18,8 +18,9 @@ use super::VsdxError;
 pub use super::geometry::{Align, Margins, ShapeStyle};
 use super::geometry::{
     RowKind, label_point_inches, padded_path, write_box_geometry, write_common_style,
-    write_connections, write_paragraph, write_properties, write_text_block, write_text_elem,
-    write_text_style, write_user_row,
+    write_connections, write_inh_box_geometry, write_inh_text_box, write_master_step_geometry,
+    write_paragraph, write_properties, write_text_block, write_text_elem, write_text_style,
+    write_user_row,
 };
 use super::package::{MasterInfo, XmlWriter, num, write_cell_num, write_cell_str};
 
@@ -108,13 +109,15 @@ impl PageWriter {
                 write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
                 write_cell_str(w, "Relationships", "0", Some(relationships))?;
 
+                let title_h_s = num(title_h);
                 w.create_element("Section")
                     .with_attribute(("N", "User"))
                     .write_inner_content(|w| {
                         write_user_row(w, "numLanes", &num_lanes.to_string(), None, None)?;
+                        write_user_row(w, "visHeadingHeight", &title_h_s, Some("IN"), Some("Inh"))?;
                         write_user_row(w, "visShowTitle", "1", None, None)?;
                         write_user_row(w, "visShowPhase", "0", None, None)?;
-                        write_user_row(w, "visMargins", "0.25", Some("IN"), None)?;
+                        write_user_row(w, "visMargins", "0", Some("IN"), None)?;
                         write_user_row(w, "msvSDContainerLocked", "0", Some("BOOL"), None)?;
                         Ok(())
                     })?;
@@ -129,10 +132,17 @@ impl PageWriter {
                             ("MasterShape", "6"),
                         ])
                         .write_inner_content(|w| {
+                            write_cell_num(w, "PinX", width / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "PinY", height / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "Width", width, Some("Inh"))?;
+                            write_cell_num(w, "Height", height, Some("Inh"))?;
+                            write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
                             write_cell_str(w, "FillForegnd", PAPER, None)?;
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                            write_inh_box_geometry(w, width, height)?;
                             Ok(())
                         })?;
                     let title_style = ShapeStyle {
@@ -153,14 +163,21 @@ impl PageWriter {
                             ("MasterShape", "7"),
                         ])
                         .write_inner_content(|w| {
-                            write_cell_num(w, "Height", title_h, Some("No Formula"))?;
+                            write_cell_num(w, "PinX", width / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "PinY", height - title_h / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "Width", width, Some("Inh"))?;
+                            write_cell_num(w, "Height", title_h, None)?;
+                            write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "LocPinY", title_h / 2.0, Some("Inh"))?;
                             write_cell_str(w, "FillForegnd", PAPER, None)?;
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
                             write_text_block(w, &title_style)?;
+                            write_inh_text_box(w, width / 2.0, title_h / 2.0, width, title_h)?;
                             write_text_style(w, TITLE_FONT, TITLE_FONT_SIZE, true, INK)?;
                             write_paragraph(w, Align::Center)?;
+                            write_inh_box_geometry(w, width, title_h)?;
                             write_text_elem(w, Some(title))?;
                             Ok(())
                         })?;
@@ -211,6 +228,7 @@ impl PageWriter {
                         write_user_row(w, "visHeadingHeight", &heading_h, Some("IN"), None)?;
                         Ok(())
                     })?;
+                write_inh_box_geometry(w, width, height)?;
                 Ok(())
             })?;
         Ok(())
@@ -286,10 +304,17 @@ impl PageWriter {
                             ("MasterShape", "6"),
                         ])
                         .write_inner_content(|w| {
+                            write_cell_num(w, "PinX", width / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "PinY", height / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "Width", width, Some("Inh"))?;
+                            write_cell_num(w, "Height", height, Some("Inh"))?;
+                            write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
                             write_cell_str(w, "FillForegnd", PAPER, None)?;
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                            write_inh_box_geometry(w, width, height)?;
                             Ok(())
                         })?;
                     w.create_element("Shape")
@@ -299,13 +324,20 @@ impl PageWriter {
                             ("MasterShape", "7"),
                         ])
                         .write_inner_content(|w| {
+                            write_cell_num(w, "PinX", header_h / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "PinY", height / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "Width", height, Some("Inh"))?;
                             write_cell_num(w, "Height", header_h, Some(&heading_formula))?;
+                            write_cell_num(w, "LocPinX", height / 2.0, Some("Inh"))?;
+                            write_cell_num(w, "LocPinY", header_h / 2.0, Some("Inh"))?;
                             write_cell_str(w, "FillForegnd", PAPER, None)?;
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                            write_inh_text_box(w, height / 2.0, header_h / 2.0, height, header_h)?;
                             write_text_style(w, LANE_FONT, LANE_FONT_SIZE, true, INK)?;
                             write_paragraph(w, Align::Center)?;
+                            write_inh_box_geometry(w, height, header_h)?;
                             write_text_elem(w, Some(lane_name))?;
                             Ok(())
                         })?;
@@ -342,8 +374,8 @@ impl PageWriter {
             .write_inner_content(|w| {
                 write_cell_num(w, "PinX", pin_x, None)?;
                 write_cell_num(w, "PinY", pin_y, None)?;
-                write_cell_num(w, "Width", width, Some("No Formula"))?;
-                write_cell_num(w, "Height", height, Some("No Formula"))?;
+                write_cell_num(w, "Width", width, None)?;
+                write_cell_num(w, "Height", height, None)?;
                 write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
                 write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
                 write_cell_str(w, "LayerMember", "0", None)?;
@@ -353,6 +385,7 @@ impl PageWriter {
                 }
                 write_connections(w, rect, width, height, style.connections)?;
                 write_properties(w, style.props)?;
+                write_master_step_geometry(w, &master.name_u, width, height)?;
                 write_text_elem(w, style.text)?;
                 Ok(())
             })?;

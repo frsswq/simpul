@@ -217,6 +217,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     }
 
     // 1. Emit CFF Container with diagram-level custom properties.
+    // Match the CFF title band height to `first_lane_y` so the title sits flush over `Swimlane List`.
+    let first_lane_y = frame.lanes.first().map_or(frame.title.height, |l| l.rect.y);
+    let header_logo_rect = Rect::new(frame.logo.x, frame.logo.y, frame.logo.width, first_lane_y);
+    let header_code_rect = Rect::new(frame.code.x, frame.code.y, frame.code.width, first_lane_y);
     let cff_rel = format!("SUM(DEPENDSON(1,Sheet.{list_id}!SheetRef()))");
     let mut cff_prop_storage: Vec<(String, String)> = vec![
         ("SimpulFlowId".to_owned(), flow.id.clone()),
@@ -238,7 +242,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         cff_title_id,
         &cff_master,
         Rect::new(0.0, 0.0, frame.width, frame.height),
-        frame.title.height,
+        first_lane_y,
         title,
         frame.lanes.len(),
         Margins {
@@ -251,7 +255,6 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     )?;
 
     // 2. Emit Swimlane List.
-    let first_lane_y = frame.lanes.first().map_or(frame.title.height, |l| l.rect.y);
     let total_lanes_h: f64 = frame.lanes.iter().map(|l| l.rect.height).sum();
     let ordered_lane_sheets: Vec<usize> = lane_ids.iter().map(|(id, _, _)| *id).collect();
     let mut list_clauses = Vec::new();
@@ -297,7 +300,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     // 4. Emit header logo box, vector logo, and code box inside the CFF title header area.
     page.box_shape(
         logo_box_id,
-        frame.logo,
+        header_logo_rect,
         ShapeStyle {
             fill: None,
             line: Some(FRAME_LINE),
@@ -308,12 +311,12 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     )?;
     page.logo(
         logo_id,
-        logo_place(frame.logo, &template.logo),
+        logo_place(header_logo_rect, &template.logo),
         &template.logo,
     )?;
     page.box_shape(
         code_id,
-        frame.code,
+        header_code_rect,
         ShapeStyle {
             fill: None,
             line: None,

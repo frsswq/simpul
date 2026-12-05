@@ -92,6 +92,274 @@ pub fn padded_path(points: &[Point], rows: usize) -> Vec<Point> {
     padded
 }
 
+/// Write evaluated `Geometry IX="0"` rows for a rectangular master shape/subshape (`F="Inh"`).
+pub fn write_inh_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std::io::Result<()> {
+    const CORNERS: [(RowKind, f64, f64); 5] = [
+        (RowKind::Move, 0.0, 0.0),
+        (RowKind::Line, 1.0, 0.0),
+        (RowKind::Line, 1.0, 1.0),
+        (RowKind::Line, 0.0, 1.0),
+        (RowKind::Line, 0.0, 0.0),
+    ];
+    w.create_element("Section")
+        .with_attributes([("N", "Geometry"), ("IX", "0")])
+        .write_inner_content(|w| {
+            for (index, (kind, vx, vy)) in CORNERS.iter().enumerate() {
+                let row_ix = (index + 1).to_string();
+                w.create_element("Row")
+                    .with_attributes([("T", kind.as_str()), ("IX", row_ix.as_str())])
+                    .write_inner_content(|w| {
+                        write_cell_num(w, "X", vx * width, Some("Inh"))?;
+                        write_cell_num(w, "Y", vy * height, Some("Inh"))?;
+                        Ok(())
+                    })?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+/// Write evaluated `TxtPin*` / `TxtWidth` / `TxtHeight` / `TxtLocPin*` cells (`F="Inh"`).
+pub fn write_inh_text_box(
+    w: &mut XmlWriter,
+    pin_x: f64,
+    pin_y: f64,
+    txt_w: f64,
+    txt_h: f64,
+) -> std::io::Result<()> {
+    write_cell_num(w, "TxtPinX", pin_x, Some("Inh"))?;
+    write_cell_num(w, "TxtPinY", pin_y, Some("Inh"))?;
+    write_cell_num(w, "TxtWidth", txt_w, Some("Inh"))?;
+    write_cell_num(w, "TxtHeight", txt_h, Some("Inh"))?;
+    write_cell_num(w, "TxtLocPinX", txt_w / 2.0, Some("Inh"))?;
+    write_cell_num(w, "TxtLocPinY", txt_h / 2.0, Some("Inh"))?;
+    Ok(())
+}
+
+/// Write evaluated cached `Txt*`, `Scratch`, and `Geometry` sections (`F="Inh"`) for a resized
+/// Visio flowchart stencil master so Visio renders exact geometry on open without recalculation.
+pub fn write_master_step_geometry(
+    w: &mut XmlWriter,
+    master_name: &str,
+    width: f64,
+    height: f64,
+) -> std::io::Result<()> {
+    match master_name {
+        "Process" => {
+            write_inh_text_box(w, width / 2.0, height / 2.0, width, height)?;
+            write_inh_box_geometry(w, width, height)?;
+        }
+        "Decision" => {
+            let tw = width * (5.0 / 6.0);
+            let th = height * 0.75;
+            write_inh_text_box(w, width / 2.0, height / 2.0, tw, th)?;
+            let pts = [
+                (RowKind::Move, 0.0, height * 0.5),
+                (RowKind::Line, width * 0.5, height),
+                (RowKind::Line, width, height * 0.5),
+                (RowKind::Line, width * 0.5, 0.0),
+                (RowKind::Line, 0.0, height * 0.5),
+            ];
+            w.create_element("Section")
+                .with_attributes([("N", "Geometry"), ("IX", "0")])
+                .write_inner_content(|w| {
+                    for (index, (kind, x, y)) in pts.iter().enumerate() {
+                        let row_ix = (index + 1).to_string();
+                        w.create_element("Row")
+                            .with_attributes([("T", kind.as_str()), ("IX", row_ix.as_str())])
+                            .write_inner_content(|w| {
+                                write_cell_num(w, "X", *x, Some("Inh"))?;
+                                write_cell_num(w, "Y", *y, Some("Inh"))?;
+                                Ok(())
+                            })?;
+                    }
+                    Ok(())
+                })?;
+        }
+        "Subprocess" => {
+            let inset = (width / 4.0).clamp(0.0, 0.125);
+            write_inh_text_box(
+                w,
+                width / 2.0,
+                height / 2.0,
+                (width - 2.0 * inset).max(0.0),
+                height,
+            )?;
+            w.create_element("Section")
+                .with_attribute(("N", "Scratch"))
+                .write_inner_content(|w| {
+                    w.create_element("Row")
+                        .with_attribute(("IX", "0"))
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "Y", inset, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    Ok(())
+                })?;
+            write_inh_box_geometry(w, width, height)?;
+            for (ix, bar_x) in [("1", inset), ("2", width - inset)] {
+                w.create_element("Section")
+                    .with_attributes([("N", "Geometry"), ("IX", ix)])
+                    .write_inner_content(|w| {
+                        w.create_element("Row")
+                            .with_attributes([("T", "MoveTo"), ("IX", "1")])
+                            .write_inner_content(|w| {
+                                write_cell_num(w, "X", bar_x, Some("Inh"))?;
+                                write_cell_num(w, "Y", 0.0, Some("Inh"))?;
+                                Ok(())
+                            })?;
+                        w.create_element("Row")
+                            .with_attributes([("T", "LineTo"), ("IX", "2")])
+                            .write_inner_content(|w| {
+                                write_cell_num(w, "X", bar_x, Some("Inh"))?;
+                                write_cell_num(w, "Y", height, Some("Inh"))?;
+                                Ok(())
+                            })?;
+                        Ok(())
+                    })?;
+            }
+        }
+        "Start/End" => {
+            write_inh_text_box(w, width / 2.0, height / 2.0, width, height)?;
+            let x1 = (height / 2.0).min(width / 4.0);
+            let x2 = width - x1;
+            let d3 = if height > 1e-6 {
+                2.0 * x1 / height
+            } else {
+                1.0
+            };
+            w.create_element("Section")
+                .with_attributes([("N", "Geometry"), ("IX", "0")])
+                .write_inner_content(|w| {
+                    w.create_element("Row")
+                        .with_attributes([("T", "MoveTo"), ("IX", "1")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", x1, Some("Inh"))?;
+                            write_cell_num(w, "Y", 0.0, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "LineTo"), ("IX", "2")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", x2, Some("Inh"))?;
+                            write_cell_num(w, "Y", 0.0, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "3")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", x2, Some("Inh"))?;
+                            write_cell_num(w, "Y", height, Some("Inh"))?;
+                            write_cell_num(w, "A", width, Some("Inh"))?;
+                            write_cell_num(w, "B", height * 0.5, Some("Inh"))?;
+                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "D", d3, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "LineTo"), ("IX", "4")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", x1, Some("Inh"))?;
+                            write_cell_num(w, "Y", height, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "5")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", x1, Some("Inh"))?;
+                            write_cell_num(w, "Y", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "A", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "B", height * 0.5, Some("Inh"))?;
+                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "D", d3, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    Ok(())
+                })?;
+        }
+        "Document" => {
+            let sy = width / 12.0;
+            let sx = (width.min(height) / 8.0).min(sy);
+            write_inh_text_box(
+                w,
+                width / 2.0,
+                height * 0.5 + sx,
+                width,
+                (height - 2.0 * sx).max(0.0),
+            )?;
+            w.create_element("Section")
+                .with_attribute(("N", "Scratch"))
+                .write_inner_content(|w| {
+                    w.create_element("Row")
+                        .with_attribute(("IX", "0"))
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", sx, Some("Inh"))?;
+                            write_cell_num(w, "Y", sy, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    Ok(())
+                })?;
+            w.create_element("Section")
+                .with_attributes([("N", "Geometry"), ("IX", "0")])
+                .write_inner_content(|w| {
+                    w.create_element("Row")
+                        .with_attributes([("T", "MoveTo"), ("IX", "1")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "Y", sx, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "LineTo"), ("IX", "2")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "Y", height, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "LineTo"), ("IX", "3")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", width, Some("Inh"))?;
+                            write_cell_num(w, "Y", height, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "LineTo"), ("IX", "4")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", width, Some("Inh"))?;
+                            write_cell_num(w, "Y", sx, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "5")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", width * 0.5, Some("Inh"))?;
+                            write_cell_num(w, "Y", sx, Some("Inh"))?;
+                            write_cell_num(w, "A", width * 0.75, Some("Inh"))?;
+                            write_cell_num(w, "B", 2.0 * sx, Some("Inh"))?;
+                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "D", 1.0, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    w.create_element("Row")
+                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "6")])
+                        .write_inner_content(|w| {
+                            write_cell_num(w, "X", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "Y", sx, Some("Inh"))?;
+                            write_cell_num(w, "A", width * 0.25, Some("Inh"))?;
+                            write_cell_num(w, "B", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
+                            write_cell_num(w, "D", 1.0, Some("Inh"))?;
+                            Ok(())
+                        })?;
+                    Ok(())
+                })?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Write a standard rectangular `Geometry` section (`0..1` in `Width`/`Height`).
 pub fn write_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std::io::Result<()> {
     const CORNERS: [(RowKind, f64, f64); 5] = [
@@ -286,7 +554,10 @@ pub fn write_properties(w: &mut XmlWriter, props: &[(&str, &str)]) -> std::io::R
                 w.create_element("Row")
                     .with_attribute(("N", *name))
                     .write_inner_content(|w| {
-                        write_cell_str(w, "Value", value, None)?;
+                        w.create_element("Cell")
+                            .with_attributes([("N", "Value"), ("V", *value), ("U", "STR")])
+                            .write_empty()?;
+                        write_cell_num(w, "Type", 0.0, None)?;
                         write_cell_num(w, "Invisible", 1.0, None)?;
                         Ok(())
                     })?;

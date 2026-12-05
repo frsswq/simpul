@@ -54,6 +54,67 @@ try {
         throw "Expected at least $MinConnects connects on page 1, found $connectCount"
     }
 
+    $tol = 0.05
+    $layoutErrors = @()
+
+    function Check-PageGeometry($phase) {
+        foreach ($s in $page.Shapes) {
+            $m = if ($s.Master) { $s.Master.NameU } else { "" }
+            $w = $s.CellsU("Width").ResultIU
+            $h = $s.CellsU("Height").ResultIU
+            if ($m -eq "CFF Container") {
+                $body = $s.Shapes.Item(1)
+                $title = $s.Shapes.Item(2)
+                $bw = $body.CellsU("Width").ResultIU
+                $bh = $body.CellsU("Height").ResultIU
+                $tw = $title.CellsU("Width").ResultIU
+                $ty = $title.CellsU("PinY").ResultIU
+                $th = $title.CellsU("Height").ResultIU
+                if ([Math]::Abs($bw - $w) -gt $tol -or [Math]::Abs($bh - $h) -gt $tol) {
+                    $script:layoutErrors += "[$phase] CFF body ($bw x $bh) != container ($w x $h)"
+                }
+                if ([Math]::Abs($tw - $w) -gt $tol) {
+                    $script:layoutErrors += "[$phase] CFF title width ($tw) != container width ($w)"
+                }
+                if ([Math]::Abs($ty - ($h - $th / 2.0)) -gt $tol) {
+                    $script:layoutErrors += "[$phase] CFF title PinY ($ty) != top ($($h - $th / 2.0))"
+                }
+                $flowId = $s.CellsU("Prop.SimpulFlowId").ResultStr("")
+                if ($flowId -eq "0" -or $flowId -eq "") {
+                    $script:layoutErrors += "[$phase] CFF Prop.SimpulFlowId corrupted: '$flowId'"
+                }
+            } elseif ($m -eq "Swimlane") {
+                $body = $s.Shapes.Item(1)
+                $hdr = $s.Shapes.Item(2)
+                $bw = $body.CellsU("Width").ResultIU
+                $bh = $body.CellsU("Height").ResultIU
+                $hw = $hdr.CellsU("Width").ResultIU
+                $hh = $hdr.CellsU("Height").ResultIU
+                $hpx = $hdr.CellsU("PinX").ResultIU
+                if ([Math]::Abs($bw - $w) -gt $tol -or [Math]::Abs($bh - $h) -gt $tol) {
+                    $script:layoutErrors += "[$phase] Swimlane $($s.ID) body ($bw x $bh) != lane ($w x $h)"
+                }
+                if ([Math]::Abs($hw - $h) -gt $tol) {
+                    $script:layoutErrors += "[$phase] Swimlane $($s.ID) header length ($hw) != lane height ($h)"
+                }
+                if ([Math]::Abs($hpx - $hh / 2.0) -gt $tol) {
+                    $script:layoutErrors += "[$phase] Swimlane $($s.ID) header PinX ($hpx) != headerWidth/2 ($($hh / 2.0))"
+                }
+            } elseif ($m -in @("Process", "Decision", "Subprocess", "Start/End", "Document")) {
+                $l = 0.0; $b = 0.0; $r = 0.0; $t = 0.0
+                # visBBoxExtents (4) measures actual drawn geometry extents, not just Width/Height cells.
+                $s.BoundingBox(4, [ref]$l, [ref]$b, [ref]$r, [ref]$t)
+                $bbw = $r - $l
+                $bbh = $t - $b
+                if ([Math]::Abs($bbw - $w) -gt $tol -or [Math]::Abs($bbh - $h) -gt $tol) {
+                    $script:layoutErrors += "[$phase] Shape $($s.ID) ($m) geometry extents ($bbw x $bbh) != Width/Height ($w x $h)"
+                }
+            }
+        }
+    }
+
+    Check-PageGeometry "on-open"
+
     if ($ExportPngPath -ne "") {
         $destDir = Split-Path -Parent $ExportPngPath
         if ($destDir -and -not (Test-Path -LiteralPath $destDir)) {
@@ -63,6 +124,36 @@ try {
             Remove-Item -LiteralPath $ExportPngPath -Force
         }
         $page.Export($ExportPngPath)
+    }
+
+    # Verify master shapes and containers keep their exact sizes after Visio recalculation.
+    $origSizes = @{}
+    foreach ($s in $page.Shapes) {
+        $m = if ($s.Master) { $s.Master.NameU } else { "" }
+        if ($m -in @("CFF Container", "Swimlane", "Process", "Decision", "Subprocess", "Start/End", "Document")) {
+            $origSizes[$s.ID] = @($s.CellsU("Width").ResultIU, $s.CellsU("Height").ResultIU, $m)
+        }
+    }
+    foreach ($s in $page.Shapes) {
+        $s.CellsU("Width").Trigger()
+        $s.CellsU("Height").Trigger()
+        foreach ($sub in $s.Shapes) {
+            $sub.CellsU("Width").Trigger()
+            $sub.CellsU("Height").Trigger()
+        }
+    }
+    foreach ($id in $origSizes.Keys) {
+        $s = $page.Shapes.ItemFromID($id)
+        $ow = $origSizes[$id][0]; $oh = $origSizes[$id][1]; $m = $origSizes[$id][2]
+        $nw = $s.CellsU("Width").ResultIU; $nh = $s.CellsU("Height").ResultIU
+        if ([Math]::Abs($nw - $ow) -gt $tol -or [Math]::Abs($nh - $oh) -gt $tol) {
+            $layoutErrors += "[post-recalc] Shape $id ($m) resized from ($ow x $oh) to ($nw x $nh)"
+        }
+    }
+    Check-PageGeometry "post-recalc"
+
+    if ($layoutErrors.Count -gt 0) {
+        throw "Visio layout check failed ($($layoutErrors.Count) errors):`n$($layoutErrors -join "`n")"
     }
 
     Write-Output "Visio COM check PASSED: pages=$pageCount shapes=$shapeCount connects=$connectCount file=$VsdxPath"
