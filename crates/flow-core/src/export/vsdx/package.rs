@@ -252,6 +252,77 @@ pub fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> 
     Ok(parts)
 }
 
+/// Embed a base64-encoded Simpul flowchart payload inside `visio/document.xml` using
+/// Visio's official `<SolutionXML Name="simpul">` extension element.
+pub fn embed_solution_xml(document_xml: &str, encoded_flow: &str) -> Result<Vec<u8>, VsdxError> {
+    let mut reader = Reader::from_str(document_xml);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let mut skip_existing = false;
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e)
+                if e.name().as_ref() == b"SolutionXML"
+                    && attr_string(&e, b"Name").as_deref() == Some("simpul") =>
+            {
+                skip_existing = true;
+            }
+            Event::End(e) if skip_existing && e.name().as_ref() == b"SolutionXML" => {
+                skip_existing = false;
+            }
+            _ if skip_existing => {}
+            Event::End(e) if e.name().as_ref() == b"VisioDocument" => {
+                writer
+                    .create_element("SolutionXML")
+                    .with_attribute(("Name", "simpul"))
+                    .write_inner_content(|w| {
+                        w.create_element("SimpulFlow")
+                            .write_text_content(BytesText::new(encoded_flow))?;
+                        Ok(())
+                    })?;
+                writer.write_event(Event::End(e))?;
+            }
+            other => writer.write_event(other)?,
+        }
+    }
+    Ok(writer.into_inner().into_inner())
+}
+
+/// Extract the base64 payload from `<SolutionXML Name="simpul"><SimpulFlow>...</SimpulFlow></SolutionXML>`.
+pub fn extract_solution_xml(document_xml: &str) -> Result<Option<String>, VsdxError> {
+    let mut reader = Reader::from_str(document_xml);
+    let mut in_solution = false;
+    let mut in_flow = false;
+    let mut payload = String::new();
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e)
+                if e.name().as_ref() == b"SolutionXML"
+                    && attr_string(&e, b"Name").as_deref() == Some("simpul") =>
+            {
+                in_solution = true;
+            }
+            Event::End(e) if in_solution && e.name().as_ref() == b"SolutionXML" => {
+                return Ok((!payload.is_empty()).then_some(payload));
+            }
+            Event::Start(e) if in_solution && e.name().as_ref() == b"SimpulFlow" => {
+                in_flow = true;
+            }
+            Event::End(e) if in_flow && e.name().as_ref() == b"SimpulFlow" => {
+                in_flow = false;
+            }
+            Event::Text(t) if in_flow => {
+                if let Ok(text) = t.decode() {
+                    payload.push_str(&text);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 fn strip_custom_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Cursor::new(Vec::new()));

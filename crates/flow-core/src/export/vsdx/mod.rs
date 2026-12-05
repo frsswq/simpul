@@ -6,6 +6,8 @@ mod page;
 
 use std::collections::HashMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use thiserror::Error;
 
 use crate::geometry::{
@@ -13,6 +15,7 @@ use crate::geometry::{
 };
 use crate::hops::line_hops;
 use crate::model::{End, Flow, Point, Rect, Step};
+use crate::parse::{FlowError, parse_flow_json, write_flow_json};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER,
     LANE_FONT, LANE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE,
@@ -22,7 +25,10 @@ use crate::svg_path::PathError;
 use crate::template::template_for;
 
 use geometry::Outline;
-use package::{clean_package, part_text, read_masters, unzip_parts, update_pages_xml, zip_parts};
+use package::{
+    clean_package, embed_solution_xml, extract_solution_xml, part_text, read_masters, unzip_parts,
+    update_pages_xml, zip_parts,
+};
 use page::{Align, Glue, Margins, PageWriter, ShapeStyle};
 
 const CONNECTOR_MASTER: &str = "Dynamic connector";
@@ -230,7 +236,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 },
             )?;
         }
-        if let Some(ref document) = step.document {
+        if step.kind.allows_document()
+            && let Some(ref document) = step.document
+        {
             page.shape(
                 document_box(step),
                 Outline::Document,
@@ -289,8 +297,37 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let updated_pages = update_pages_xml(&pages_xml, page_width, page_height)?;
     parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
 
+    if let Ok(json) = write_flow_json(flow) {
+        let encoded = STANDARD.encode(json.as_bytes());
+        let doc_xml = part_text(&parts, "visio/document.xml")?;
+        let updated_doc = embed_solution_xml(&doc_xml, &encoded)?;
+        parts.insert("visio/document.xml".to_owned(), updated_doc);
+    }
     let clean = clean_package(parts, title)?;
     zip_parts(&clean)
+}
+
+/// Read a flowchart saved by Simpul from a `.vsdx` archive (`visio/document.xml` `<SolutionXML>`).
+pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
+    let parts = unzip_parts(bytes)
+        .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
+    if let Ok(doc_xml) = part_text(&parts, "visio/document.xml")
+        && let Ok(Some(encoded)) = extract_solution_xml(&doc_xml)
+    {
+        let decoded = STANDARD
+            .decode(encoded.trim().as_bytes())
+            .map_err(|err| FlowError::Validation(format!("corrupt Simpul Visio payload: {err}")))?;
+        let json = String::from_utf8(decoded).map_err(|_| {
+            FlowError::Validation("invalid UTF-8 in Simpul Visio payload".to_owned())
+        })?;
+        return parse_flow_json(&json);
+    }
+    if let Ok(json) = part_text(&parts, "simpul/flow.json") {
+        return parse_flow_json(&json);
+    }
+    Err(FlowError::Validation(
+        "this Visio file does not contain editable Simpul flowchart data".to_owned(),
+    ))
 }
 
 fn same_end(a: &End, b: &End) -> bool {

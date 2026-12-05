@@ -53,7 +53,9 @@ pub const SIDEBAR_BORDER: u32 = 0xD2D0CE;
 
 /// Primary brand action surface (`--primary` / `--primary-foreground` / hover).
 pub const PRIMARY: u32 = 0x2B579A;
+#[allow(dead_code)]
 pub const PRIMARY_FOREGROUND: u32 = 0xFFFFFF;
+#[allow(dead_code)]
 pub const PRIMARY_HOVER: u32 = 0x22467E;
 
 /// Active selection / highlighted control surface (`--accent` / `--accent-foreground`).

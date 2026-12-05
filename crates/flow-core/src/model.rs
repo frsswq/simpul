@@ -107,6 +107,13 @@ impl StepKind {
         }
     }
 
+    /// True when this shape kind may carry an attached document callout.
+    ///
+    /// Start and End terminal shapes do not carry document callouts.
+    pub const fn allows_document(self) -> bool {
+        !matches!(self, Self::Start | Self::End)
+    }
+
     /// Official Microsoft Visio `Basic Flowchart Shapes` master name.
     pub const fn label(self) -> &'static str {
         match self {

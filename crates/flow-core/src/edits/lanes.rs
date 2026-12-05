@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{LANE_BOTTOM_PADDING, new_id, remove_items};
 use crate::edits::ports::reorient_unpinned_lines;
-use crate::geometry::frame_of;
+use crate::geometry::{frame_of, step_visual_bottom};
 use crate::model::{Flow, Lane};
 use crate::style::MIN_LANE_HEIGHT;
 use crate::template::template_for;
@@ -36,15 +36,15 @@ pub fn min_lane_height(flow: &Flow, lane_id: &str) -> f64 {
     let mut required = MIN_LANE_HEIGHT;
     for step in &flow.steps {
         if step.lane == lane_id {
-            let bottom_rel = (step.y + step.height) - lane_box.rect.y + LANE_BOTTOM_PADDING;
+            let bottom_rel = step_visual_bottom(step) - lane_box.rect.y + LANE_BOTTOM_PADDING;
             required = required.max(bottom_rel.ceil());
         }
     }
     required
 }
 
-/// If `step_id` extends past the bottom of its lane, grow that lane's height and shift
-/// lower lanes downward so steps stay cleanly inside their lanes.
+/// If `step_id` (including any attached document callout) extends past the bottom of its lane,
+/// grow that lane's height and shift lower lanes downward so everything stays inside its lane.
 pub(super) fn ensure_lane_fits_step(flow: &Flow, step_id: &str) -> Flow {
     let Some(step) = flow.steps.iter().find(|s| s.id == step_id) else {
         return flow.clone();
@@ -53,7 +53,7 @@ pub(super) fn ensure_lane_fits_step(flow: &Flow, step_id: &str) -> Flow {
     let Some(lane_box) = frame.lanes.iter().find(|l| l.id == step.lane) else {
         return flow.clone();
     };
-    let needed_bottom = step.y + step.height + LANE_BOTTOM_PADDING;
+    let needed_bottom = step_visual_bottom(step) + LANE_BOTTOM_PADDING;
     if needed_bottom <= lane_box.rect.bottom() {
         return flow.clone();
     }

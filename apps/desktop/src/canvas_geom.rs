@@ -1,7 +1,7 @@
 //! Pure geometric hit-testing and direct-manipulation helpers for the canvas.
 
 use flow_core::{
-    Flow, Point, Rect, Side, Step, StepKind, end_point, frame_of, route_all_lines,
+    Flow, Point, Rect, Side, Step, StepKind, document_box, end_point, frame_of, route_all_lines,
     style::{MIN_STEP_HEIGHT, MIN_STEP_WIDTH, SNAP_GRID},
 };
 
@@ -180,12 +180,14 @@ pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> [(StepKin
     out
 }
 
-/// Find the topmost step containing `world_pt`.
+/// Find the topmost step containing `world_pt` (including its attached document callout).
 pub fn hit_step(flow: &Flow, world_pt: Point) -> Option<&Step> {
-    flow.steps
-        .iter()
-        .rev()
-        .find(|step| step.rect().contains(world_pt))
+    flow.steps.iter().rev().find(|step| {
+        step.rect().contains(world_pt)
+            || (step.kind.allows_document()
+                && step.document.is_some()
+                && document_box(step).contains(world_pt))
+    })
 }
 
 /// Hit-test the 8 resize handles of a step.

@@ -65,7 +65,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         if !lane_ids.contains(step.lane.as_str()) {
             step.lane.clone_from(&fallback_lane);
         }
-        if step.document.as_deref() == Some("") {
+        if !step.kind.allows_document() || step.document.as_deref() == Some("") {
             step.document = None;
         }
     }
@@ -129,4 +129,20 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
 /// Serialize a flowchart to pretty-printed JSON.
 pub fn write_flow_json(flow: &Flow) -> Result<String, FlowError> {
     Ok(serde_json::to_string_pretty(flow)?)
+}
+
+/// Load a Simpul flowchart from `.vsdx` (default native Visio archive), `.drawio` XML,
+/// or legacy `.json` bytes.
+pub fn load_flow_bytes(bytes: &[u8]) -> Result<Flow, FlowError> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return crate::export::vsdx::read_vsdx(bytes);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        FlowError::Validation("file is not valid UTF-8 or Visio archive".to_owned())
+    })?;
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('<') {
+        return crate::export::drawio::read_drawio(trimmed);
+    }
+    parse_flow_json(trimmed)
 }

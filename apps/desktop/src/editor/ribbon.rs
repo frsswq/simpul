@@ -23,10 +23,10 @@ use super::{
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, BRAND_NAVY, CARD,
     CTRL_RIBBON_LG, CTRL_RIBBON_SM, CTRL_SM, DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_LG,
-    ICON_MD, ICON_SM, MUTED_FOREGROUND, PRIMARY, PRIMARY_FOREGROUND, PRIMARY_HOVER, QAT_HEIGHT,
-    RADIUS_MD, RADIUS_SM, RADIUS_XS, RIBBON_CARD_HEIGHT, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2,
-    SPACE_2_5, SPACE_3, TAB_BAR_HEIGHT, TYPE_CAPTION, TYPE_CONTROL, TYPE_DOC_TITLE,
-    TYPE_RIBBON_ITEM, ribbon_divider, shadow_ribbon_card, typeset,
+    ICON_MD, ICON_SM, MUTED_FOREGROUND, PRIMARY, QAT_HEIGHT, RADIUS_MD, RADIUS_SM, RADIUS_XS,
+    RIBBON_CARD_HEIGHT, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3, TAB_BAR_HEIGHT,
+    TYPE_CAPTION, TYPE_CONTROL, TYPE_DOC_TITLE, TYPE_RIBBON_ITEM, ribbon_divider,
+    shadow_ribbon_card, typeset,
 };
 
 impl FlowchartEditor {
@@ -59,14 +59,12 @@ impl FlowchartEditor {
                     .cloned()
             })
             .unwrap_or_else(|| "Untitled Flowchart".to_owned());
-        let props_open = self.properties_pane().is_expanded();
 
         h_flex()
             .w_full()
             .h(px(QAT_HEIGHT))
             .px(px(SPACE_3))
             .items_center()
-            .justify_between()
             .child(
                 h_flex()
                     .items_center()
@@ -123,76 +121,6 @@ impl FlowchartEditor {
                         div()
                             .pl(px(SPACE_2_5))
                             .child(typeset(TYPE_DOC_TITLE, format!("{doc_label}  -  Simpul"))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_1_5))
-                    .child(
-                        div()
-                            .id("top-toggle-properties")
-                            .h(px(CTRL_SM))
-                            .px(px(SPACE_2_5))
-                            .rounded(px(RADIUS_SM))
-                            .border_1()
-                            .border_color(rgb(if props_open { ACCENT_BORDER } else { BORDER }))
-                            .bg(rgb(if props_open { ACCENT } else { CARD }))
-                            .hover(|s| s.bg(rgb(if props_open { ACCENT } else { HOVER })))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_1_5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.update_chrome(|chrome| chrome.properties_pane.toggle());
-                                cx.notify();
-                            }))
-                            .child(svg_icon(
-                                ICON_SLIDERS,
-                                ICON_SM,
-                                if props_open {
-                                    ACCENT_FOREGROUND
-                                } else {
-                                    FOREGROUND
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .line_height(px(TYPE_CONTROL.line_height))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if props_open {
-                                        ACCENT_FOREGROUND
-                                    } else {
-                                        FOREGROUND
-                                    }))
-                                    .child("Properties"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("top-export-vsdx")
-                            .h(px(CTRL_SM))
-                            .px(px(SPACE_2_5))
-                            .rounded(px(RADIUS_SM))
-                            .bg(rgb(PRIMARY))
-                            .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_1_5))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.action_export_vsdx(&ExportVsdx, window, cx);
-                            }))
-                            .child(svg_icon(ICON_EXPORT, ICON_SM, PRIMARY_FOREGROUND))
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .line_height(px(TYPE_CONTROL.line_height))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(PRIMARY_FOREGROUND))
-                                    .child("Export .vsdx"),
-                            ),
                     ),
             )
     }

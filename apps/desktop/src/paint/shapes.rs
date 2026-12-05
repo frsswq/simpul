@@ -144,8 +144,10 @@ pub(super) fn paint_step(
         }
     }
 
-    // Document overlay (88 x 50 wavy-bottom sheet at bottom-right, Rule B5)
-    if let Some(ref doc_text) = step.document {
+    // Document overlay (88 x 50 wavy-bottom sheet at bottom-right; disallowed on Start/End)
+    if step.kind.allows_document()
+        && let Some(ref doc_text) = step.document
+    {
         let doc = document_box(step);
         paint_document_shape(viewport, camera, doc, window);
         let text_rect = Rect::new(

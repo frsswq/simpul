@@ -5,13 +5,15 @@ use std::io::Cursor;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use quick_xml::Writer;
+use quick_xml::events::Event;
+use quick_xml::{Reader, Writer, XmlVersion};
 
 use crate::geometry::{
     document_box, frame_of, logo_place, route_all_lines, shows_number, step_by_id,
 };
 use crate::logo::{Logo, logo_svg};
 use crate::model::{Flow, Point, Side, StepKind};
+use crate::parse::{FlowError, parse_flow_json, write_flow_json};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
@@ -115,10 +117,14 @@ pub fn write_drawio(flow: &Flow) -> String {
         .map_or("", String::as_str);
     let diagram_name = if title.is_empty() { "Flowchart" } else { title };
 
+    let encoded_flow = write_flow_json(flow)
+        .ok()
+        .map_or_default(|json| STANDARD.encode(json.as_bytes()));
+
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     if writer
         .create_element("mxfile")
-        .with_attribute(("host", "simpul"))
+        .with_attributes([("host", "simpul"), ("simpul", encoded_flow.as_str())])
         .write_inner_content(|w| {
             w.create_element("diagram")
                 .with_attributes([("id", flow.id.as_str()), ("name", diagram_name)])
@@ -259,7 +265,9 @@ pub fn write_drawio(flow: &Flow) -> String {
                                             14.0,
                                         )?;
                                     }
-                                    if let Some(ref document) = step.document {
+                                    if step.kind.allows_document()
+                                        && let Some(ref document) = step.document
+                                    {
                                         let doc = document_box(step);
                                         write_vertex(
                                             w,
@@ -392,4 +400,43 @@ fn num(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
     let normalized = if rounded == 0.0 { 0.0 } else { rounded };
     format!("{normalized}")
+}
+
+/// Read a flowchart saved by Simpul from a `.drawio` XML file (`<mxfile simpul="...">`).
+pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e) | Event::Empty(e)) if e.name().as_ref() == b"mxfile" => {
+                for attr in e.attributes().flatten() {
+                    if attr.key.as_ref() == b"simpul" {
+                        let encoded =
+                            attr.normalized_value(XmlVersion::Implicit1_0)
+                                .map_err(|err| {
+                                    FlowError::Validation(format!(
+                                        "invalid draw.io attribute: {err}"
+                                    ))
+                                })?;
+                        let decoded = STANDARD.decode(encoded.as_bytes()).map_err(|err| {
+                            FlowError::Validation(format!("corrupt Simpul draw.io payload: {err}"))
+                        })?;
+                        let json = String::from_utf8(decoded).map_err(|_| {
+                            FlowError::Validation("invalid UTF-8 in draw.io payload".to_owned())
+                        })?;
+                        return parse_flow_json(&json);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(FlowError::Validation(format!(
+                    "could not parse draw.io XML: {err}"
+                )));
+            }
+        }
+    }
+    Err(FlowError::Validation(
+        "this draw.io file does not contain editable Simpul flowchart data".to_owned(),
+    ))
 }

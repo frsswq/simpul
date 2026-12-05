@@ -1,8 +1,8 @@
 //! Async file open, save, and `.drawio` / `.vsdx` export actions.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use flow_core::{parse_flow_json, template_for, write_drawio, write_flow_json, write_vsdx};
+use flow_core::{Flow, load_flow_bytes, template_for, write_drawio, write_flow_json, write_vsdx};
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
 
@@ -55,8 +55,8 @@ impl FlowchartEditor {
                         });
                         return;
                     };
-                    match std::fs::read_to_string(&path) {
-                        Ok(content) => match parse_flow_json(&content) {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => match load_flow_bytes(&bytes) {
                             Ok(flow) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.complete_open_flow(request_id, path.clone(), flow, cx);
@@ -165,8 +165,20 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         let flow = self.flow().clone();
+        if let Some(existing_path) = self.current_file.clone() {
+            match write_flow_to_path(&flow, &existing_path) {
+                Ok(()) => {
+                    self.set_status(format!("Saved {}", existing_path.display()), false, cx);
+                }
+                Err(err) => {
+                    self.set_status(format!("Failed to save flowchart: {err}"), true, cx);
+                }
+            }
+            return;
+        }
+
         let dir = self.default_dialog_dir();
-        let suggested = format!("{}.json", self.suggested_file_stem());
+        let suggested = format!("{}.vsdx", self.suggested_file_stem());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |weak, cx| {
             let Ok(result) = rx.await else {
@@ -175,12 +187,9 @@ impl FlowchartEditor {
             match result {
                 Ok(Some(mut path)) => {
                     if path.extension().is_none() {
-                        path.set_extension("json");
+                        path.set_extension("vsdx");
                     }
-                    match write_flow_json(&flow).and_then(|json| {
-                        std::fs::write(&path, json)
-                            .map_err(|e| flow_core::FlowError::Validation(e.to_string()))
-                    }) {
+                    match write_flow_to_path(&flow, &path) {
                         Ok(()) => {
                             let _ = weak.update(cx, |this, cx| {
                                 this.current_file = Some(path.clone());
@@ -332,33 +341,66 @@ impl FlowchartEditor {
     }
 
     fn suggested_file_stem(&self) -> String {
+        if let Some(stem) = self
+            .current_file
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return stem.to_owned();
+        }
         let template = template_for(&self.flow().template);
         let raw = self
             .flow()
             .fields
-            .get(template.code_field)
+            .get(template.title_field)
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 self.flow()
                     .fields
-                    .get(template.title_field)
+                    .get(template.code_field)
                     .filter(|s| !s.trim().is_empty())
             })
-            .map_or("flowchart", String::as_str);
+            .map_or("Flowchart", String::as_str);
         let clean: String = raw
+            .trim()
             .chars()
             .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                    c
-                } else {
+                if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    || c.is_control()
+                {
                     '-'
+                } else {
+                    c
                 }
             })
             .collect();
         if clean.is_empty() {
-            "flowchart".to_owned()
+            "Flowchart".to_owned()
         } else {
             clean
+        }
+    }
+}
+
+fn write_flow_to_path(flow: &Flow, path: &Path) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("drawio") => {
+            let xml = write_drawio(flow);
+            std::fs::write(path, xml).map_err(|e| e.to_string())
+        }
+        Some("json") => {
+            let json = write_flow_json(flow).map_err(|e| e.to_string())?;
+            std::fs::write(path, json).map_err(|e| e.to_string())
+        }
+        _ => {
+            let bytes = write_vsdx(flow).map_err(|e| e.to_string())?;
+            std::fs::write(path, bytes).map_err(|e| e.to_string())
         }
     }
 }

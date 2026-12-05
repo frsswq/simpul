@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    StepKind, add_lane, move_lane, remove_items, remove_lane, unpin, update_step_kind,
+    StepKind, add_lane, move_lane, remove_items, remove_lane, shows_number, toggle_step_number,
+    unpin, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -23,7 +24,7 @@ use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, CTRL_MD, CTRL_SM,
     DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_MD, ICON_SM, ICON_STENCIL, MUTED_FOREGROUND,
     PANE_HEADER_HEIGHT, PROPERTIES_PANE_WIDTH, RADIUS_XS, SIDEBAR, SIDEBAR_BORDER, SPACE_1,
-    SPACE_1_5, SPACE_2, SPACE_3, SPACE_3_5, TYPE_PANE_TITLE, field_label, section_heading, typeset,
+    SPACE_2, SPACE_3, SPACE_3_5, TYPE_PANE_TITLE, field_label, section_heading, typeset,
 };
 
 impl FlowchartEditor {
@@ -86,7 +87,7 @@ impl FlowchartEditor {
                 }),
             ));
 
-            let step_section = v_flex()
+            let mut step_section = v_flex()
                 .gap(px(SPACE_2))
                 .pb(px(SPACE_3))
                 .border_b_1()
@@ -142,11 +143,56 @@ impl FlowchartEditor {
                     }),
                 ))
                 .child(field_label("Shape Text"))
-                .child(Textarea::new(&self.step_text_input).small())
-                .child(field_label("Shape Number"))
-                .child(Input::new(&self.step_number_input).small())
-                .child(field_label("Document Callout"))
-                .child(Input::new(&self.step_doc_input).small());
+                .child(Textarea::new(&self.step_text_input).small());
+
+            if step.kind.allows_document() {
+                let has_number = shows_number(&step);
+                let toggle_sid = step_id.clone();
+                step_section = step_section.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(field_label("Shape Number"))
+                        .child(
+                            div()
+                                .id("btn-toggle-step-number")
+                                .h(px(20.0))
+                                .px(px(SPACE_2))
+                                .rounded(px(RADIUS_XS))
+                                .border_1()
+                                .border_color(rgb(if has_number { ACCENT_BORDER } else { BORDER }))
+                                .bg(rgb(if has_number { ACCENT } else { CARD }))
+                                .hover(move |s| s.bg(rgb(if has_number { ACCENT } else { HOVER })))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| toggle_step_number(f, &toggle_sid),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(if has_number {
+                                            ACCENT_FOREGROUND
+                                        } else {
+                                            MUTED_FOREGROUND
+                                        }))
+                                        .child(if has_number { "On" } else { "Off" }),
+                                ),
+                        ),
+                );
+                if has_number {
+                    step_section = step_section.child(Input::new(&self.step_number_input).small());
+                }
+                step_section = step_section
+                    .child(field_label("Document Callout"))
+                    .child(Input::new(&self.step_doc_input).small());
+            }
 
             body = body.child(step_section);
         } else if let Some(line) = selected_line {
@@ -221,16 +267,14 @@ impl FlowchartEditor {
                 .pb(px(SPACE_3))
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
-                .child(section_heading("Document"))
+                .child(section_heading("Header"))
                 .child(field_label("Title"))
                 .child(Input::new(&self.title_input).small())
                 .child(field_label("Code"))
-                .child(Input::new(&self.code_input).small())
-                .child(field_label("Version"))
-                .child(Input::new(&self.version_input).small()),
+                .child(Input::new(&self.code_input).small()),
         );
 
-        let mut lanes_section = v_flex().gap(px(SPACE_1_5)).child(
+        let mut lanes_section = v_flex().gap(px(SPACE_1)).child(
             h_flex()
                 .w_full()
                 .items_center()
@@ -254,8 +298,9 @@ impl FlowchartEditor {
                     .w_full()
                     .gap(px(SPACE_1))
                     .items_center()
-                    .px(px(if is_sel { SPACE_1 } else { 0.0 }))
-                    .py(px(if is_sel { 2.0 } else { 0.0 }))
+                    .mx(px(-SPACE_1))
+                    .px(px(SPACE_1))
+                    .py(px(2.0))
                     .rounded(px(RADIUS_XS))
                     .bg(rgb(if is_sel { ACCENT } else { SIDEBAR }))
                     .child(div().flex_1().child(Input::new(input_state).small()))

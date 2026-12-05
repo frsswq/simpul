@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::logo::Logo;
-use crate::model::{End, Flow, Line, Point, Rect, Side, Step, StepKind};
+use crate::model::{End, Flow, Line, Point, Rect, Side, Step};
 use crate::route::{OccupiedSegment, orthogonal_path, path_through, route_orthogonal_avoiding};
 use crate::template::template_for;
 
@@ -125,9 +125,19 @@ pub fn document_box(step: &Step) -> Rect {
     )
 }
 
-/// Only process steps display the top-left number box (Rule B2).
-pub const fn shows_number(step: &Step) -> bool {
-    matches!(step.kind, StepKind::Process)
+/// True when a step displays its top-left number badge (toggleable on Process, Decision, Subprocess).
+pub fn shows_number(step: &Step) -> bool {
+    step.kind.allows_document() && !step.number.trim().is_empty()
+}
+
+/// Visual bottom coordinate of `step`, including its attached document callout when present.
+pub fn step_visual_bottom(step: &Step) -> f64 {
+    let base = step.y + step.height;
+    if step.kind.allows_document() && step.document.is_some() {
+        base.max(document_box(step).bottom())
+    } else {
+        base
+    }
 }
 
 /// Top-left number box (16 x 14 px) of a process step.
@@ -158,7 +168,7 @@ pub fn frame_of(flow: &Flow) -> Frame {
     let mut right = spec.lane_header_width + 400.0;
     for step in &flow.steps {
         right = right.max(step.x + step.width);
-        if step.document.is_some() {
+        if step.kind.allows_document() && step.document.is_some() {
             let doc = document_box(step);
             right = right.max(doc.right());
         }

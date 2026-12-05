@@ -53,19 +53,23 @@ pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>)
     }
 }
 
-/// Highest existing process step number + 1; non-process steps get an empty number (Rule B3).
-fn next_number(flow: &Flow, kind: StepKind) -> String {
-    if kind != StepKind::Process {
-        return String::new();
-    }
+/// Highest existing step number + 1 across all numbered steps.
+fn next_allocated_number(flow: &Flow) -> String {
     let max_num = flow
         .steps
         .iter()
-        .filter(|step| step.kind == StepKind::Process)
         .filter_map(|step| parse_leading_int(&step.number))
         .max()
         .unwrap_or(0);
     (max_num + 1).to_string()
+}
+
+/// Highest existing step number + 1 for new Process steps; other shapes start unnumbered (toggleable).
+fn next_number(flow: &Flow, kind: StepKind) -> String {
+    if kind != StepKind::Process {
+        return String::new();
+    }
+    next_allocated_number(flow)
 }
 
 /// Mimics JavaScript `Number.parseInt(s, 10)` so numbers like "9a" parse as 9.
@@ -143,7 +147,9 @@ pub fn renumber(flow: &Flow) -> Flow {
     let mut numbers: HashMap<&str, String> = HashMap::new();
     let mut counter = 0usize;
     for step in order {
-        if step.kind == StepKind::Process {
+        let should_number = step.kind == StepKind::Process
+            || (step.kind.allows_document() && !step.number.trim().is_empty());
+        if should_number {
             counter += 1;
             numbers.insert(step.id.as_str(), counter.to_string());
         }
@@ -272,11 +278,34 @@ pub fn update_step_number(flow: &Flow, id: &str, number: String) -> Flow {
     out
 }
 
+/// Toggle the number badge on or off for a Process, Decision, or Subprocess shape.
+pub fn toggle_step_number(flow: &Flow, id: &str) -> Flow {
+    let next = next_allocated_number(flow);
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if step.id == id {
+            if !step.kind.allows_document() {
+                step.number.clear();
+            } else if step.number.trim().is_empty() {
+                step.number = next;
+            } else {
+                step.number.clear();
+            }
+            break;
+        }
+    }
+    out
+}
+
 pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
     let mut out = flow.clone();
     for step in &mut out.steps {
         if step.id == id {
             step.kind = kind;
+            if !kind.allows_document() {
+                step.document = None;
+                step.number.clear();
+            }
             break;
         }
     }
@@ -288,11 +317,15 @@ pub fn set_document(flow: &Flow, id: &str, document: Option<String>) -> Flow {
     let mut out = flow.clone();
     for step in &mut out.steps {
         if step.id == id {
-            step.document = clean;
+            step.document = if step.kind.allows_document() {
+                clean
+            } else {
+                None
+            };
             break;
         }
     }
-    out
+    ensure_lane_fits_step(&out, id)
 }
 
 fn has_step(flow: &Flow, step_id: &str) -> bool {

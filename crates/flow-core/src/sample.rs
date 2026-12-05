@@ -18,7 +18,11 @@ fn make_step(
     let (width, height) = kind.default_size();
     Step {
         id: id.to_owned(),
-        number: id.to_owned(),
+        number: if kind == StepKind::Process {
+            id.to_owned()
+        } else {
+            String::new()
+        },
         kind,
         text: text.to_owned(),
         lane: format!("l{lane}"),

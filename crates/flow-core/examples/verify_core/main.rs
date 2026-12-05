@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use flow_core::svg_path::path_polygons;
 use flow_core::{
     End, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind, add_lane, add_line,
-    add_step, connect_toward, frame_of, insert_lane_at, line_hops, move_lane, move_step, new_flow,
-    path_through, quick_add, reconnect_line, remove_items, remove_lane, renumber, reorder_lane,
-    resize_lane, resize_step, route_orthogonal_avoiding, sample_flow, set_bends, simplify,
-    svg_path_with_hops, unpin,
+    add_step, connect_toward, document_box, frame_of, insert_lane_at, line_hops, load_flow_bytes,
+    move_lane, move_step, new_flow, path_through, quick_add, reconnect_line, remove_items,
+    remove_lane, renumber, reorder_lane, resize_lane, resize_step, route_orthogonal_avoiding,
+    sample_flow, set_bends, set_document, shows_number, simplify, svg_path_with_hops,
+    toggle_step_number, unpin, update_step_kind, write_drawio, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -323,6 +324,93 @@ fn verify_edits_and_history() -> Result<(), String> {
             "expected dynamic glue Bottom -> Top after moving below source, got {:?} -> {:?}",
             ab.from.side, ab.to.side
         ),
+    )?;
+
+    // Verify Start/End shapes cannot carry a document callout, and switching to Start/End clears it.
+    let no_doc_start = set_document(&dyn_flow, &id_a, Some("Should Not Attach".to_owned()));
+    check(
+        no_doc_start
+            .steps
+            .iter()
+            .find(|s| s.id == id_a)
+            .is_some_and(|s| s.document.is_none()),
+        "Start shape unexpectedly accepted a document callout",
+    )?;
+    let with_doc_proc = set_document(&dyn_flow, &id_b, Some("Spec Sheet".to_owned()));
+    // Verify the lane grew to keep the attached document callout inside its swimlane.
+    let doc_frame = frame_of(&with_doc_proc);
+    let doc_step = with_doc_proc
+        .steps
+        .iter()
+        .find(|s| s.id == id_b)
+        .ok_or_else(|| "missing doc step".to_owned())?;
+    let doc_lane = doc_frame
+        .lanes
+        .iter()
+        .find(|l| l.id == doc_step.lane)
+        .ok_or_else(|| "missing doc lane".to_owned())?;
+    check(
+        document_box(doc_step).bottom() <= doc_lane.rect.bottom(),
+        "lane did not expand to fit attached document callout",
+    )?;
+
+    // Verify Decision numbering can be toggled on and off cleanly.
+    let (dec_flow, dec_id) = add_step(&dyn_flow, StepKind::Decision, Point::new(420.0, 200.0));
+    let dec_default = dec_flow
+        .steps
+        .iter()
+        .find(|s| s.id == dec_id)
+        .ok_or_else(|| "missing decision step".to_owned())?;
+    check(
+        !shows_number(dec_default),
+        "new Decision shape should start unnumbered",
+    )?;
+    let dec_on = toggle_step_number(&dec_flow, &dec_id);
+    let dec_step_on = dec_on
+        .steps
+        .iter()
+        .find(|s| s.id == dec_id)
+        .ok_or_else(|| "missing toggled-on decision step".to_owned())?;
+    check(
+        shows_number(dec_step_on),
+        "toggle_step_number ON did not enable Decision numbering",
+    )?;
+    let dec_off = toggle_step_number(&dec_on, &dec_id);
+    let dec_step_off = dec_off
+        .steps
+        .iter()
+        .find(|s| s.id == dec_id)
+        .ok_or_else(|| "missing toggled-off decision step".to_owned())?;
+    check(
+        !shows_number(dec_step_off),
+        "toggle_step_number OFF did not disable Decision numbering",
+    )?;
+
+    let switched_to_end = update_step_kind(&with_doc_proc, &id_b, StepKind::End);
+    check(
+        switched_to_end
+            .steps
+            .iter()
+            .find(|s| s.id == id_b)
+            .is_some_and(|s| s.document.is_none() && s.number.is_empty()),
+        "Switching Process to End did not clear document and number",
+    )?;
+
+    // Verify lossless .vsdx and .drawio round-trip via load_flow_bytes.
+    let sample = sample_flow();
+    let vsdx_bytes = write_vsdx(&sample).map_err(|e| format!("write_vsdx failed: {e}"))?;
+    let loaded_vsdx =
+        load_flow_bytes(&vsdx_bytes).map_err(|e| format!("load_flow_bytes(.vsdx) failed: {e}"))?;
+    check(
+        loaded_vsdx == sample,
+        "lossless .vsdx round-trip did not match original flow",
+    )?;
+    let drawio_xml = write_drawio(&sample);
+    let loaded_drawio = load_flow_bytes(drawio_xml.as_bytes())
+        .map_err(|e| format!("load_flow_bytes(.drawio) failed: {e}"))?;
+    check(
+        loaded_drawio == sample,
+        "lossless .drawio round-trip did not match original flow",
     )?;
 
     let reordered = move_lane(&with_lane, 0, 1);

@@ -63,7 +63,6 @@ pub struct FlowchartEditor {
     // Inspector inputs
     title_input: Entity<InputState>,
     code_input: Entity<InputState>,
-    version_input: Entity<InputState>,
     step_text_input: Entity<TextareaState>,
     step_number_input: Entity<InputState>,
     step_doc_input: Entity<InputState>,
@@ -91,7 +90,6 @@ impl FlowchartEditor {
         let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Flowchart title"));
         let code_input = cx.new(|cx| InputState::new(window, cx).placeholder("SOP-01.02.03"));
-        let version_input = cx.new(|cx| InputState::new(window, cx).placeholder("1.0"));
         let step_text_input = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         let step_number_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 1 or 9a"));
@@ -120,12 +118,8 @@ impl FlowchartEditor {
             },
         ));
 
-        // Metadata inputs
-        for (entity, field_key) in [
-            (&title_input, "title"),
-            (&code_input, "code"),
-            (&version_input, "version"),
-        ] {
+        // Header fields
+        for (entity, field_key) in [(&title_input, "title"), (&code_input, "code")] {
             let key = field_key.to_owned();
             subscriptions.push(cx.subscribe_in(
                 entity,
@@ -243,7 +237,6 @@ impl FlowchartEditor {
             inline_editor,
             title_input,
             code_input,
-            version_input,
             step_text_input,
             step_number_input,
             step_doc_input,
@@ -416,7 +409,6 @@ impl FlowchartEditor {
         let flow = self.flow().clone();
         let title = flow.fields.get("title").cloned().unwrap_or_default();
         let code = flow.fields.get("code").cloned().unwrap_or_default();
-        let version = flow.fields.get("version").cloned().unwrap_or_default();
 
         self.title_input.update(cx, |s, cx| {
             if s.value().as_ref() != title {
@@ -426,11 +418,6 @@ impl FlowchartEditor {
         self.code_input.update(cx, |s, cx| {
             if s.value().as_ref() != code {
                 s.set_value(code, window, cx);
-            }
-        });
-        self.version_input.update(cx, |s, cx| {
-            if s.value().as_ref() != version {
-                s.set_value(version, window, cx);
             }
         });
 
