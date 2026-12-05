@@ -11,7 +11,8 @@ use super::{color_paper, rect_to_screen};
 use crate::camera::Camera;
 use crate::theme::{
     BACKGROUND, BORDER, GRID_MAJOR, GRID_MINOR, MUTED_FOREGROUND, PAGE_BORDER, RULER_BG,
-    RULER_THICKNESS, RULER_TICK, TYPE_RULER_LEADING, TYPE_RULER_SIZE, font_features_tabular,
+    RULER_THICKNESS, RULER_TICK, TYPE_RULER_LEADING, TYPE_RULER_SIZE, UI_FONT_FAMILY,
+    font_features_tabular,
 };
 
 const PAGE_MARGIN_WORLD: f64 = 24.0;
@@ -190,7 +191,7 @@ pub(super) fn paint_rulers(
     };
     let label_every_inches: i32 = if px_per_inch_screen < 24.0 { 2 } else { 1 };
     let font = Font {
-        family: SharedString::from("Segoe UI"),
+        family: SharedString::from(UI_FONT_FAMILY),
         features: font_features_tabular(),
         fallbacks: None,
         weight: FontWeight::NORMAL,

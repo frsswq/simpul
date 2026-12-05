@@ -45,6 +45,7 @@ fn bind_shortcuts(cx: &mut gpui::App) {
 fn main() {
     gpui_platform::application().with_assets(Assets).run(|cx| {
         gpui_component::init(cx);
+        theme::register_ui_fonts(cx);
         bind_shortcuts(cx);
 
         let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);

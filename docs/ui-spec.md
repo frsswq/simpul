@@ -56,6 +56,8 @@ Use only named spacing tokens from `crate::theme` for flex gaps and padding:
 
 ## 4. Typeset Typography, Line Height, and OpenType Kerning
 
+Bundle `Inter` v4.1 (SIL OFL 1.1: Regular, Medium, SemiBold, and Bold static TTFs under `crates/flow-app/assets/fonts/`) and register it as `UI_FONT_FAMILY` at startup so chrome typography stays identical across Linux, Windows, and macOS.
+Keep flowchart diagram template fonts (`Georgia`, `Calibri`, `Arial Narrow` in `crates/flow-core/src/style.rs`) separate from app chrome.
 Model typography through named `TypeStyle` tokens (`size`, `line_height`, `weight`, `color`, `tabular_nums`) rendered with `theme::typeset(...)`.
 Enable OpenType kerning and standard ligatures (`kern = 1`, `liga = 1`) on the root chrome container via `font_features_ui()`.
 Enable OpenType kerning and tabular lining numerals (`kern = 1`, `tnum = 1`) via `font_features_tabular()` on every numeric indicator (zoom percentage, page and item counts, and inch ruler ticks) so numbers align cleanly and never jitter.

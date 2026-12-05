@@ -734,6 +734,7 @@ impl Render for FlowchartEditor {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(rgb(crate::theme::PASTEBOARD))
+            .font_family(crate::theme::UI_FONT_FAMILY)
             .font_features(crate::theme::font_features_ui())
             .on_action(cx.listener(Self::action_undo))
             .on_action(cx.listener(Self::action_redo))

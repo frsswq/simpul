@@ -3,12 +3,35 @@
 //! typography with OpenType kerning and tabular numerals, unified control heights, and layered
 //! elevation) with Microsoft Visio's calm desktop workspace aesthetic.
 
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use gpui::{
-    BoxShadow, FontFeatures, FontWeight, IntoElement, ParentElement as _, Styled as _, div, point,
-    px, rgb, rgba,
+    App, BoxShadow, FontFeatures, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
+    point, px, rgb, rgba,
 };
+
+/// Bundled UI sans-serif font family (`Inter` v4.1, SIL OFL 1.1).
+pub const UI_FONT_FAMILY: &str = "Inter";
+
+const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const INTER_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
+
+/// Register bundled Inter weights in GPUI and set `Inter` as the `gpui-component` UI font.
+pub fn register_ui_fonts(cx: &mut App) {
+    let fonts = vec![
+        Cow::Borrowed(INTER_REGULAR),
+        Cow::Borrowed(INTER_MEDIUM),
+        Cow::Borrowed(INTER_SEMIBOLD),
+        Cow::Borrowed(INTER_BOLD),
+    ];
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("Failed to load bundled Inter UI fonts: {err}");
+    }
+    gpui_component::Theme::global_mut(cx).font_family = UI_FONT_FAMILY.into();
+}
 
 // ============================================================================
 // 1. Paired Semantic Color Tokens (shadcn background / foreground convention)
