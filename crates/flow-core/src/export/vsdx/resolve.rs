@@ -109,7 +109,7 @@ pub(super) fn is_swimlane(s: &ResolvedShape<'_>) -> bool {
 pub(super) fn is_structural_chrome(s: &ResolvedShape<'_>) -> bool {
     if matches!(
         s.raw.props.get("SimpulRole").map(String::as_str),
-        Some("logo" | "logo-image" | "code" | "title")
+        Some("logo" | "logo-image" | "code" | "title" | "title-border" | "lane-divider")
     ) {
         return true;
     }
@@ -416,14 +416,19 @@ pub(super) fn compute_frame_offset(
         } else {
             top_y - first_lane.rect.y
         };
+        let base_shift_x = if first_lane.rect.x.abs() < 0.5 {
+            0.0
+        } else {
+            -first_lane.rect.x
+        };
         let min_step_x = step_shapes
             .iter()
-            .map(|s| s.rect.x)
+            .map(|s| s.rect.x + base_shift_x)
             .fold(f64::INFINITY, f64::min);
         let shift_x = if min_step_x.is_finite() && min_step_x < body_min_x {
-            (body_min_x + 32.0) - min_step_x
+            base_shift_x + (body_min_x + 32.0) - min_step_x
         } else {
-            0.0
+            base_shift_x
         };
         (shift_x, shift_y)
     } else {

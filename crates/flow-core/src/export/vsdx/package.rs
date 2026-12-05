@@ -179,6 +179,8 @@ pub fn update_pages_xml(
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     let pw_s = num(page_width);
     let ph_s = num(page_height);
+    let cx_s = num(page_width / 2.0);
+    let cy_s = num(page_height / 2.0);
 
     let jump_cells = [
         ("LineJumpCode", "4"),
@@ -186,7 +188,13 @@ pub fn update_pages_xml(
         ("PageLineJumpDirX", "1"),
         ("PageLineJumpDirY", "2"),
     ];
+    let print_fit_cells = [
+        ("PrintFitOnPages", "1"),
+        ("PrintPagesAcross", "1"),
+        ("PrintPagesDown", "1"),
+    ];
     let has_jump_code = xml_has_cell(xml, "LineJumpCode")?;
+    let has_print_fit = xml_has_cell(xml, "PrintFitOnPages")?;
 
     loop {
         match reader.read_event()? {
@@ -198,6 +206,10 @@ pub fn update_pages_xml(
                     if key == b"NameU" || key == b"Name" {
                         let k = std::str::from_utf8(key).unwrap_or("Name");
                         rebuilt.push_attribute((k, "Flowchart"));
+                    } else if key == b"ViewCenterX" {
+                        rebuilt.push_attribute(("ViewCenterX", cx_s.as_str()));
+                    } else if key == b"ViewCenterY" {
+                        rebuilt.push_attribute(("ViewCenterY", cy_s.as_str()));
                     } else {
                         rebuilt.push_attribute(attr);
                     }
@@ -208,6 +220,11 @@ pub fn update_pages_xml(
                 let cell_name = attr_string(&e, b"N");
                 if cell_name.as_deref() == Some("RouteStyle") && !has_jump_code {
                     for (name, val) in jump_cells {
+                        write_cell_str(&mut writer, name, val, None)?;
+                    }
+                }
+                if cell_name.as_deref() == Some("PrintPageOrientation") && !has_print_fit {
+                    for (name, val) in print_fit_cells {
                         write_cell_str(&mut writer, name, val, None)?;
                     }
                 }
@@ -230,6 +247,54 @@ pub fn update_pages_xml(
                 } else {
                     writer.write_event(Event::Empty(e))?;
                 }
+            }
+            other => writer.write_event(other)?,
+        }
+    }
+    Ok(writer.into_inner().into_inner())
+}
+
+/// Structurally update `visio/windows.xml`: hide print page breaks, enable subtle page grid,
+/// and center the drawing view on `(page_width / 2, page_height / 2)`.
+pub fn update_windows_xml(
+    xml: &str,
+    page_width: f64,
+    page_height: f64,
+) -> Result<Vec<u8>, VsdxError> {
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let cx_s = num(page_width / 2.0);
+    let cy_s = num(page_height / 2.0);
+    let mut replace_text: Option<&'static str> = None;
+
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e) if e.name().as_ref() == b"Window" => {
+                let mut rebuilt = BytesStart::new("Window");
+                for attr in e.attributes().flatten() {
+                    match attr.key.as_ref() {
+                        b"ViewCenterX" => rebuilt.push_attribute(("ViewCenterX", cx_s.as_str())),
+                        b"ViewCenterY" => rebuilt.push_attribute(("ViewCenterY", cy_s.as_str())),
+                        _ => rebuilt.push_attribute(attr),
+                    }
+                }
+                writer.write_event(Event::Start(rebuilt))?;
+            }
+            Event::Start(e) if e.name().as_ref() == b"ShowPageBreaks" => {
+                replace_text = Some("0");
+                writer.write_event(Event::Start(e))?;
+            }
+            Event::Text(t) => {
+                if let Some(val) = replace_text.take() {
+                    writer.write_event(Event::Text(BytesText::new(val)))?;
+                } else {
+                    writer.write_event(Event::Text(t))?;
+                }
+            }
+            Event::End(e) => {
+                replace_text = None;
+                writer.write_event(Event::End(e))?;
             }
             other => writer.write_event(other)?,
         }

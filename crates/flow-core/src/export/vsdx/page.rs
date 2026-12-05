@@ -9,8 +9,8 @@ use quick_xml::events::{BytesDecl, Event};
 use crate::logo::Logo;
 use crate::model::{Point, Rect};
 use crate::style::{
-    FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, PAPER,
-    PX_PER_INCH, STROKE, TITLE_FONT, TITLE_FONT_SIZE,
+    FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE,
+    PAPER, PX_PER_INCH, STROKE, TITLE_FONT, TITLE_FONT_SIZE,
 };
 use crate::svg_path::path_polygons;
 
@@ -44,23 +44,25 @@ pub struct PageWriter {
     shapes_writer: XmlWriter,
     connects: Vec<ConnectRecord>,
     page_height: f64,
+    margin_px: f64,
 }
 
 impl PageWriter {
-    pub fn new(page_height: f64) -> Self {
+    pub fn new(page_height: f64, margin_px: f64) -> Self {
         Self {
             shapes_writer: Writer::new(Cursor::new(Vec::new())),
             connects: Vec::new(),
             page_height,
+            margin_px,
         }
     }
 
-    fn x(px: f64) -> f64 {
-        px / PX_PER_INCH
+    fn x(&self, px: f64) -> f64 {
+        (px + self.margin_px) / PX_PER_INCH
     }
 
     fn y(&self, px: f64) -> f64 {
-        self.page_height - px / PX_PER_INCH
+        self.page_height - (px + self.margin_px) / PX_PER_INCH
     }
 
     /// Emit a native Visio `CFF Container` (`Type="Group"`) with its body and title subshapes.
@@ -81,7 +83,7 @@ impl PageWriter {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
         let title_h = title_height_px / PX_PER_INCH;
-        let pin_x = Self::x(rect.x) + width / 2.0;
+        let pin_x = self.x(rect.x) + width / 2.0;
         let pin_y = self.y(rect.y) - height / 2.0;
         let id_s = id.to_string();
         let body_s = body_sub_id.to_string();
@@ -107,6 +109,7 @@ impl PageWriter {
                 write_cell_num(w, "FillPattern", 1.0, None)?;
                 write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                 write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                write_cell_num(w, "LinePattern", 0.0, None)?;
                 write_cell_str(w, "Relationships", "0", Some(relationships))?;
 
                 let title_h_s = num(title_h);
@@ -142,6 +145,7 @@ impl PageWriter {
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                            write_cell_num(w, "LinePattern", 0.0, None)?;
                             write_inh_box_geometry(w, width, height)?;
                             Ok(())
                         })?;
@@ -173,6 +177,7 @@ impl PageWriter {
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                            write_cell_num(w, "LinePattern", 0.0, None)?;
                             write_text_block(w, &title_style)?;
                             write_inh_text_box(w, width / 2.0, title_h / 2.0, width, title_h)?;
                             write_text_style(w, TITLE_FONT, TITLE_FONT_SIZE, true, INK)?;
@@ -199,7 +204,7 @@ impl PageWriter {
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
-        let pin_x = Self::x(rect.x);
+        let pin_x = self.x(rect.x);
         let pin_y = self.y(rect.y);
         let id_s = id.to_string();
         let heading_h = num(header_width_px / PX_PER_INCH);
@@ -251,7 +256,7 @@ impl PageWriter {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
         let header_h = header_width_px / PX_PER_INCH;
-        let pin_x = Self::x(rect.x) + width / 2.0;
+        let pin_x = self.x(rect.x) + width / 2.0;
         let pin_y = self.y(rect.y) - height / 2.0;
         let id_s = id.to_string();
         let body_s = body_sub_id.to_string();
@@ -278,6 +283,7 @@ impl PageWriter {
                 write_cell_num(w, "FillPattern", 1.0, None)?;
                 write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                 write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                write_cell_num(w, "LinePattern", 1.0, None)?;
                 write_cell_str(w, "Relationships", "0", Some(relationships))?;
 
                 w.create_element("Section")
@@ -314,6 +320,7 @@ impl PageWriter {
                             write_cell_num(w, "FillPattern", 1.0, None)?;
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+                            write_cell_num(w, "LinePattern", 1.0, None)?;
                             write_inh_box_geometry(w, width, height)?;
                             Ok(())
                         })?;
@@ -358,7 +365,7 @@ impl PageWriter {
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
-        let pin_x = Self::x(rect.x) + width / 2.0;
+        let pin_x = self.x(rect.x) + width / 2.0;
         let pin_y = self.y(rect.y) - height / 2.0;
         let id_s = id.to_string();
 
@@ -392,6 +399,75 @@ impl PageWriter {
         Ok(())
     }
 
+    /// Emit a dashed horizontal grey divider line across the top of a swimlane body.
+    pub fn lane_divider(
+        &mut self,
+        id: usize,
+        x_start_px: f64,
+        x_end_px: f64,
+        y_px: f64,
+        relationships: &str,
+    ) -> Result<(), VsdxError> {
+        let bx = self.x(x_start_px);
+        let ex = self.x(x_end_px);
+        let py = self.y(y_px);
+        let width = (ex - bx).max(0.0);
+        let id_s = id.to_string();
+        self.shapes_writer
+            .create_element("Shape")
+            .with_attributes([
+                ("ID", id_s.as_str()),
+                ("Type", "Shape"),
+                ("LineStyle", "3"),
+                ("FillStyle", "3"),
+                ("TextStyle", "3"),
+            ])
+            .write_inner_content(|w| {
+                write_cell_num(w, "PinX", f64::midpoint(bx, ex), None)?;
+                write_cell_num(w, "PinY", py, None)?;
+                write_cell_num(w, "Width", width, None)?;
+                write_cell_num(w, "Height", 0.0, None)?;
+                write_cell_num(w, "LocPinX", width / 2.0, Some("Width*0.5"))?;
+                write_cell_num(w, "LocPinY", 0.0, None)?;
+                write_cell_num(w, "BeginX", bx, None)?;
+                write_cell_num(w, "BeginY", py, None)?;
+                write_cell_num(w, "EndX", ex, None)?;
+                write_cell_num(w, "EndY", py, None)?;
+                write_cell_str(w, "LayerMember", "0", None)?;
+                write_cell_num(w, "FillPattern", 0.0, None)?;
+                write_cell_str(w, "LineColor", LANE_DIVIDER, None)?;
+                write_cell_num(w, "LineWeight", 1.0 / PX_PER_INCH, None)?;
+                write_cell_num(w, "LinePattern", 2.0, None)?;
+                write_cell_str(w, "Relationships", "0", Some(relationships))?;
+                write_properties(w, &[("SimpulRole", "lane-divider")])?;
+                w.create_element("Section")
+                    .with_attributes([("N", "Geometry"), ("IX", "0")])
+                    .write_inner_content(|w| {
+                        write_cell_num(w, "NoFill", 1.0, None)?;
+                        write_cell_num(w, "NoLine", 0.0, None)?;
+                        write_cell_num(w, "NoShow", 0.0, None)?;
+                        write_cell_num(w, "NoSnap", 1.0, None)?;
+                        w.create_element("Row")
+                            .with_attributes([("T", "MoveTo"), ("IX", "1")])
+                            .write_inner_content(|w| {
+                                write_cell_num(w, "X", 0.0, None)?;
+                                write_cell_num(w, "Y", 0.0, None)?;
+                                Ok(())
+                            })?;
+                        w.create_element("Row")
+                            .with_attributes([("T", "LineTo"), ("IX", "2")])
+                            .write_inner_content(|w| {
+                                write_cell_num(w, "X", width, Some("Width"))?;
+                                write_cell_num(w, "Y", 0.0, None)?;
+                                Ok(())
+                            })?;
+                        Ok(())
+                    })?;
+                Ok(())
+            })?;
+        Ok(())
+    }
+
     /// Emit a lightweight rectangular non-master shape (code box, logo border, or step number badge).
     pub fn box_shape(
         &mut self,
@@ -401,7 +477,7 @@ impl PageWriter {
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
-        let pin_x = Self::x(rect.x) + width / 2.0;
+        let pin_x = self.x(rect.x) + width / 2.0;
         let pin_y = self.y(rect.y) - height / 2.0;
         let id_s = id.to_string();
 
@@ -445,7 +521,7 @@ impl PageWriter {
         let height = rect.height / PX_PER_INCH;
         let sx = width / logo.width;
         let sy = height / logo.height;
-        let pin_x = Self::x(rect.x) + width / 2.0;
+        let pin_x = self.x(rect.x) + width / 2.0;
         let pin_y = self.y(rect.y) - height / 2.0;
         let id_s = id.to_string();
 
@@ -524,7 +600,7 @@ impl PageWriter {
         relationships: Option<&str>,
         props: &[(&str, &str)],
     ) -> Result<(), VsdxError> {
-        let page_pt = |pt: Point| Point::new(Self::x(pt.x), self.y(pt.y));
+        let page_pt = |pt: Point| Point::new(self.x(pt.x), self.y(pt.y));
         let raw_points: Vec<Point> = path.iter().copied().map(page_pt).collect();
         let points = padded_path(&raw_points, master.geometry_rows);
         let (Some(&begin), Some(&end)) = (points.first(), points.last()) else {

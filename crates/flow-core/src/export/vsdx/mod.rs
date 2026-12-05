@@ -23,7 +23,8 @@ use crate::svg_path::PathError;
 use crate::template::template_for;
 
 use package::{
-    MasterInfo, clean_package, part_text, read_masters, unzip_parts, update_pages_xml, zip_parts,
+    MasterInfo, clean_package, part_text, read_masters, unzip_parts, update_pages_xml,
+    update_windows_xml, zip_parts,
 };
 use page::{Align, Glue, Margins, PageWriter, ShapeStyle};
 
@@ -36,6 +37,8 @@ const SUBPROCESS_MASTER: &str = "Subprocess";
 const START_END_MASTER: &str = "Start/End";
 const DOCUMENT_MASTER: &str = "Document";
 const CONNECTOR_MASTER: &str = "Dynamic connector";
+/// Outer white page margin around the flowchart frame (matches Simpul canvas `PAGE_MARGIN_WORLD`).
+const PAGE_MARGIN_PX: f64 = 24.0;
 
 /// Clean Visio CFF + Basic Flowchart starter package embedded at compile time.
 pub const STARTER_VSDX: &[u8] = include_bytes!("../../../assets/starter.vsdx");
@@ -120,9 +123,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let connector_master = require_master(&masters, CONNECTOR_MASTER)?.clone();
 
     let frame = frame_of(flow);
-    let page_width = frame.width / PX_PER_INCH;
-    let page_height = frame.height / PX_PER_INCH;
-    let mut page = PageWriter::new(page_height);
+    let page_width = (frame.width + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
+    let page_height = (frame.height + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
+    let mut page = PageWriter::new(page_height, PAGE_MARGIN_PX);
     let template = template_for(&flow.template);
     let title = flow
         .fields
@@ -146,13 +149,14 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let cff_title_id = alloc();
     let list_id = alloc();
 
-    let mut lane_ids: Vec<(usize, usize, usize)> = Vec::with_capacity(frame.lanes.len());
+    let mut lane_ids: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(frame.lanes.len());
     let mut lane_sheet_by_id: HashMap<&str, usize> = HashMap::with_capacity(frame.lanes.len());
     for lane in &frame.lanes {
         let lid = alloc();
         let body_id = alloc();
         let header_id = alloc();
-        lane_ids.push((lid, body_id, header_id));
+        let divider_id = alloc();
+        lane_ids.push((lid, body_id, header_id, divider_id));
         lane_sheet_by_id.insert(lane.id.as_str(), lid);
     }
 
@@ -175,6 +179,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         line_sheet_ids.push(alloc());
     }
 
+    let title_border_id = alloc();
     let logo_box_id = alloc();
     let logo_id = alloc();
     let code_id = alloc();
@@ -182,6 +187,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     // Group members per lane for Visio Swimlane container relationships.
     let mut lane_members: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut all_list_members: Vec<usize> = Vec::new();
+    for &(lid, _, _, divider_id) in &lane_ids {
+        all_list_members.push(divider_id);
+        lane_members.entry(lid).or_default().push(divider_id);
+    }
     for (idx, step) in flow.steps.iter().enumerate() {
         let sid = step_sheet_ids[idx];
         all_list_members.push(sid);
@@ -217,10 +226,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     }
 
     // 1. Emit CFF Container with diagram-level custom properties.
-    // Match the CFF title band height to `first_lane_y` so the title sits flush over `Swimlane List`.
+    // Match the CFF title band height to `first_lane_y` so the native container stays flush over
+    // `Swimlane List`, while bottom text margin + 52px title border render the exact 12px gap.
     let first_lane_y = frame.lanes.first().map_or(frame.title.height, |l| l.rect.y);
-    let header_logo_rect = Rect::new(frame.logo.x, frame.logo.y, frame.logo.width, first_lane_y);
-    let header_code_rect = Rect::new(frame.code.x, frame.code.y, frame.code.width, first_lane_y);
+    let title_gap_px = (first_lane_y - frame.title.height).max(0.0);
     let cff_rel = format!("SUM(DEPENDSON(1,Sheet.{list_id}!SheetRef()))");
     let mut cff_prop_storage: Vec<(String, String)> = vec![
         ("SimpulFlowId".to_owned(), flow.id.clone()),
@@ -248,6 +257,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         Margins {
             left: Some(frame.logo.width + 40.0),
             right: Some(frame.code.width + 40.0),
+            bottom: Some(title_gap_px),
             ..Margins::default()
         },
         &cff_rel,
@@ -256,7 +266,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
 
     // 2. Emit Swimlane List.
     let total_lanes_h: f64 = frame.lanes.iter().map(|l| l.rect.height).sum();
-    let ordered_lane_sheets: Vec<usize> = lane_ids.iter().map(|(id, _, _)| *id).collect();
+    let ordered_lane_sheets: Vec<usize> = lane_ids.iter().map(|(id, _, _, _)| *id).collect();
     let mut list_clauses = Vec::new();
     if !all_list_members.is_empty() {
         list_clauses.push(format!("DEPENDSON(1,{})", sheet_refs(&all_list_members)));
@@ -273,9 +283,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         &list_rel,
     )?;
 
-    // 3. Emit each native Swimlane container.
+    // 3. Emit each native Swimlane container and its dashed grey body divider.
     for (idx, lane) in frame.lanes.iter().enumerate() {
-        let (lid, body_id, header_id) = lane_ids[idx];
+        let (lid, body_id, header_id, divider_id) = lane_ids[idx];
         let mut clauses = vec![format!("DEPENDSON(5,Sheet.{list_id}!SheetRef())")];
         if let Some(members) = lane_members.get(&lid)
             && !members.is_empty()
@@ -295,12 +305,32 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             &lane.name,
             &lane_rel,
         )?;
+        let div_rel =
+            format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lid}!SheetRef()))");
+        page.lane_divider(
+            divider_id,
+            lane.header.right(),
+            lane.rect.right(),
+            lane.rect.y,
+            &div_rel,
+        )?;
     }
 
-    // 4. Emit header logo box, vector logo, and code box inside the CFF title header area.
+    // 4. Emit 52px header border, logo box, vector logo, and code box inside the CFF title band.
+    page.box_shape(
+        title_border_id,
+        frame.title,
+        ShapeStyle {
+            fill: None,
+            line: Some(FRAME_LINE),
+            weight: FRAME_STROKE,
+            props: &[("SimpulRole", "title-border")],
+            ..ShapeStyle::default()
+        },
+    )?;
     page.box_shape(
         logo_box_id,
-        header_logo_rect,
+        frame.logo,
         ShapeStyle {
             fill: None,
             line: Some(FRAME_LINE),
@@ -311,12 +341,12 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     )?;
     page.logo(
         logo_id,
-        logo_place(header_logo_rect, &template.logo),
+        logo_place(frame.logo, &template.logo),
         &template.logo,
     )?;
     page.box_shape(
         code_id,
-        header_code_rect,
+        frame.code,
         ShapeStyle {
             fill: None,
             line: None,
@@ -419,7 +449,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 bid,
                 number_box(step),
                 ShapeStyle {
-                    fill: None,
+                    fill: Some(PAPER),
                     line: Some(INK),
                     weight: STROKE,
                     text: Some(&step.number),
@@ -521,6 +551,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let pages_xml = part_text(&parts, "visio/pages/pages.xml")?;
     let updated_pages = update_pages_xml(&pages_xml, page_width, page_height)?;
     parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
+    if let Ok(windows_xml) = part_text(&parts, "visio/windows.xml") {
+        let updated_windows = update_windows_xml(&windows_xml, page_width, page_height)?;
+        parts.insert("visio/windows.xml".to_owned(), updated_windows);
+    }
 
     let clean = clean_package(parts, title)?;
     zip_parts(&clean)
