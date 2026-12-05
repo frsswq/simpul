@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use super::FlowchartEditor;
-use super::state::EditorMode;
+use super::state::{EditorMode, HoverEffect, HoverEvent};
 use crate::canvas_geom::{
     apply_segment_drag, autoconnect_geometry, autoconnect_menu_items, hit_connection_point,
     hit_line, hit_line_endpoint, hit_resize_handle, hit_segment_grip, hit_step,
@@ -56,21 +56,24 @@ impl FlowchartEditor {
         }
     }
 
-    fn schedule_autoconnect_hide(&mut self, cx: &mut Context<Self>) {
-        let Some(token) = self.hover.begin_grace_hide(&mut self.next_hover_token) else {
-            return;
-        };
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(AUTOCONNECT_GRACE_MS))
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.hover.finish_grace_hide(token) {
-                    cx.notify();
+    fn dispatch_hover(&mut self, event: HoverEvent, cx: &mut Context<Self>) {
+        let effects = self.hover.step(&mut self.hover_seq, event);
+        for effect in effects {
+            match effect {
+                HoverEffect::ScheduleGraceHide(token) => {
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(AUTOCONNECT_GRACE_MS))
+                            .await;
+                        let _ = weak.update(cx, |this, cx| {
+                            this.dispatch_hover(HoverEvent::GraceExpired(token), cx);
+                        });
+                    })
+                    .detach();
                 }
-            });
-        })
-        .detach();
+                HoverEffect::Redraw => cx.notify(),
+            }
+        }
     }
 
     fn update_autoconnect_hover(&mut self, world_pt: Point, cx: &mut Context<Self>) {
@@ -88,9 +91,13 @@ impl FlowchartEditor {
                 let in_menu = self.hover.arrow() == Some((hovered_id.as_str(), side))
                     && geom.menu_rect.contains(world_pt);
                 if geom.bridge_rect.contains(world_pt) || in_menu {
-                    if self.hover.enter_arrow(hovered_id, side) {
-                        cx.notify();
-                    }
+                    self.dispatch_hover(
+                        HoverEvent::EnterArrow {
+                            step_id: hovered_id,
+                            side,
+                        },
+                        cx,
+                    );
                     return;
                 }
             }
@@ -99,14 +106,12 @@ impl FlowchartEditor {
         // Otherwise check if pointer is over a step.
         if let Some(step) = hit_step(flow, world_pt) {
             let id = step.id.clone();
-            if self.hover.enter_step(id) {
-                cx.notify();
-            }
+            self.dispatch_hover(HoverEvent::EnterStep(id), cx);
             return;
         }
 
         // Pointer left step and arrows: start grace delay (Rule D2).
-        self.schedule_autoconnect_hide(cx);
+        self.dispatch_hover(HoverEvent::PointerLeft, cx);
     }
 
     pub(super) fn screen_to_local(&self, screen: GpuiPoint<Pixels>) -> Point {
@@ -162,7 +167,7 @@ impl FlowchartEditor {
         }
 
         // Check minimap click/drag first.
-        if self.show_minimap && minimap_bounds(self.canvas_bounds).contains(&event.position) {
+        if self.show_minimap() && minimap_bounds(self.canvas_bounds).contains(&event.position) {
             self.pan_to_minimap_screen(event.position);
             self.mode = EditorMode::DraggingMinimap;
             cx.notify();

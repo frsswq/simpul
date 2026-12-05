@@ -36,7 +36,7 @@ done
 mkdir -p "$(dirname "$OUT_PATH")"
 
 if (( BUILD == 1 )); then
-    cargo build -p flow-app
+    cargo build -p simpul-desktop --bin simpul
 fi
 
 if [[ ! -x "$ROOT/target/debug/simpul" ]]; then

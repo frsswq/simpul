@@ -35,7 +35,7 @@ jobs:
           key: windows-x64-release-thin
 
       - name: Build Simpul release binary
-        run: cargo build --locked --profile release-thin -p flow-app --bin simpul
+        run: cargo build --locked --profile release-thin -p simpul-desktop --bin simpul
 
       - name: Package Windows artifacts
         shell: pwsh
@@ -80,7 +80,7 @@ jobs:
           key: macos-${{ matrix.arch }}-release-thin
 
       - name: Build Simpul release binary
-        run: cargo build --locked --profile release-thin --target ${{ matrix.target }} -p flow-app --bin simpul
+        run: cargo build --locked --profile release-thin --target ${{ matrix.target }} -p simpul-desktop --bin simpul
 
       - name: Package Simpul.app and .dmg
         run: bash ./scripts/package-macos.sh "target/${{ matrix.target }}/release-thin/simpul" dist "${{ matrix.arch }}"

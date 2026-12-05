@@ -5,11 +5,12 @@ It provides Visio-style direct manipulation and exports to `.json`, `.drawio`, a
 
 ## Architecture
 
-The Cargo workspace contains two crates:
+The Cargo workspace contains three crates:
 
 - `crates/flow-core`: Pure Rust domain crate with zero UI dependencies.
   It defines the flowchart data model (`Flow`, `Lane`, `Step`, `StepKind`, `Line`, `End`, `Side`, `Point`, `Rect`, `Template`, `Logo`), layout frame calculations, orthogonal connector routing, line crossing jump arcs (`hops`), flow-order auto-numbering, undo/redo history, JSON schema validation, `.drawio` XML export, and `.vsdx` Visio archive export with an embedded clean `starter.vsdx` template.
-- `crates/flow-app`: Native desktop GUI built on GPUI and `gpui-component`.
+- `crates/simpul-kernel`: Zero-dependency shell kernel crate providing explicit state-machine fencing tokens (`Seq`, `Token`), stack-inline effect lists (`Effects`), typed per-window `StateSlots`, and `CommandRegistry`.
+- `apps/desktop` (`simpul-desktop`, binary `simpul`): Native desktop GUI built on GPUI and `gpui-component`, structured as a shared library (`src/lib.rs`) with a thin native entrypoint (`src/main.rs`).
   It renders the toolbar, left stencil palette, custom `canvas()` viewport with explicit world-to-screen camera, right inspector panel, and status bar.
 
 ### Rendering and Core Details
@@ -21,7 +22,7 @@ The Cargo workspace contains two crates:
 - Step moves, resizes, and quick-adds clamp steps inside the lane body and automatically grow lane height when a step reaches the bottom edge.
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
-- Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, and `OpenFileState`) in `crates/flow-app/src/editor/state.rs`.
+- Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, and `OpenFileState`) in `apps/desktop/src/editor/state.rs`.
 - Formal safety invariants are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
 
 ## Prerequisites
@@ -52,7 +53,13 @@ sudo apt-get install -y \
 Run the desktop editor:
 
 ```bash
-cargo run -p flow-app
+cargo run -p simpul-desktop --bin simpul
+```
+
+Or use the fast local iteration alias (skips debug symbols and maximizes parallel codegen):
+
+```bash
+cargo dev-fast
 ```
 
 Export and validate the built-in non-confidential sample flowchart to `.json`, `.drawio`, and `.vsdx`:

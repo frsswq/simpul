@@ -6,8 +6,41 @@
 use std::collections::{HashMap, HashSet};
 
 use flow_core::{End, Flow, Point, Rect, Side, StepKind};
+use simpul_kernel::{Effects, Seq, Slot, Token};
 
 use crate::canvas_geom::ResizeHandle;
+
+/// Static typed slot for per-window UI chrome and panel visibility state.
+pub(super) static CHROME_SLOT: Slot<ChromeState> = Slot::new();
+
+/// Decoupled UI chrome state stored in `FlowchartEditor`'s [`simpul_kernel::StateSlots`].
+#[derive(Debug, Clone)]
+pub(super) struct ChromeState {
+    pub show_minimap: bool,
+    pub show_rulers: bool,
+    pub show_grid: bool,
+    pub ribbon_tab: RibbonTab,
+    pub shapes_pane: PaneVisibility,
+    pub properties_pane: PaneVisibility,
+    pub status: Option<StatusMessage>,
+}
+
+impl Default for ChromeState {
+    fn default() -> Self {
+        Self {
+            show_minimap: false,
+            show_rulers: true,
+            show_grid: true,
+            ribbon_tab: RibbonTab::Home,
+            shapes_pane: PaneVisibility::Expanded,
+            properties_pane: PaneVisibility::Collapsed,
+            status: Some(StatusMessage {
+                text: "Drag shapes onto the page or hover a shape for AutoConnect.".to_owned(),
+                is_error: false,
+            }),
+        }
+    }
+}
 
 /// Mutually exclusive editor interaction mode.
 ///
@@ -138,8 +171,8 @@ impl EditorMode {
 
 /// Explicit `AutoConnect` hover and grace-period state machine.
 ///
-/// Timers carry a monotonic token rather than a wall-clock `Instant` deadline, so stale
-/// timer completions are ignored structurally.
+/// Timers carry a monotonic non-zero [`Token`] rather than a wall-clock `Instant`
+/// deadline, so stale timer completions are ignored structurally.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) enum HoverState {
     #[default]
@@ -154,8 +187,25 @@ pub(super) enum HoverState {
     GraceHiding {
         step_id: String,
         side: Option<Side>,
-        token: u64,
+        token: Token,
     },
+}
+
+/// Input events for [`HoverState::step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum HoverEvent {
+    EnterStep(String),
+    EnterArrow { step_id: String, side: Side },
+    PointerLeft,
+    GraceExpired(Token),
+    Clear,
+}
+
+/// Effects emitted by [`HoverState::step`] for the UI host to carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoverEffect {
+    ScheduleGraceHide(Token),
+    Redraw,
 }
 
 impl HoverState {
@@ -180,76 +230,67 @@ impl HoverState {
         }
     }
 
-    /// Transition to hovering directly over `step_id`. Returns `true` if the visible hover changed.
-    pub(super) fn enter_step(&mut self, step_id: String) -> bool {
-        let next = Self::OnStep { step_id };
-        if *self == next {
-            false
-        } else {
-            *self = next;
-            true
-        }
-    }
-
-    /// Transition to hovering an `AutoConnect` arrow or its 4-shape menu.
-    pub(super) fn enter_arrow(&mut self, step_id: String, side: Side) -> bool {
-        let next = Self::OnArrow { step_id, side };
-        if *self == next {
-            false
-        } else {
-            *self = next;
-            true
-        }
-    }
-
-    /// Pointer left the hovered step and its arrows: start grace hiding if not already waiting.
-    ///
-    /// Returns `Some(token)` when a new grace timer must be scheduled.
-    pub(super) fn begin_grace_hide(&mut self, next_token: &mut u64) -> Option<u64> {
-        match self {
-            Self::OnStep { step_id } => {
-                *next_token = next_token.wrapping_add(1);
-                let token = *next_token;
-                let step_id = std::mem::take(step_id);
-                *self = Self::GraceHiding {
-                    step_id,
-                    side: None,
-                    token,
-                };
-                Some(token)
+    /// Pure transition for `AutoConnect` hover and grace-delay timers.
+    pub(super) fn step(&mut self, seq: &mut Seq, event: HoverEvent) -> Effects<HoverEffect> {
+        match event {
+            HoverEvent::EnterStep(step_id) => {
+                let next = Self::OnStep { step_id };
+                if *self == next {
+                    Effects::none()
+                } else {
+                    *self = next;
+                    Effects::one(HoverEffect::Redraw)
+                }
             }
-            Self::OnArrow { step_id, side } => {
-                *next_token = next_token.wrapping_add(1);
-                let token = *next_token;
-                let step_id = std::mem::take(step_id);
-                let side = *side;
-                *self = Self::GraceHiding {
-                    step_id,
-                    side: Some(side),
-                    token,
-                };
-                Some(token)
+            HoverEvent::EnterArrow { step_id, side } => {
+                let next = Self::OnArrow { step_id, side };
+                if *self == next {
+                    Effects::none()
+                } else {
+                    *self = next;
+                    Effects::one(HoverEffect::Redraw)
+                }
             }
-            Self::Hidden | Self::GraceHiding { .. } => None,
-        }
-    }
-
-    /// Handle completion of a grace-hide timer. Ignores stale tokens.
-    pub(super) fn finish_grace_hide(&mut self, token: u64) -> bool {
-        if matches!(self, Self::GraceHiding { token: active, .. } if *active == token) {
-            *self = Self::Hidden;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn clear(&mut self) -> bool {
-        if matches!(self, Self::Hidden) {
-            false
-        } else {
-            *self = Self::Hidden;
-            true
+            HoverEvent::PointerLeft => match self {
+                Self::OnStep { step_id } => {
+                    let token = seq.issue();
+                    let step_id = std::mem::take(step_id);
+                    *self = Self::GraceHiding {
+                        step_id,
+                        side: None,
+                        token,
+                    };
+                    Effects::one(HoverEffect::ScheduleGraceHide(token))
+                }
+                Self::OnArrow { step_id, side } => {
+                    let token = seq.issue();
+                    let step_id = std::mem::take(step_id);
+                    let side = *side;
+                    *self = Self::GraceHiding {
+                        step_id,
+                        side: Some(side),
+                        token,
+                    };
+                    Effects::one(HoverEffect::ScheduleGraceHide(token))
+                }
+                Self::Hidden | Self::GraceHiding { .. } => Effects::none(),
+            },
+            HoverEvent::GraceExpired(token) => {
+                if matches!(self, Self::GraceHiding { token: active, .. } if *active == token) {
+                    *self = Self::Hidden;
+                    Effects::one(HoverEffect::Redraw)
+                } else {
+                    Effects::none()
+                }
+            }
+            HoverEvent::Clear => {
+                if matches!(self, Self::Hidden) {
+                    Effects::none()
+                } else {
+                    *self = Self::Hidden;
+                    Effects::one(HoverEffect::Redraw)
+                }
+            }
         }
     }
 
@@ -271,61 +312,83 @@ pub(super) enum OpenFileState {
     #[default]
     Idle,
     Pending {
-        request_id: u64,
+        request_id: Token,
         doc_gen: u64,
     },
 }
 
+/// Input events for [`OpenFileState::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OpenCompletion {
-    Accept,
-    StaleDocChanged,
-    Superseded,
+pub(super) enum OpenEvent {
+    Begin {
+        doc_gen: u64,
+    },
+    Loaded {
+        request_id: Token,
+        current_doc_gen: u64,
+    },
+    Cancelled {
+        request_id: Token,
+    },
+    Failed {
+        request_id: Token,
+    },
+}
+
+/// Effects emitted by [`OpenFileState::step`] for the UI host to carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenEffect {
+    PromptForPath(Token),
+    AcceptLoaded,
+    NotifyStaleDoc,
+    SurfaceFailure,
 }
 
 impl OpenFileState {
-    /// Start a new async open request bound to the current `doc_gen`.
-    pub(super) fn begin(&mut self, next_request_id: &mut u64, doc_gen: u64) -> u64 {
-        *next_request_id = next_request_id.wrapping_add(1);
-        let request_id = *next_request_id;
-        *self = Self::Pending {
-            request_id,
-            doc_gen,
-        };
-        request_id
-    }
-
-    /// Evaluate whether an async open result for `request_id` may replace the current document.
-    pub(super) fn resolve_loaded(
-        &mut self,
-        request_id: u64,
-        current_doc_gen: u64,
-    ) -> OpenCompletion {
-        match *self {
-            Self::Pending {
-                request_id: active_id,
-                doc_gen: expected_gen,
-            } if active_id == request_id => {
-                *self = Self::Idle;
-                if expected_gen == current_doc_gen {
-                    OpenCompletion::Accept
+    /// Pure transition for async file-open requests fenced by monotonic [`Token`]s.
+    pub(super) fn step(&mut self, seq: &mut Seq, event: OpenEvent) -> Effects<OpenEffect> {
+        match event {
+            OpenEvent::Begin { doc_gen } => {
+                let request_id = seq.issue();
+                *self = Self::Pending {
+                    request_id,
+                    doc_gen,
+                };
+                Effects::one(OpenEffect::PromptForPath(request_id))
+            }
+            OpenEvent::Loaded {
+                request_id,
+                current_doc_gen,
+            } => match *self {
+                Self::Pending {
+                    request_id: active_id,
+                    doc_gen: expected_gen,
+                } if active_id == request_id => {
+                    *self = Self::Idle;
+                    if expected_gen == current_doc_gen {
+                        Effects::one(OpenEffect::AcceptLoaded)
+                    } else {
+                        Effects::one(OpenEffect::NotifyStaleDoc)
+                    }
+                }
+                Self::Idle | Self::Pending { .. } => Effects::none(),
+            },
+            OpenEvent::Cancelled { request_id } => {
+                if matches!(*self, Self::Pending { request_id: active_id, .. } if active_id == request_id)
+                {
+                    *self = Self::Idle;
+                }
+                Effects::none()
+            }
+            OpenEvent::Failed { request_id } => {
+                if matches!(*self, Self::Pending { request_id: active_id, .. } if active_id == request_id)
+                {
+                    *self = Self::Idle;
+                    Effects::one(OpenEffect::SurfaceFailure)
                 } else {
-                    OpenCompletion::StaleDocChanged
+                    Effects::none()
                 }
             }
-            Self::Idle | Self::Pending { .. } => OpenCompletion::Superseded,
-        }
-    }
-
-    /// Mark an open request finished when the dialog was cancelled or failed.
-    ///
-    /// Returns `true` if this request was the active one.
-    pub(super) fn finish_if_current(&mut self, request_id: u64) -> bool {
-        if matches!(*self, Self::Pending { request_id: active_id, .. } if active_id == request_id) {
-            *self = Self::Idle;
-            true
-        } else {
-            false
         }
     }
 }
@@ -461,7 +524,7 @@ pub(super) fn check_editor_invariants(
         ));
     }
     if let HoverState::GraceHiding { token, .. } = hover
-        && *token == 0
+        && token.get() == 0
     {
         return Err("HoverConsistency violated: GraceHiding token must be > 0".to_owned());
     }

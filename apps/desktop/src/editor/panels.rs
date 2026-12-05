@@ -7,30 +7,30 @@ use gpui::{
     canvas, div, px, rgb, svg,
 };
 use gpui_component::input::Textarea;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
-    ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_MINIMAP, ICON_SHAPES, shape_icon_svg,
-    svg_icon,
+    ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_MINIMAP, ICON_MINUS, ICON_PLUS,
+    ICON_SHAPES, shape_icon_svg, svg_icon,
 };
 use super::state::{EditorMode, PaneVisibility};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::paint::{CanvasPaintState, paint_canvas};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
-    CARD_FOREGROUND, CTRL_MD, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
-    ICON_STENCIL, MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM,
-    RADIUS_XS, RING, SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER,
-    SIDEBAR_FOREGROUND, SIDEBAR_HEADER, SLIDER_TRACK, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2,
-    SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_CAPTION, TYPE_CONTROL,
-    TYPE_NUMERIC, TYPE_PANE_TITLE, TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular,
-    shadow_popover, typeset,
+    CARD_FOREGROUND, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
+    MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS, RING,
+    SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
+    SIDEBAR_HEADER, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
+    STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_CAPTION, TYPE_NUMERIC, TYPE_PANE_TITLE,
+    TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular, shadow_popover, typeset,
 };
 
 impl FlowchartEditor {
     /// Render the collapsible Visio-style `Shapes` stencil pane on the left.
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.shapes_pane.is_expanded() {
+        if !self.shapes_pane().is_expanded() {
             return v_flex()
                 .w(px(SHAPES_RAIL_WIDTH))
                 .h_full()
@@ -51,8 +51,11 @@ impl FlowchartEditor {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .tooltip(|window, cx| Tooltip::new("Expand Shapes").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.shapes_pane = PaneVisibility::Expanded;
+                            this.update_chrome(|chrome| {
+                                chrome.shapes_pane = PaneVisibility::Expanded;
+                            });
                             cx.notify();
                         }))
                         .child(svg_icon(ICON_CHEVRON_RIGHT, ICON_MD, MUTED_FOREGROUND)),
@@ -68,8 +71,11 @@ impl FlowchartEditor {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .tooltip(|window, cx| Tooltip::new("Shapes").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.shapes_pane = PaneVisibility::Expanded;
+                            this.update_chrome(|chrome| {
+                                chrome.shapes_pane = PaneVisibility::Expanded;
+                            });
                             cx.notify();
                         }))
                         .child(svg_icon(ICON_SHAPES, ICON_MD, PRIMARY)),
@@ -102,8 +108,11 @@ impl FlowchartEditor {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .tooltip(|window, cx| Tooltip::new("Collapse Shapes").build(window, cx))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.shapes_pane = PaneVisibility::Collapsed;
+                                this.update_chrome(|chrome| {
+                                    chrome.shapes_pane = PaneVisibility::Collapsed;
+                                });
                                 cx.notify();
                             }))
                             .child(svg_icon(ICON_CHEVRON_LEFT, ICON_MD, MUTED_FOREGROUND)),
@@ -123,82 +132,110 @@ impl FlowchartEditor {
             .child(
                 v_flex()
                     .flex_1()
-                    .p(px(SPACE_1_5))
-                    .gap(px(SPACE_0_5))
-                    .children(StepKind::ALL.into_iter().map(|kind| {
-                        let is_active = self.quick_kind == kind;
-                        let icon_svg = shape_icon_svg(kind);
-                        div()
-                            .id(ElementId::Name(SharedString::from(format!(
-                                "palette-{kind:?}"
-                            ))))
-                            .w_full()
-                            .h(px(CTRL_MD))
-                            .px(px(SPACE_2_5))
-                            .rounded(px(RADIUS_XS))
-                            .border_1()
-                            .border_color(rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
-                            .bg(rgb(if is_active { ACCENT } else { SIDEBAR }))
-                            .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
-                            .cursor_grab()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_2_5))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    if this.mode.is_editing() {
-                                        let value = this.inline_editor.read(cx).value().to_string();
-                                        this.commit_inline_edit(Some(value), window, cx);
-                                    }
-                                    this.quick_kind = kind;
-                                    this.mode = EditorMode::DraggingPaletteShape {
-                                        kind,
-                                        start_screen: Point::new(
-                                            f64::from(event.position.x),
-                                            f64::from(event.position.y),
-                                        ),
-                                        cursor_world: None,
-                                        dragged: false,
-                                    };
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(28.0))
-                                    .h(px(CTRL_SM))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        svg()
-                                            .data(icon_svg.as_bytes())
-                                            .size(px(ICON_STENCIL))
-                                            .text_color(rgb(if is_active {
-                                                ACCENT_FOREGROUND
-                                            } else {
-                                                SIDEBAR_FOREGROUND
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .line_height(px(TYPE_CONTROL.line_height))
-                                    .font_weight(if is_active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(rgb(if is_active {
-                                        ACCENT_FOREGROUND
-                                    } else {
-                                        SIDEBAR_FOREGROUND
+                    .p(px(SPACE_2))
+                    .gap(px(SPACE_1_5))
+                    .children(
+                        StepKind::STENCIL
+                            .chunks(2)
+                            .enumerate()
+                            .map(|(row_idx, pair)| {
+                                h_flex()
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "palette-row-{row_idx}"
+                                    ))))
+                                    .w_full()
+                                    .gap(px(SPACE_1_5))
+                                    .children(pair.iter().copied().map(|kind| {
+                                        let is_active = self.quick_kind.is_same_shape(kind);
+                                        let icon_svg = shape_icon_svg(kind);
+                                        let tooltip = kind.label();
+                                        div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "palette-{kind:?}"
+                                        ))))
+                                        .flex_1()
+                                        .h(px(64.0))
+                                        .px(px(SPACE_1_5))
+                                        .py(px(SPACE_1_5))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .border_color(rgb(if is_active {
+                                            ACCENT_BORDER
+                                        } else {
+                                            BORDER_SUBTLE
+                                        }))
+                                        .bg(rgb(if is_active { ACCENT } else { CARD }))
+                                        .hover(move |s| {
+                                            s.bg(rgb(if is_active { ACCENT } else { HOVER }))
+                                        })
+                                        .cursor_grab()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(SPACE_1))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tooltip).build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, event: &MouseDownEvent, window, cx| {
+                                                    if this.mode.is_editing() {
+                                                        let value = this
+                                                            .inline_editor
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string();
+                                                        this.commit_inline_edit(
+                                                            Some(value),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                    this.quick_kind = kind;
+                                                    this.mode = EditorMode::DraggingPaletteShape {
+                                                        kind,
+                                                        start_screen: Point::new(
+                                                            f64::from(event.position.x),
+                                                            f64::from(event.position.y),
+                                                        ),
+                                                        cursor_world: None,
+                                                        dragged: false,
+                                                    };
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            svg()
+                                                .data(icon_svg.as_bytes())
+                                                .size(px(28.0))
+                                                .text_color(rgb(if is_active {
+                                                    ACCENT_FOREGROUND
+                                                } else {
+                                                    SIDEBAR_FOREGROUND
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(TYPE_RIBBON_ITEM.size))
+                                                .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                                                .font_weight(if is_active {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(rgb(if is_active {
+                                                    ACCENT_FOREGROUND
+                                                } else {
+                                                    SIDEBAR_FOREGROUND
+                                                }))
+                                                .child(kind.label()),
+                                        )
                                     }))
-                                    .child(kind.label()),
-                            )
-                    })),
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -209,7 +246,7 @@ impl FlowchartEditor {
                     .border_color(rgb(BORDER_SUBTLE))
                     .child(typeset(
                         TYPE_CAPTION,
-                        "Drag shape to canvas or hover arrow.",
+                        "Drag onto page or hover for AutoConnect.",
                     )),
             )
             .into_any_element()
@@ -254,9 +291,9 @@ impl FlowchartEditor {
             } => Some((line_id.clone(), live_path.clone())),
             _ => None,
         };
-        let show_minimap = self.show_minimap;
-        let show_rulers = self.show_rulers;
-        let show_grid = self.show_grid;
+        let show_minimap = self.show_minimap();
+        let show_rulers = self.show_rulers();
+        let show_grid = self.show_grid();
         let view_entity = cx.entity().downgrade();
 
         let inline_overlay = editing_step.as_deref().and_then(|step_id| {
@@ -340,16 +377,16 @@ impl FlowchartEditor {
 
     /// Render the Visio-style bottom page tab strip and status/zoom bar.
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (msg_text, msg_color) = match &self.status {
+        let (msg_text, msg_color) = match self.status() {
             Some(s) if s.is_error => (s.text.clone(), DESTRUCTIVE),
             Some(s) => (s.text.clone(), MUTED_FOREGROUND),
             None => (
-                "Space+Drag to pan  ·  Scroll to zoom  ·  Double-click step to edit".to_owned(),
+                "Space+Drag to pan  ·  Scroll to zoom  ·  Double-click shape to edit".to_owned(),
                 MUTED_FOREGROUND,
             ),
         };
         let counts = format!(
-            "{} lanes  ·  {} steps  ·  {} lines",
+            "{} swimlanes  ·  {} shapes  ·  {} connectors",
             self.flow().lanes.len(),
             self.flow().steps.len(),
             self.flow().lines.len(),
@@ -357,7 +394,7 @@ impl FlowchartEditor {
         let zoom_pct = format!("{}%", (self.camera.zoom * 100.0).round() as i32);
         let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0);
         let thumb_left = (slider_ratio * 84.0) as f32;
-        let show_minimap = self.show_minimap;
+        let show_minimap = self.show_minimap();
 
         v_flex()
             .w_full()
@@ -436,6 +473,9 @@ impl FlowchartEditor {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Pan & Zoom").build(window, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_toggle_minimap(&ToggleMinimap, window, cx);
                                     }))
@@ -460,6 +500,9 @@ impl FlowchartEditor {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Fit to Window").build(window, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_zoom_fit(&ZoomFit, window, cx);
                                     }))
@@ -476,12 +519,13 @@ impl FlowchartEditor {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(TYPE_NUMERIC.size))
-                                    .text_color(rgb(MUTED_FOREGROUND))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Zoom Out").build(window, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_zoom_out(&ZoomOut, window, cx);
                                     }))
-                                    .child("-"),
+                                    .child(svg_icon(ICON_MINUS, ICON_SM, MUTED_FOREGROUND)),
                             )
                             .child(
                                 div()
@@ -513,12 +557,11 @@ impl FlowchartEditor {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(TYPE_NUMERIC.size))
-                                    .text_color(rgb(MUTED_FOREGROUND))
+                                    .tooltip(|window, cx| Tooltip::new("Zoom In").build(window, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.action_zoom_in(&ZoomIn, window, cx);
                                     }))
-                                    .child("+"),
+                                    .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
                             )
                             .child(
                                 div()
@@ -535,6 +578,9 @@ impl FlowchartEditor {
                                     .line_height(px(TYPE_NUMERIC.line_height))
                                     .font_features(font_features_tabular())
                                     .text_color(rgb(FOREGROUND))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Reset Zoom (100%)").build(window, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let center = Point::new(
                                             f64::from(this.canvas_bounds.size.width) / 2.0,

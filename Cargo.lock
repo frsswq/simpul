@@ -1598,18 +1598,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
-name = "flow-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flow-core",
- "gpui-component",
- "gpui-kit-assets",
- "gpui-pre",
- "gpui-pre-platform",
-]
-
-[[package]]
 name = "flow-core"
 version = "0.1.0"
 dependencies = [
@@ -5816,6 +5804,23 @@ checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
 ]
+
+[[package]]
+name = "simpul-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flow-core",
+ "gpui-component",
+ "gpui-kit-assets",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "simpul-kernel",
+]
+
+[[package]]
+name = "simpul-kernel"
+version = "0.1.0"
 
 [[package]]
 name = "siphasher"

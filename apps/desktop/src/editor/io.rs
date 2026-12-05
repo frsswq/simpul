@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use flow_core::{parse_flow_json, template_for, write_drawio, write_flow_json, write_vsdx};
 use gpui::{Context, PathPromptOptions, SharedString, Window};
+use simpul_kernel::Token;
 
-use super::state::{EditorMode, OpenCompletion};
+use super::state::{EditorMode, HoverEvent, OpenEffect, OpenEvent};
 use super::{ExportDrawio, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow};
 
 impl FlowchartEditor {
@@ -15,9 +16,20 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let request_id = self
-            .open_state
-            .begin(&mut self.next_open_request_id, self.doc_gen);
+        let effects = self.open_state.step(
+            &mut self.open_seq,
+            OpenEvent::Begin {
+                doc_gen: self.doc_gen,
+            },
+        );
+        for effect in effects {
+            if let OpenEffect::PromptForPath(request_id) = effect {
+                Self::spawn_open_prompt(request_id, cx);
+            }
+        }
+    }
+
+    fn spawn_open_prompt(request_id: Token, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -27,7 +39,9 @@ impl FlowchartEditor {
         cx.spawn(async move |weak, cx| {
             let Ok(result) = rx.await else {
                 let _ = weak.update(cx, |this, _cx| {
-                    this.open_state.finish_if_current(request_id);
+                    let _ = this
+                        .open_state
+                        .step(&mut this.open_seq, OpenEvent::Cancelled { request_id });
                 });
                 return;
             };
@@ -35,7 +49,9 @@ impl FlowchartEditor {
                 Ok(Some(paths)) => {
                     let Some(path) = paths.into_iter().next() else {
                         let _ = weak.update(cx, |this, _cx| {
-                            this.open_state.finish_if_current(request_id);
+                            let _ = this
+                                .open_state
+                                .step(&mut this.open_seq, OpenEvent::Cancelled { request_id });
                         });
                         return;
                     };
@@ -48,43 +64,39 @@ impl FlowchartEditor {
                             }
                             Err(err) => {
                                 let _ = weak.update(cx, |this, cx| {
-                                    if this.open_state.finish_if_current(request_id) {
-                                        this.set_status(
-                                            format!("Could not open flowchart file: {err}"),
-                                            true,
-                                            cx,
-                                        );
-                                    }
+                                    this.fail_open_flow(
+                                        request_id,
+                                        format!("Could not open flowchart file: {err}"),
+                                        cx,
+                                    );
                                 });
                             }
                         },
                         Err(err) => {
                             let _ = weak.update(cx, |this, cx| {
-                                if this.open_state.finish_if_current(request_id) {
-                                    this.set_status(
-                                        format!("Failed to read {}: {err}", path.display()),
-                                        true,
-                                        cx,
-                                    );
-                                }
+                                this.fail_open_flow(
+                                    request_id,
+                                    format!("Failed to read {}: {err}", path.display()),
+                                    cx,
+                                );
                             });
                         }
                     }
                 }
                 Ok(None) => {
                     let _ = weak.update(cx, |this, _cx| {
-                        this.open_state.finish_if_current(request_id);
+                        let _ = this
+                            .open_state
+                            .step(&mut this.open_seq, OpenEvent::Cancelled { request_id });
                     });
                 }
                 Err(err) => {
                     let _ = weak.update(cx, |this, cx| {
-                        if this.open_state.finish_if_current(request_id) {
-                            this.set_status(
-                                format!("File open dialog unavailable: {err}"),
-                                true,
-                                cx,
-                            );
-                        }
+                        this.fail_open_flow(
+                            request_id,
+                            format!("File open dialog unavailable: {err}"),
+                            cx,
+                        );
                     });
                 }
             }
@@ -92,36 +104,56 @@ impl FlowchartEditor {
         .detach();
     }
 
+    fn fail_open_flow(&mut self, request_id: Token, message: String, cx: &mut Context<Self>) {
+        let effects = self
+            .open_state
+            .step(&mut self.open_seq, OpenEvent::Failed { request_id });
+        for effect in effects {
+            if matches!(effect, OpenEffect::SurfaceFailure) {
+                self.set_status(message.clone(), true, cx);
+            }
+        }
+    }
+
     fn complete_open_flow(
         &mut self,
-        request_id: u64,
+        request_id: Token,
         path: PathBuf,
         flow: flow_core::Flow,
         cx: &mut Context<Self>,
     ) {
-        match self.open_state.resolve_loaded(request_id, self.doc_gen) {
-            OpenCompletion::Accept => {
-                self.mode = EditorMode::Idle;
-                self.hover.clear();
-                self.selection.clear();
-                self.history.reset(flow);
-                self.doc_gen = self.doc_gen.wrapping_add(1);
-                self.current_file = Some(path.clone());
-                self.needs_initial_fit = true;
-                self.needs_inspector_sync = true;
-                self.set_status(format!("Opened {}", path.display()), false, cx);
+        let effects = self.open_state.step(
+            &mut self.open_seq,
+            OpenEvent::Loaded {
+                request_id,
+                current_doc_gen: self.doc_gen,
+            },
+        );
+        for effect in effects {
+            match effect {
+                OpenEffect::AcceptLoaded => {
+                    self.mode = EditorMode::Idle;
+                    let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
+                    self.selection.clear();
+                    self.history.reset(flow.clone());
+                    self.doc_gen = self.doc_gen.wrapping_add(1);
+                    self.current_file = Some(path.clone());
+                    self.needs_initial_fit = true;
+                    self.needs_inspector_sync = true;
+                    self.set_status(format!("Opened {}", path.display()), false, cx);
+                }
+                OpenEffect::NotifyStaleDoc => {
+                    self.set_status(
+                        format!(
+                            "Ignored {} because the current flowchart changed while the open dialog was active.",
+                            path.display()
+                        ),
+                        false,
+                        cx,
+                    );
+                }
+                OpenEffect::PromptForPath(_) | OpenEffect::SurfaceFailure => {}
             }
-            OpenCompletion::StaleDocChanged => {
-                self.set_status(
-                    format!(
-                        "Ignored {} because the current flowchart changed while the open dialog was active.",
-                        path.display()
-                    ),
-                    false,
-                    cx,
-                );
-            }
-            OpenCompletion::Superseded => {}
         }
     }
 

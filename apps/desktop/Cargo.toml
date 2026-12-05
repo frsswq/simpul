@@ -1,9 +1,13 @@
 [package]
-name = "flow-app"
+name = "simpul-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Simpul - native desktop swimlane flowchart editor built with GPUI and gpui-component."
+
+[lib]
+name = "simpul_desktop"
+path = "src/lib.rs"
 
 [[bin]]
 name = "simpul"
@@ -11,11 +15,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-flow-core = { path = "../flow-core" }
+flow-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
+simpul-kernel.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }

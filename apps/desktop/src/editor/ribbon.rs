@@ -6,6 +6,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
     svg,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
@@ -58,7 +59,7 @@ impl FlowchartEditor {
                     .cloned()
             })
             .unwrap_or_else(|| "Untitled Flowchart".to_owned());
-        let props_open = self.properties_pane.is_expanded();
+        let props_open = self.properties_pane().is_expanded();
 
         h_flex()
             .w_full()
@@ -94,6 +95,7 @@ impl FlowchartEditor {
                     .child(qat_icon_button(
                         "qat-save",
                         ICON_SAVE,
+                        "Save",
                         true,
                         cx.listener(|this, _, window, cx| {
                             this.action_save_json(&SaveFlow, window, cx);
@@ -102,6 +104,7 @@ impl FlowchartEditor {
                     .child(qat_icon_button(
                         "qat-undo",
                         ICON_UNDO,
+                        "Undo",
                         can_undo,
                         cx.listener(|this, _, window, cx| {
                             this.action_undo(&Undo, window, cx);
@@ -110,6 +113,7 @@ impl FlowchartEditor {
                     .child(qat_icon_button(
                         "qat-redo",
                         ICON_REDO,
+                        "Redo",
                         can_redo,
                         cx.listener(|this, _, window, cx| {
                             this.action_redo(&Redo, window, cx);
@@ -140,7 +144,7 @@ impl FlowchartEditor {
                             .items_center()
                             .gap(px(SPACE_1_5))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.properties_pane.toggle();
+                                this.update_chrome(|chrome| chrome.properties_pane.toggle());
                                 cx.notify();
                             }))
                             .child(svg_icon(
@@ -201,7 +205,7 @@ impl FlowchartEditor {
             .gap(px(SPACE_1))
             .items_end()
             .children(RibbonTab::ALL.into_iter().map(|tab| {
-                let active = self.ribbon_tab == tab;
+                let active = self.ribbon_tab() == tab;
                 div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "ribbon-tab-{tab:?}"
@@ -217,7 +221,7 @@ impl FlowchartEditor {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ribbon_tab = tab;
+                        this.update_chrome(|chrome| chrome.ribbon_tab = tab);
                         cx.notify();
                     }))
                     .child(
@@ -254,7 +258,7 @@ impl FlowchartEditor {
             .border_color(rgb(BORDER_SUBTLE))
             .shadow(shadow_ribbon_card());
 
-        match self.ribbon_tab {
+        match self.ribbon_tab() {
             RibbonTab::Home => {
                 let can_undo = self.history.can_undo();
                 let can_redo = self.history.can_redo();
@@ -351,7 +355,7 @@ impl FlowchartEditor {
                                     .child(ribbon_small_btn(
                                         "rib-edit-text",
                                         ICON_TEXT,
-                                        "Edit Text",
+                                        "Text",
                                         has_step_sel,
                                         false,
                                         cx.listener(|this, _, window, cx| {
@@ -376,14 +380,14 @@ impl FlowchartEditor {
                     ))
                     .child(ribbon_divider())
                     .child(ribbon_group(
-                        "Process",
+                        "Flowchart",
                         h_flex()
                             .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-renumber",
                                 ICON_NUMBER,
-                                "Renumber",
+                                "Number Shapes",
                                 true,
                                 false,
                                 cx.listener(|this, _, window, cx| {
@@ -393,12 +397,12 @@ impl FlowchartEditor {
                             .child(ribbon_large_btn(
                                 "rib-add-lane",
                                 ICON_LANE,
-                                "Add Lane",
+                                "Swimlane",
                                 true,
                                 false,
                                 cx.listener(|this, _, window, cx| {
                                     this.apply_edit_and_sync(
-                                        |f| add_lane(f, "New lane"),
+                                        |f| add_lane(f, "Function"),
                                         window,
                                         cx,
                                     );
@@ -435,8 +439,8 @@ impl FlowchartEditor {
             }
             RibbonTab::Insert => {
                 let mut shapes_row = h_flex().gap(px(SPACE_0_5)).items_center();
-                for kind in StepKind::ALL {
-                    let active = self.quick_kind == kind;
+                for kind in StepKind::STENCIL {
+                    let active = self.quick_kind.is_same_shape(kind);
                     shapes_row = shapes_row.child(ribbon_large_btn(
                         SharedString::from(format!("rib-ins-{kind:?}")),
                         shape_icon_svg(kind),
@@ -445,24 +449,26 @@ impl FlowchartEditor {
                         active,
                         cx.listener(move |this, _, _, cx| {
                             this.quick_kind = kind;
-                            this.shapes_pane = super::state::PaneVisibility::Expanded;
+                            this.update_chrome(|chrome| {
+                                chrome.shapes_pane = super::state::PaneVisibility::Expanded;
+                            });
                             cx.notify();
                         }),
                     ));
                 }
                 row = row
-                    .child(ribbon_group("Quick Shape", shapes_row))
+                    .child(ribbon_group("Shapes", shapes_row))
                     .child(ribbon_divider())
                     .child(ribbon_group(
-                        "Swimlanes",
+                        "Cross-Functional",
                         ribbon_large_btn(
                             "rib-ins-lane",
                             ICON_LANE,
-                            "Add Lane",
+                            "Swimlane",
                             true,
                             false,
                             cx.listener(|this, _, window, cx| {
-                                this.apply_edit_and_sync(|f| add_lane(f, "New lane"), window, cx);
+                                this.apply_edit_and_sync(|f| add_lane(f, "Function"), window, cx);
                             }),
                         ),
                     ));
@@ -470,14 +476,14 @@ impl FlowchartEditor {
             RibbonTab::Design => {
                 row = row
                     .child(ribbon_group(
-                        "Layout",
+                        "Page",
                         h_flex()
                             .gap(px(SPACE_0_5))
                             .items_center()
                             .child(ribbon_large_btn(
                                 "rib-des-renumber",
                                 ICON_NUMBER,
-                                "Renumber",
+                                "Number Shapes",
                                 true,
                                 false,
                                 cx.listener(|this, _, window, cx| {
@@ -487,7 +493,7 @@ impl FlowchartEditor {
                             .child(ribbon_large_btn(
                                 "rib-des-fit",
                                 ICON_FIT,
-                                "Fit Page",
+                                "Fit to Window",
                                 true,
                                 false,
                                 cx.listener(|this, _, window, cx| {
@@ -503,9 +509,9 @@ impl FlowchartEditor {
                             ICON_SLIDERS,
                             "Properties",
                             true,
-                            self.properties_pane.is_expanded(),
+                            self.properties_pane().is_expanded(),
                             cx.listener(|this, _, _, cx| {
-                                this.properties_pane.toggle();
+                                this.update_chrome(|chrome| chrome.properties_pane.toggle());
                                 cx.notify();
                             }),
                         ),
@@ -524,22 +530,26 @@ impl FlowchartEditor {
                                     .child(ribbon_small_btn(
                                         "rib-view-rulers",
                                         ICON_RULER,
-                                        "Rulers",
+                                        "Ruler",
                                         true,
-                                        self.show_rulers,
+                                        self.show_rulers(),
                                         cx.listener(|this, _, _, cx| {
-                                            this.show_rulers = !this.show_rulers;
+                                            this.update_chrome(|chrome| {
+                                                chrome.show_rulers = !chrome.show_rulers;
+                                            });
                                             cx.notify();
                                         }),
                                     ))
                                     .child(ribbon_small_btn(
                                         "rib-view-grid",
                                         ICON_GRID,
-                                        "Gridlines",
+                                        "Grid",
                                         true,
-                                        self.show_grid,
+                                        self.show_grid(),
                                         cx.listener(|this, _, _, cx| {
-                                            this.show_grid = !this.show_grid;
+                                            this.update_chrome(|chrome| {
+                                                chrome.show_grid = !chrome.show_grid;
+                                            });
                                             cx.notify();
                                         }),
                                     )),
@@ -550,11 +560,13 @@ impl FlowchartEditor {
                                     .child(ribbon_small_btn(
                                         "rib-view-shapes",
                                         ICON_SHAPES,
-                                        "Shapes Pane",
+                                        "Shapes",
                                         true,
-                                        self.shapes_pane.is_expanded(),
+                                        self.shapes_pane().is_expanded(),
                                         cx.listener(|this, _, _, cx| {
-                                            this.shapes_pane.toggle();
+                                            this.update_chrome(|chrome| {
+                                                chrome.shapes_pane.toggle();
+                                            });
                                             cx.notify();
                                         }),
                                     ))
@@ -563,9 +575,11 @@ impl FlowchartEditor {
                                         ICON_SLIDERS,
                                         "Properties",
                                         true,
-                                        self.properties_pane.is_expanded(),
+                                        self.properties_pane().is_expanded(),
                                         cx.listener(|this, _, _, cx| {
-                                            this.properties_pane.toggle();
+                                            this.update_chrome(|chrome| {
+                                                chrome.properties_pane.toggle();
+                                            });
                                             cx.notify();
                                         }),
                                     )),
@@ -575,7 +589,7 @@ impl FlowchartEditor {
                                 ICON_MINIMAP,
                                 "Pan & Zoom",
                                 true,
-                                self.show_minimap,
+                                self.show_minimap(),
                                 cx.listener(|this, _, window, cx| {
                                     this.action_toggle_minimap(&ToggleMinimap, window, cx);
                                 }),
@@ -590,7 +604,7 @@ impl FlowchartEditor {
                             .child(ribbon_large_btn(
                                 "rib-view-fit",
                                 ICON_FIT,
-                                "Fit Window",
+                                "Fit to Window",
                                 true,
                                 false,
                                 cx.listener(|this, _, window, cx| {
@@ -643,6 +657,7 @@ fn ribbon_group(title: &'static str, body: impl IntoElement) -> AnyElement {
 fn qat_icon_button(
     id: &'static str,
     icon_data: &'static str,
+    tooltip: &'static str,
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
@@ -659,6 +674,7 @@ fn qat_icon_button(
         .flex()
         .items_center()
         .justify_center()
+        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
         .child(svg_icon(icon_data, ICON_MD, fg));
 
     if enabled {

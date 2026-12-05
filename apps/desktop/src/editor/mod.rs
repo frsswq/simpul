@@ -1,6 +1,7 @@
 //! Main GPUI desktop editor view: toolbar, stencil palette, custom `canvas()` viewport,
 //! direct manipulation, `AutoConnect`, inline step editing, and inspector panel.
 
+mod actions;
 mod icons;
 mod inspector;
 mod io;
@@ -14,44 +15,28 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, Flow, History, Point, Rect, Side, StepKind, connect_toward, frame_of,
-    new_flow, quick_add, remove_items, rename_lane, renumber, sample_flow, set_document, set_field,
-    set_label, step_toward, update_step_number, update_step_text,
+    DEFAULT_COALESCE_WINDOW, Flow, History, StepKind, rename_lane, sample_flow, set_document,
+    set_field, set_label, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, ParentElement as _, Pixels, Render,
-    Styled as _, Subscription, Window, actions, px, rgb,
+    Styled as _, Subscription, Window, px, rgb,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
+use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 
+use self::actions::default_command_registry;
+pub use self::actions::{
+    CancelAction, DeleteSelected, EditSelectedStep, ExportDrawio, ExportVsdx, NewFlow, OpenFlow,
+    Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
+};
 use self::state::{
-    EditorMode, HoverState, OpenFileState, PaneVisibility, RibbonTab, StatusMessage,
-    reconcile_editor_state,
+    CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, RibbonTab,
+    StatusMessage, reconcile_editor_state,
 };
 use crate::camera::Camera;
-
-actions!(
-    flowchart,
-    [
-        Undo,
-        Redo,
-        DeleteSelected,
-        NewFlow,
-        OpenFlow,
-        SaveFlow,
-        ExportDrawio,
-        ExportVsdx,
-        ZoomIn,
-        ZoomOut,
-        ZoomFit,
-        ToggleMinimap,
-        RenumberSteps,
-        EditSelectedStep,
-        CancelAction,
-    ]
-);
 
 pub struct FlowchartEditor {
     history: History<Flow>,
@@ -61,18 +46,14 @@ pub struct FlowchartEditor {
     camera: Camera,
     canvas_bounds: Bounds<Pixels>,
     needs_initial_fit: bool,
-    show_minimap: bool,
-    show_rulers: bool,
-    show_grid: bool,
-    ribbon_tab: RibbonTab,
-    shapes_pane: PaneVisibility,
-    properties_pane: PaneVisibility,
+    slots: StateSlots,
+    _commands: CommandRegistry,
     space_pan_held: bool,
     mode: EditorMode,
     hover: HoverState,
-    next_hover_token: u64,
+    hover_seq: Seq,
     open_state: OpenFileState,
-    next_open_request_id: u64,
+    open_seq: Seq,
     focus_handle: FocusHandle,
 
     // In-place step text editing widget
@@ -90,9 +71,8 @@ pub struct FlowchartEditor {
     syncing_inputs: bool,
     needs_inspector_sync: bool,
 
-    // File tracking & error surfacing
+    // File tracking & subscriptions
     current_file: Option<PathBuf>,
-    status: Option<StatusMessage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,7 +96,7 @@ impl FlowchartEditor {
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 1 or 9a"));
         let step_doc_input = cx.new(|cx| InputState::new(window, cx).placeholder("None"));
         let line_label_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("For example Yes or No"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Yes or No"));
 
         let mut subscriptions = Vec::new();
 
@@ -238,6 +218,9 @@ impl FlowchartEditor {
             },
         ));
 
+        let mut slots = StateSlots::new();
+        slots.insert(&CHROME_SLOT, ChromeState::default());
+
         let mut editor = Self {
             history: History::new(initial_flow),
             doc_gen: 0,
@@ -246,18 +229,14 @@ impl FlowchartEditor {
             camera: Camera::default(),
             canvas_bounds: Bounds::default(),
             needs_initial_fit: true,
-            show_minimap: false,
-            show_rulers: true,
-            show_grid: true,
-            ribbon_tab: RibbonTab::Home,
-            shapes_pane: PaneVisibility::Expanded,
-            properties_pane: PaneVisibility::Collapsed,
+            slots,
+            _commands: default_command_registry(),
             space_pan_held: false,
             mode: EditorMode::Idle,
             hover: HoverState::Hidden,
-            next_hover_token: 0,
+            hover_seq: Seq::default(),
             open_state: OpenFileState::Idle,
-            next_open_request_id: 0,
+            open_seq: Seq::default(),
             focus_handle,
             inline_editor,
             title_input,
@@ -271,11 +250,6 @@ impl FlowchartEditor {
             syncing_inputs: false,
             needs_inspector_sync: false,
             current_file: None,
-            status: Some(StatusMessage {
-                text: "Loaded sample SOP flowchart. Drag shapes or hover a step for AutoConnect."
-                    .to_owned(),
-                is_error: false,
-            }),
             _subscriptions: subscriptions,
         };
 
@@ -283,8 +257,54 @@ impl FlowchartEditor {
         editor
     }
 
-    pub(super) fn flow(&self) -> &Flow {
+    fn flow(&self) -> &Flow {
         self.history.current()
+    }
+
+    fn show_minimap(&self) -> bool {
+        self.slots
+            .get(&CHROME_SLOT)
+            .is_some_and(|chrome| chrome.show_minimap)
+    }
+
+    fn show_rulers(&self) -> bool {
+        self.slots
+            .get(&CHROME_SLOT)
+            .is_none_or(|chrome| chrome.show_rulers)
+    }
+
+    fn show_grid(&self) -> bool {
+        self.slots
+            .get(&CHROME_SLOT)
+            .is_none_or(|chrome| chrome.show_grid)
+    }
+
+    fn ribbon_tab(&self) -> RibbonTab {
+        self.slots
+            .get(&CHROME_SLOT)
+            .map_or(RibbonTab::Home, |chrome| chrome.ribbon_tab)
+    }
+
+    fn shapes_pane(&self) -> PaneVisibility {
+        self.slots
+            .get(&CHROME_SLOT)
+            .map_or(PaneVisibility::Expanded, |chrome| chrome.shapes_pane)
+    }
+
+    fn properties_pane(&self) -> PaneVisibility {
+        self.slots
+            .get(&CHROME_SLOT)
+            .map_or(PaneVisibility::Collapsed, |chrome| chrome.properties_pane)
+    }
+
+    fn status(&self) -> Option<&StatusMessage> {
+        self.slots
+            .get(&CHROME_SLOT)
+            .and_then(|chrome| chrome.status.as_ref())
+    }
+
+    fn update_chrome<R>(&mut self, f: impl FnOnce(&mut ChromeState) -> R) -> R {
+        self.slots.update(&CHROME_SLOT, f)
     }
 
     pub(super) fn reconcile_after_flow_change(
@@ -347,9 +367,12 @@ impl FlowchartEditor {
         is_error: bool,
         cx: &mut Context<Self>,
     ) {
-        self.status = Some(StatusMessage {
+        let message = StatusMessage {
             text: text.into(),
             is_error,
+        };
+        self.update_chrome(|chrome| {
+            chrome.status = Some(message);
         });
         cx.notify();
     }
@@ -460,7 +483,7 @@ impl FlowchartEditor {
                 let lane_id = lane.id.clone();
                 let lane_name = lane.name.clone();
                 let input = cx.new(|cx| {
-                    let mut st = InputState::new(window, cx).placeholder("Lane name");
+                    let mut st = InputState::new(window, cx).placeholder("Swimlane name");
                     st.set_value(lane_name, window, cx);
                     st
                 });
@@ -484,242 +507,6 @@ impl FlowchartEditor {
         }
 
         self.syncing_inputs = false;
-    }
-
-    // --- Actions ---
-
-    pub(super) fn action_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode.is_editing() {
-            return;
-        }
-        if self.history.undo() {
-            self.reconcile_after_flow_change(Some(window), cx);
-            self.sync_inspector_inputs(window, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn action_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode.is_editing() {
-            return;
-        }
-        if self.history.redo() {
-            self.reconcile_after_flow_change(Some(window), cx);
-            self.sync_inspector_inputs(window, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn action_delete(
-        &mut self,
-        _: &DeleteSelected,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode.is_editing() || self.selection.is_empty() {
-            return;
-        }
-        let ids = self.selection.clone();
-        self.selection.clear();
-        self.apply_edit_and_sync(|flow| remove_items(flow, &ids), window, cx);
-    }
-
-    pub(super) fn action_new(&mut self, _: &NewFlow, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = EditorMode::Idle;
-        self.hover.clear();
-        self.selection.clear();
-        self.history.reset(new_flow("sop"));
-        self.doc_gen = self.doc_gen.wrapping_add(1);
-        self.current_file = None;
-        self.needs_initial_fit = true;
-        self.focus_handle.focus(window, cx);
-        self.sync_inspector_inputs(window, cx);
-        self.set_status("Started a new SOP flowchart.", false, cx);
-    }
-
-    pub(super) fn action_zoom_in(
-        &mut self,
-        _: &ZoomIn,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let center = Point::new(
-            f64::from(self.canvas_bounds.size.width) / 2.0,
-            f64::from(self.canvas_bounds.size.height) / 2.0,
-        );
-        self.camera.zoom_at(center, 1.2);
-        cx.notify();
-    }
-
-    pub(super) fn action_zoom_out(
-        &mut self,
-        _: &ZoomOut,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let center = Point::new(
-            f64::from(self.canvas_bounds.size.width) / 2.0,
-            f64::from(self.canvas_bounds.size.height) / 2.0,
-        );
-        self.camera.zoom_at(center, 1.0 / 1.2);
-        cx.notify();
-    }
-
-    pub(super) fn action_zoom_fit(
-        &mut self,
-        _: &ZoomFit,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.fit_view();
-        cx.notify();
-    }
-
-    pub(super) fn action_toggle_minimap(
-        &mut self,
-        _: &ToggleMinimap,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_minimap = !self.show_minimap;
-        cx.notify();
-    }
-
-    pub(super) fn action_renumber(
-        &mut self,
-        _: &RenumberSteps,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.apply_edit_and_sync(renumber, window, cx);
-        self.set_status("Numbered process steps in flow order.", false, cx);
-    }
-
-    pub(super) fn action_edit_selected(
-        &mut self,
-        _: &EditSelectedStep,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.mode.is_idle() {
-            return;
-        }
-        if let Some(step_id) = self.single_selected_step_id() {
-            self.begin_inline_edit(&step_id, window, cx);
-        }
-    }
-
-    fn action_cancel(&mut self, _: &CancelAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode.is_editing() {
-            self.commit_inline_edit(None, window, cx);
-            return;
-        }
-        if !self.mode.is_idle() {
-            self.mode = EditorMode::Idle;
-            cx.notify();
-            return;
-        }
-        if !self.selection.is_empty() {
-            self.selection.clear();
-            self.sync_inspector_inputs(window, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn fit_view(&mut self) {
-        let frame = frame_of(self.flow());
-        let ruler_pad = if self.show_rulers { 20.0 } else { 0.0 };
-        let vw = (f64::from(self.canvas_bounds.size.width) - ruler_pad).max(120.0);
-        let vh = (f64::from(self.canvas_bounds.size.height) - ruler_pad).max(120.0);
-        self.camera.fit_rect(
-            vw,
-            vh,
-            Rect::new(-24.0, -24.0, frame.width + 48.0, frame.height + 48.0),
-            36.0,
-        );
-        self.camera.offset.x += ruler_pad;
-        self.camera.offset.y += ruler_pad;
-    }
-
-    // --- Inline step text editing (Rules E1, E2, D9) ---
-
-    pub(super) fn begin_inline_edit(
-        &mut self,
-        step_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(step) = self.flow().steps.iter().find(|s| s.id == step_id) else {
-            return;
-        };
-        let text = step.text.clone();
-        self.mode = EditorMode::InlineEditing {
-            step_id: step_id.to_owned(),
-        };
-        self.hover.clear();
-        self.inline_editor.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            state.focus(window, cx);
-            state.select_all(window, cx);
-        });
-        cx.notify();
-    }
-
-    pub(super) fn commit_inline_edit(
-        &mut self,
-        new_text: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(step_id) = self.mode.take_inline_editing() else {
-            return;
-        };
-        if let Some(raw) = new_text {
-            let trimmed = raw.trim().to_owned();
-            if !trimmed.is_empty() {
-                self.apply_edit_and_sync(
-                    |flow| update_step_text(flow, &step_id, trimmed.clone()),
-                    window,
-                    cx,
-                );
-            }
-        }
-        self.focus_handle.focus(window, cx);
-        cx.notify();
-    }
-
-    // --- AutoConnect trigger (Rules D1 - D9) ---
-
-    pub(super) fn trigger_autoconnect(
-        &mut self,
-        from_id: &str,
-        side: Side,
-        explicit_kind: Option<StepKind>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.hover.clear();
-        if explicit_kind.is_none() && step_toward(self.flow(), from_id, side).is_some() {
-            let (next, added_line) = connect_toward(self.flow(), from_id, side);
-            if added_line.is_some() && self.history.push(next) {
-                self.reconcile_after_flow_change(Some(window), cx);
-                self.sync_inspector_inputs(window, cx);
-                cx.notify();
-            }
-            return;
-        }
-        let kind = explicit_kind.unwrap_or(self.quick_kind);
-        let (next, maybe_id) = quick_add(self.flow(), from_id, side, kind);
-        let Some(new_id) = maybe_id else {
-            return;
-        };
-        if self.history.push(next) {
-            self.selection = HashSet::from([new_id.clone()]);
-            self.reconcile_after_flow_change(Some(window), cx);
-            self.sync_inspector_inputs(window, cx);
-            self.begin_inline_edit(&new_id, window, cx);
-            cx.notify();
-        }
     }
 }
 

@@ -6,9 +6,11 @@ Follow these engineering rules for every change in this workspace.
 ## Architecture and Crate Boundaries
 
 - Keep all domain logic, layout, routing, crossing hops, undo history, JSON validation, and `.drawio` / `.vsdx` exporters in `crates/flow-core`.
-- Keep `crates/flow-core` free of UI dependencies such as `gpui`, `gpui-pre`, or `gpui-component`.
-- Keep all GPUI views, painting, pointer handlers, and file dialogs in `crates/flow-app`.
-- Keep all UI color tokens, layout dimensions, and shared chrome helpers in `crates/flow-app/src/theme.rs` and follow `docs/ui-spec.md`.
+- Keep zero-dependency shell kernel primitives (`Effects`, `Seq`, `Token`, `Slot`, `StateSlots`, `CommandRegistry`) in `crates/simpul-kernel`.
+- Keep `crates/flow-core` and `crates/simpul-kernel` free of UI dependencies such as `gpui`, `gpui-pre`, or `gpui-component`.
+- Keep all GPUI views, painting, pointer handlers, and file dialogs in `apps/desktop` (`simpul-desktop`).
+- Keep `apps/desktop/src/main.rs` as a thin binary entrypoint that delegates to `apps/desktop/src/lib.rs`.
+- Keep all UI color tokens, layout dimensions, and shared chrome helpers in `apps/desktop/src/theme.rs` and follow `docs/ui-spec.md`.
 - Keep every `.rs` source file at or below 800 lines.
 - Split large modules by responsibility when a file approaches 650 lines.
 
@@ -26,8 +28,9 @@ Follow these engineering rules for every change in this workspace.
 
 - Do not encode interaction, lifecycle, or async state in combinations of booleans, `Option` fields, or wall-clock `Instant` deadlines.
 - Model each stateful subsystem as an explicit `enum` whose variants carry only the data valid in that state.
-- Put pure transition and reconciliation functions in a UI-independent state module (such as `crates/flow-app/src/editor/state.rs`).
-- Deliver timer expirations and async completions as explicit events guarded by monotonic tokens or generation numbers.
+- Put pure transition and reconciliation functions in a UI-independent state module (such as `apps/desktop/src/editor/state.rs`) returning `simpul_kernel::Effects`.
+- Deliver timer expirations and async completions as explicit events guarded by monotonic `simpul_kernel::Token` values issued by `Seq` or generation numbers.
+- Store decoupled feature UI state in `simpul_kernel::StateSlots` rather than growing flat fields on `FlowchartEditor`.
 - Reconcile dependent state (`selection`, `EditorMode`, `HoverState`) through one central function on every document change.
 
 ## Formal Verification with `everystate`
@@ -35,14 +38,14 @@ Follow these engineering rules for every change in this workspace.
 - Maintain bounded TLA+ models in `specs/` for stateful subsystems:
   - `specs/FlowDocument.tla` for `crates/flow-core/src/edits.rs` and `crates/flow-core/src/parse.rs`.
   - `specs/UndoHistory.tla` for `crates/flow-core/src/history.rs`.
-  - `specs/EditorStateMachine.tla` for `crates/flow-app/src/editor/state.rs` and editor actions.
+  - `specs/EditorStateMachine.tla` for `apps/desktop/src/editor/state.rs` and editor actions.
 - Update the matching TLA+ specification whenever you add or change a state transition or invariant.
 - Run `./scripts/guardrails.sh` before every commit.
 
 ## Rust Safety and Code Quality
 
 - Keep `unsafe_code = "forbid"` in the root `Cargo.toml`.
-- Do not use `.unwrap()`, `.expect()`, `panic!`, `unimplemented!`, or `todo!` in `crates/`.
+- Do not use `.unwrap()`, `.expect()`, `panic!`, `unimplemented!`, or `todo!` in `crates/` or `apps/`.
 - Handle errors with typed error enums (`thiserror`) or explicit `Option` / `Result` branches.
 - Keep `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean.
 - Never copy confidential client data into this repository.

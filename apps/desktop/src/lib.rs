@@ -1,9 +1,8 @@
-//! Native desktop swimlane flowchart editor built with GPUI and `gpui-component`.
-
-#![cfg_attr(
-    all(not(debug_assertions), target_os = "windows"),
-    windows_subsystem = "windows"
-)]
+//! Shared desktop library for Simpul (`simpul-desktop`).
+//!
+//! Keeping all application code inside this library target leaves `src/main.rs`
+//! as a thin native entrypoint, ready for future thin-launcher or multi-host
+//! packaging without duplicating crate wiring.
 
 mod camera;
 mod canvas_geom;
@@ -47,7 +46,8 @@ fn bind_shortcuts(cx: &mut gpui::App) {
     ]);
 }
 
-fn main() {
+/// Launch the native Simpul desktop window.
+pub fn run_native() {
     gpui_platform::application().with_assets(Assets).run(|cx| {
         gpui_component::init(cx);
         theme::register_ui_fonts(cx);

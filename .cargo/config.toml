@@ -1,0 +1,17 @@
+# Use rustc's bundled rust-lld on Windows MSVC instead of link.exe (zero extra installs).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
+
+[env]
+# macOS 13+ emits dyld chained fixups (LC_DYLD_CHAINED_FIXUPS) instead of legacy rebase opcodes,
+# cutting pre-main startup instructions on Apple Silicon and Intel Macs.
+MACOSX_DEPLOYMENT_TARGET = "13.0"
+
+[alias]
+lint = "clippy --workspace --all-targets -- -D warnings"
+check-all = "check --workspace --all-targets"
+dev-fast = "run --profile dev-fast -p simpul-desktop --bin simpul"
+verify-core = "run -p flow-core --example verify_core"

@@ -23,7 +23,7 @@ Models the coalesced undo and redo stack in `crates/flow-core/src/history.rs`.
 
 ### `EditorStateMachine.tla`
 
-Models the explicit editor state machines in `crates/flow-app/src/editor/state.rs`, `crates/flow-app/src/editor/mod.rs`, `crates/flow-app/src/editor/pointer.rs`, and `crates/flow-app/src/editor/io.rs`.
+Models the explicit editor state machines in `apps/desktop/src/editor/state.rs`, `apps/desktop/src/editor/mod.rs`, `apps/desktop/src/editor/actions.rs`, `apps/desktop/src/editor/pointer.rs`, and `apps/desktop/src/editor/io.rs`.
 
 - Bounds: 2 lane IDs, 2 step IDs, 1 line ID, `MaxGen = 3`, `MaxToken = 2`, `MaxOpenReq = 2`.
 - Mapped state machines: `EditorMode` (step edits, connector bend drag, connector reconnect, and canvas gestures), `HoverState`, `OpenFileState`, and `reconcile_editor_state`.
@@ -47,5 +47,5 @@ npx --yes everystate specs/EditorStateMachine.tla -config specs/EditorStateMachi
 
 ## Updating Specifications
 
-Whenever you change a state transition in `flow-core` or `flow-app`, update the corresponding `.tla` file in the same change so the formal model stays aligned with the Rust code.
+Whenever you change a state transition in `flow-core`, `simpul-kernel`, or `simpul-desktop`, update the corresponding `.tla` file in the same change so the formal model stays aligned with the Rust code.
 When you add a new invariant, temporarily mutate the action that enforces it to confirm that `everystate` catches the violation with exit code `12`, then restore the fix.

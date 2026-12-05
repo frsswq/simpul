@@ -116,7 +116,7 @@ pub fn write_drawio(flow: &Flow) -> String {
     let diagram_name = if title.is_empty() { "Flowchart" } else { title };
 
     let mut writer = Writer::new(Cursor::new(Vec::new()));
-    let _ = writer
+    if writer
         .create_element("mxfile")
         .with_attribute(("host", "simpul"))
         .write_inner_content(|w| {
@@ -348,7 +348,11 @@ pub fn write_drawio(flow: &Flow) -> String {
                     Ok(())
                 })?;
             Ok(())
-        });
+        })
+        .is_err()
+    {
+        return String::new();
+    }
 
     let bytes = writer.into_inner().into_inner();
     let mut xml = String::from_utf8(bytes).unwrap_or_default();

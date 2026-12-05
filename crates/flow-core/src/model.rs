@@ -59,7 +59,7 @@ pub enum StepKind {
 }
 
 impl StepKind {
-    /// Shapes in the order of Visio's Basic Flowchart stencil.
+    /// All serialized variants in enum order.
     pub const ALL: [Self; 5] = [
         Self::Process,
         Self::Decision,
@@ -68,13 +68,27 @@ impl StepKind {
         Self::End,
     ];
 
-    /// First four shapes shown in Visio's `AutoConnect` hover mini menu.
+    /// Distinct shapes in Visio's `Basic Flowchart Shapes` stencil (`BASFLO_U.VSSX`).
+    pub const STENCIL: [Self; 4] = [Self::Process, Self::Decision, Self::Subprocess, Self::Start];
+
+    /// Four shapes shown in Visio's `AutoConnect` hover mini toolbar.
     pub const QUICK_MENU: [(Self, &'static str); 4] = [
         (Self::Process, "Process"),
         (Self::Decision, "Decision"),
         (Self::Subprocess, "Subprocess"),
         (Self::End, "Start/End"),
     ];
+
+    /// True when both variants represent the same Visio stencil shape (`Start` and `End` share `Start/End`).
+    pub const fn is_same_shape(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Process, Self::Process)
+                | (Self::Decision, Self::Decision)
+                | (Self::Subprocess, Self::Subprocess)
+                | (Self::Start | Self::End, Self::Start | Self::End)
+        )
+    }
 
     pub const fn default_size(self) -> (f64, f64) {
         match self {
@@ -85,21 +99,21 @@ impl StepKind {
 
     pub const fn default_text(self) -> &'static str {
         match self {
-            Self::Process => "New step",
+            Self::Process => "Process",
             Self::Decision => "Decision?",
-            Self::Subprocess => "Other process",
+            Self::Subprocess => "Subprocess",
             Self::Start => "Start",
             Self::End => "End",
         }
     }
 
+    /// Official Microsoft Visio `Basic Flowchart Shapes` master name.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Process => "Process",
             Self::Decision => "Decision",
             Self::Subprocess => "Subprocess",
-            Self::Start => "Start",
-            Self::End => "End",
+            Self::Start | Self::End => "Start/End",
         }
     }
 }

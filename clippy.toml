@@ -1,0 +1,4 @@
+disallowed-methods = [
+  { path = "std::env::var", reason = "read environment variables at a single explicit startup boundary rather than ad-hoc in domain or UI code" },
+  { path = "std::time::SystemTime::now", reason = "keep domain and UI code deterministic; inject wall time at explicit boundaries" },
+]

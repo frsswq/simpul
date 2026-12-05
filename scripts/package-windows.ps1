@@ -24,7 +24,7 @@ try {
     Copy-Item -LiteralPath $BinaryPath -Destination $ExeOut -Force
     Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $StageDir "simpul.exe") -Force
 
-    $FontLicense = Join-Path $RepoRoot "crates\flow-app\assets\fonts\LICENSE.txt"
+    $FontLicense = Join-Path $RepoRoot "apps\desktop\assets\fonts\LICENSE.txt"
     if (Test-Path -LiteralPath $FontLicense) {
         Copy-Item -LiteralPath $FontLicense -Destination (Join-Path $StageDir "Inter-LICENSE.txt") -Force
     }

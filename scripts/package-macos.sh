@@ -27,8 +27,8 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$OUT_DIR"
 cp "$BINARY_PATH" "$APP_DIR/Contents/MacOS/simpul"
 chmod +x "$APP_DIR/Contents/MacOS/simpul"
 
-if [[ -f "$ROOT/crates/flow-app/assets/fonts/LICENSE.txt" ]]; then
-    cp "$ROOT/crates/flow-app/assets/fonts/LICENSE.txt" "$APP_DIR/Contents/Resources/Inter-LICENSE.txt"
+if [[ -f "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" ]]; then
+    cp "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" "$APP_DIR/Contents/Resources/Inter-LICENSE.txt"
 fi
 
 cat <<PLIST > "$APP_DIR/Contents/Info.plist"

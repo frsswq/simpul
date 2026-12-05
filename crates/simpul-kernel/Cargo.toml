@@ -1,0 +1,9 @@
+[package]
+name = "simpul-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency shell kernel for Simpul: explicit state-machine primitives, typed state slots, and command registries."
+
+[lints]
+workspace = true

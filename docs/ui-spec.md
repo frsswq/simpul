@@ -1,15 +1,15 @@
-# Simpul Desktop UI Specification (`flow-app`)
+# Simpul Desktop UI Specification (`simpul-desktop`)
 
 This document defines the design token system, typography rhythm, geometry scales, and UI contract for Simpul.
 The token architecture adapts the `shadcn/ui` theming and `typeset` conventions to a Microsoft Visio Professional desktop shell in GPUI.
-Keep every color, radius, spacing step, font feature, control height, and shadow tier in `crates/flow-app/src/theme.rs`.
+Keep every color, radius, spacing step, font feature, control height, and shadow tier in `apps/desktop/src/theme.rs`.
 
 ## Design Baseline
 
 Simpul combines the familiar Microsoft Visio (Office Fluent light) desktop workspace with `shadcn/ui` token discipline.
 Maximize diagram canvas area and keep chrome calm, crisp, and predictable.
 
-## 1. Paired Semantic Color Tokens (`crates/flow-app/src/theme.rs`)
+## 1. Paired Semantic Color Tokens (`apps/desktop/src/theme.rs`)
 
 Follow the `shadcn/ui` surface-and-foreground pairing rule: every surface token has a matching foreground token for text and icons that sit on that surface.
 Do not write raw hex literals inside editor chrome modules.
@@ -56,7 +56,7 @@ Use only named spacing tokens from `crate::theme` for flex gaps and padding:
 
 ## 4. Typeset Typography, Line Height, and OpenType Kerning
 
-Bundle `Inter` v4.1 (SIL OFL 1.1: Regular, Medium, SemiBold, and Bold static TTFs under `crates/flow-app/assets/fonts/`) and register it as `UI_FONT_FAMILY` at startup so chrome typography stays identical across Linux, Windows, and macOS.
+Bundle `Inter` v4.1 (SIL OFL 1.1: Regular, Medium, SemiBold, and Bold static TTFs under `apps/desktop/assets/fonts/`) and register it as `UI_FONT_FAMILY` at startup so chrome typography stays identical across Linux, Windows, and macOS.
 Keep flowchart diagram template fonts (`Georgia`, `Calibri`, `Arial Narrow` in `crates/flow-core/src/style.rs`) separate from app chrome.
 Model typography through named `TypeStyle` tokens (`size`, `line_height`, `weight`, `color`, `tabular_nums`) rendered with `theme::typeset(...)`.
 Enable OpenType kerning and standard ligatures (`kern = 1`, `liga = 1`) on the root chrome container via `font_features_ui()`.
@@ -88,18 +88,18 @@ Keep the window structure fixed to six clear regions:
 
 1. **Quick-Access Header (`QAT_HEIGHT` = 36 px):** vector brand mark, Quick Access icon buttons (`Save`, `Undo`, `Redo`), document name without file extension, `Properties` pane toggle, and primary `Export .vsdx` action.
 2. **Tabbed Ribbon (`TAB_BAR_HEIGHT` = 28 px, `RIBBON_CARD_HEIGHT` = 76 px):** `Home`, `Insert`, `Design`, and `View` tabs over an elevated rounded command card with `ribbon_divider()` separators and `TYPE_CAPTION` group labels.
-3. **Collapsible `Shapes` Stencil Pane (`SHAPES_PANE_WIDTH` = 216 px / `SHAPES_RAIL_WIDTH` = 34 px):** Visio-blue `Shapes` header, collapse chevron, `Basic Flowchart Shapes` banner, and draggable stencil rows.
+3. **Collapsible `Shapes` Stencil Pane (`SHAPES_PANE_WIDTH` = 216 px / `SHAPES_RAIL_WIDTH` = 34 px):** Visio-blue `Shapes` header, collapse chevron, `Basic Flowchart Shapes` banner, and a 2-column draggable icon grid for the four Visio stencil shapes (`Process`, `Decision`, `Subprocess`, `Start/End`).
 4. **Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with optional inch/quarter-inch gridlines, optional top/left inch rulers (`RULER_THICKNESS` = 20 px), and floating Pan & Zoom minimap when enabled.
-5. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width.
-6. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and item counts, Pan & Zoom toggle, Fit Page button, and zoom slider with click-to-reset percentage.
+5. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, using icon-first controls (`Change Shape` 4-icon strip, header icon actions for `Reset Position` / `Reset Connector` / `Delete Shape`, and icon buttons for Swimlane reorder/delete/insert) with hover tooltips.
+6. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
 
 ## 7. Copy and Audience Rules
 
 Simpul is for non-technical business users.
 
 - Never surface `.json`, `JSON`, schema jargon, or internal element IDs in buttons, titles, dialogs, or status messages.
-- Use plain Office terms such as `New`, `Open`, `Save`, `Properties`, `Swimlanes`, `Export .vsdx`, and `draw.io`.
-- Keep button labels to 1-2 short words and avoid multi-line instructional paragraphs inside tool panes.
+- Use standard Microsoft Visio terminology across all controls and messages: `Process`, `Decision`, `Subprocess`, `Start/End`, `Connector`, `Swimlane`, `Change Shape`, `Number Shapes`, `Fit to Window`, `Pan & Zoom`, `Properties`, `Export .vsdx`, and `draw.io`.
+- Prioritize crisp vector icons with hover tooltips over text abbreviations (never use text abbreviations such as `Up` or `Dn`, or text-only shape pickers).
 - Keep destructive controls calm (neutral ghost icons instead of bright red pills) unless confirming an irreversible action.
 
 ## 8. Visual Verification
