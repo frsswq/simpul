@@ -282,9 +282,11 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("{label}: invalid zip: {e}"))?;
     let mut saw_page1 = false;
+    let mut saw_pages = false;
+    let mut saw_line_jump_code = false;
     let mut saw_core = false;
     let mut connect_count = 0usize;
-    let mut arc_row_count = 0usize;
+    let mut master_shape_count = 0usize;
     let mut shape_count = 0usize;
 
     for idx in 0..archive.len() {
@@ -323,6 +325,11 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
                         format!("{label}: docProps/core.xml dc:title {actual:?} != {title:?}"),
                     )?;
                 }
+            } else if name == "visio/pages/pages.xml" {
+                saw_pages = true;
+                if content.contains("LineJumpCode") && content.contains("LineJumpStyle") {
+                    saw_line_jump_code = true;
+                }
             } else if name == "visio/pages/page1.xml" {
                 saw_page1 = true;
                 let mut reader = Reader::from_str(&content);
@@ -335,12 +342,11 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
                                 connect_count += 1;
                             } else if tag.as_ref() == b"Shape" {
                                 shape_count += 1;
-                            } else if tag.as_ref() == b"Row" {
-                                for attr in e.attributes().flatten() {
-                                    if attr.key.as_ref() == b"T" && attr.value.as_ref() == b"ArcTo"
-                                    {
-                                        arc_row_count += 1;
-                                    }
+                                if e.attributes()
+                                    .flatten()
+                                    .any(|a| a.key.as_ref() == b"Master")
+                                {
+                                    master_shape_count += 1;
                                 }
                             }
                         }
@@ -353,10 +359,17 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
     }
 
     check(saw_page1, format!("{label}: missing visio/pages/page1.xml"))?;
+    check(saw_pages, format!("{label}: missing visio/pages/pages.xml"))?;
     check(saw_core, format!("{label}: missing docProps/core.xml"))?;
     check(
         shape_count >= flow.steps.len() + flow.lines.len(),
         format!("{label}: unexpectedly low shape count {shape_count}"),
+    )?;
+    check(
+        master_shape_count >= 2 + flow.lanes.len() + flow.steps.len() + flow.lines.len(),
+        format!(
+            "{label}: expected native Visio master shapes for CFF, lanes, steps, and lines, found {master_shape_count}"
+        ),
     )?;
     check(
         connect_count == flow.lines.len() * 2,
@@ -367,8 +380,8 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
     )?;
     if expect_hops {
         check(
-            arc_row_count > 0,
-            format!("{label}: expected ArcTo hop rows for crossing lines, found 0"),
+            saw_line_jump_code,
+            format!("{label}: expected native Visio LineJumpCode/LineJumpStyle in pages.xml"),
         )?;
     }
     Ok(())

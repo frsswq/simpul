@@ -15,12 +15,6 @@ if (-not (Test-Path -LiteralPath $VsdxPath)) {
     throw "VSDX file not found: $VsdxPath"
 }
 
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("flowchart-visio-" + [System.Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-$localVsdx = Join-Path $tempDir ([System.IO.Path]::GetFileName($VsdxPath))
-[System.IO.File]::WriteAllBytes($localVsdx, [System.IO.File]::ReadAllBytes($VsdxPath))
-Unblock-File -LiteralPath $localVsdx -ErrorAction SilentlyContinue
-
 $visio = $null
 $doc = $null
 $startedNew = $false
@@ -38,7 +32,11 @@ try {
 
     # visOpenRO (2) | visOpenDontList (128) | visOpenNoWorkspace (256) | visOpenMacrosDisabled (1024)
     $openFlags = 2 -bor 128 -bor 256 -bor 1024
-    $doc = $visio.Documents.OpenEx($localVsdx, $openFlags)
+
+    # Open the source path directly. Do not copy it to a temp file in this
+    # PowerShell session: Visio blocks forever when asked to open a .vsdx that
+    # was created after this same process started (reproduced on this host).
+    $doc = $visio.Documents.OpenEx($VsdxPath, $openFlags)
 
     $pageCount = $doc.Pages.Count
     if ($pageCount -lt 1) {
@@ -57,13 +55,14 @@ try {
     }
 
     if ($ExportPngPath -ne "") {
-        $localPng = Join-Path $tempDir "page1.png"
-        $page.Export($localPng)
         $destDir = Split-Path -Parent $ExportPngPath
         if ($destDir -and -not (Test-Path -LiteralPath $destDir)) {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         }
-        [System.IO.File]::WriteAllBytes($ExportPngPath, [System.IO.File]::ReadAllBytes($localPng))
+        if (Test-Path -LiteralPath $ExportPngPath) {
+            Remove-Item -LiteralPath $ExportPngPath -Force
+        }
+        $page.Export($ExportPngPath)
     }
 
     Write-Output "Visio COM check PASSED: pages=$pageCount shapes=$shapeCount connects=$connectCount file=$VsdxPath"
@@ -90,8 +89,5 @@ try {
     }
     if ($null -ne $visio) {
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($visio)
-    }
-    if (Test-Path -LiteralPath $tempDir) {
-        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

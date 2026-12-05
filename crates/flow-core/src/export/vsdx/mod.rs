@@ -1,39 +1,43 @@
-//! Export a flowchart to a native Microsoft Visio `.vsdx` archive using `quick-xml`.
+//! Native Microsoft Visio `.vsdx` export and import.
 
 mod geometry;
 mod package;
 mod page;
+mod parse;
+mod read;
+mod resolve;
 
 use std::collections::HashMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use thiserror::Error;
 
 use crate::geometry::{
     document_box, end_point, frame_of, logo_place, number_box, route_all_lines, shows_number,
 };
-use crate::hops::line_hops;
-use crate::model::{End, Flow, Point, Rect, Step};
-use crate::parse::{FlowError, parse_flow_json, write_flow_json};
+use crate::model::{End, Flow, Point, Rect, Step, StepKind};
 use crate::style::{
-    CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER,
-    LANE_FONT, LANE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE,
-    TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
+    CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE,
+    PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT,
 };
 use crate::svg_path::PathError;
 use crate::template::template_for;
 
-use geometry::Outline;
 use package::{
-    clean_package, embed_solution_xml, extract_solution_xml, part_text, read_masters, unzip_parts,
-    update_pages_xml, zip_parts,
+    MasterInfo, clean_package, part_text, read_masters, unzip_parts, update_pages_xml, zip_parts,
 };
 use page::{Align, Glue, Margins, PageWriter, ShapeStyle};
 
+const CFF_CONTAINER_MASTER: &str = "CFF Container";
+const SWIMLANE_LIST_MASTER: &str = "Swimlane List";
+const SWIMLANE_MASTER: &str = "Swimlane";
+const PROCESS_MASTER: &str = "Process";
+const DECISION_MASTER: &str = "Decision";
+const SUBPROCESS_MASTER: &str = "Subprocess";
+const START_END_MASTER: &str = "Start/End";
+const DOCUMENT_MASTER: &str = "Document";
 const CONNECTOR_MASTER: &str = "Dynamic connector";
 
-/// Clean Visio starter package embedded at compile time.
+/// Clean Visio CFF + Basic Flowchart starter package embedded at compile time.
 pub const STARTER_VSDX: &[u8] = include_bytes!("../../../assets/starter.vsdx");
 
 #[derive(Debug, Error)]
@@ -55,20 +59,65 @@ pub enum VsdxError {
 }
 
 pub use geometry::padded_path;
+pub use read::read_vsdx;
 
-/// Export a flowchart to `.vsdx` bytes using the embedded clean starter package.
+/// Export a flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
 pub fn write_vsdx(flow: &Flow) -> Result<Vec<u8>, VsdxError> {
     write_vsdx_with_starter(flow, STARTER_VSDX)
 }
 
-/// Export a flowchart to `.vsdx` bytes using a supplied starter `.vsdx` archive.
+fn require_master<'a>(
+    masters: &'a HashMap<String, MasterInfo>,
+    name: &str,
+) -> Result<&'a MasterInfo, VsdxError> {
+    masters
+        .get(name)
+        .ok_or_else(|| VsdxError::MissingMaster(name.to_owned()))
+}
+
+fn step_master(
+    masters: &HashMap<String, MasterInfo>,
+    kind: StepKind,
+) -> Result<&MasterInfo, VsdxError> {
+    let name = match kind {
+        StepKind::Process => PROCESS_MASTER,
+        StepKind::Decision => DECISION_MASTER,
+        StepKind::Subprocess => SUBPROCESS_MASTER,
+        StepKind::Start | StepKind::End => START_END_MASTER,
+    };
+    require_master(masters, name)
+}
+
+const fn kind_tag(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::Process => "process",
+        StepKind::Decision => "decision",
+        StepKind::Subprocess => "subprocess",
+        StepKind::Start => "start",
+        StepKind::End => "end",
+    }
+}
+
+fn sheet_refs(ids: &[usize]) -> String {
+    ids.iter()
+        .map(|id| format!("Sheet.{id}!SheetRef()"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn sum_depends(clauses: &[String]) -> String {
+    format!("SUM({})", clauses.join(","))
+}
+
+/// Export a flowchart to native Visio `.vsdx` bytes using a supplied starter `.vsdx` archive.
 pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, VsdxError> {
     let mut parts = unzip_parts(starter)?;
     let masters = read_masters(&parts)?;
-    let connector = masters
-        .get(CONNECTOR_MASTER)
-        .ok_or_else(|| VsdxError::MissingMaster(CONNECTOR_MASTER.to_owned()))?
-        .clone();
+    let cff_master = require_master(&masters, CFF_CONTAINER_MASTER)?.clone();
+    let list_master = require_master(&masters, SWIMLANE_LIST_MASTER)?.clone();
+    let lane_master = require_master(&masters, SWIMLANE_MASTER)?.clone();
+    let doc_master = require_master(&masters, DOCUMENT_MASTER)?.clone();
+    let connector_master = require_master(&masters, CONNECTOR_MASTER)?.clone();
 
     let frame = frame_of(flow);
     let page_width = frame.width / PX_PER_INCH;
@@ -84,40 +133,187 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         .get(template.code_field)
         .map_or("", String::as_str);
 
-    // Title bar, logo, and code
-    page.shape(
-        frame.title,
-        Outline::Box,
-        ShapeStyle {
-            fill: Some(PAPER),
-            line: Some(FRAME_LINE),
-            weight: FRAME_STROKE,
-            text: Some(title),
-            font: TITLE_FONT,
-            size: TITLE_FONT_SIZE,
-            bold: true,
-            margins: Margins {
-                left: Some(frame.logo.width + 40.0),
-                right: Some(frame.code.width + 40.0),
-                ..Margins::default()
-            },
-            ..ShapeStyle::default()
+    // Pre-allocate deterministic Visio sheet IDs so all container/list/callout relationships are exact.
+    let mut next_id = 1usize;
+    let mut alloc = || {
+        let id = next_id;
+        next_id += 1;
+        id
+    };
+
+    let cff_id = alloc();
+    let cff_body_id = alloc();
+    let cff_title_id = alloc();
+    let list_id = alloc();
+
+    let mut lane_ids: Vec<(usize, usize, usize)> = Vec::with_capacity(frame.lanes.len());
+    let mut lane_sheet_by_id: HashMap<&str, usize> = HashMap::with_capacity(frame.lanes.len());
+    for lane in &frame.lanes {
+        let lid = alloc();
+        let body_id = alloc();
+        let header_id = alloc();
+        lane_ids.push((lid, body_id, header_id));
+        lane_sheet_by_id.insert(lane.id.as_str(), lid);
+    }
+
+    let mut step_sheet_ids: Vec<usize> = Vec::with_capacity(flow.steps.len());
+    let mut step_sheet_by_id: HashMap<&str, usize> = HashMap::with_capacity(flow.steps.len());
+    let mut badge_sheet_ids: Vec<Option<usize>> = Vec::with_capacity(flow.steps.len());
+    let mut doc_sheet_ids: Vec<Option<usize>> = Vec::with_capacity(flow.steps.len());
+
+    for step in &flow.steps {
+        let sid = alloc();
+        step_sheet_ids.push(sid);
+        step_sheet_by_id.insert(step.id.as_str(), sid);
+        badge_sheet_ids.push(shows_number(step).then(&mut alloc));
+        doc_sheet_ids
+            .push((step.kind.allows_document() && step.document.is_some()).then(&mut alloc));
+    }
+
+    let mut line_sheet_ids: Vec<usize> = Vec::with_capacity(flow.lines.len());
+    for _ in &flow.lines {
+        line_sheet_ids.push(alloc());
+    }
+
+    let logo_box_id = alloc();
+    let logo_id = alloc();
+    let code_id = alloc();
+
+    // Group members per lane for Visio Swimlane container relationships.
+    let mut lane_members: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut all_list_members: Vec<usize> = Vec::new();
+    for (idx, step) in flow.steps.iter().enumerate() {
+        let sid = step_sheet_ids[idx];
+        all_list_members.push(sid);
+        if let Some(&lsheet) = lane_sheet_by_id.get(step.lane.as_str()) {
+            lane_members.entry(lsheet).or_default().push(sid);
+            if let Some(bid) = badge_sheet_ids[idx] {
+                all_list_members.push(bid);
+                lane_members.entry(lsheet).or_default().push(bid);
+            }
+            if let Some(did) = doc_sheet_ids[idx] {
+                all_list_members.push(did);
+                lane_members.entry(lsheet).or_default().push(did);
+            }
+        }
+    }
+
+    let step_lane_map: HashMap<&str, &str> = flow
+        .steps
+        .iter()
+        .map(|s| (s.id.as_str(), s.lane.as_str()))
+        .collect();
+    for (idx, line) in flow.lines.iter().enumerate() {
+        let cid = line_sheet_ids[idx];
+        all_list_members.push(cid);
+        if let (Some(&fl), Some(&tl)) = (
+            step_lane_map.get(line.from.step.as_str()),
+            step_lane_map.get(line.to.step.as_str()),
+        ) && fl == tl
+            && let Some(&lsheet) = lane_sheet_by_id.get(fl)
+        {
+            lane_members.entry(lsheet).or_default().push(cid);
+        }
+    }
+
+    // 1. Emit CFF Container with diagram-level custom properties.
+    let cff_rel = format!("SUM(DEPENDSON(1,Sheet.{list_id}!SheetRef()))");
+    let mut cff_prop_storage: Vec<(String, String)> = vec![
+        ("SimpulFlowId".to_owned(), flow.id.clone()),
+        ("SimpulTemplate".to_owned(), flow.template.clone()),
+    ];
+    for (key, val) in &flow.fields {
+        if key != template.title_field && key != template.code_field {
+            cff_prop_storage.push((format!("SimpulField_{key}"), val.clone()));
+        }
+    }
+    let cff_props: Vec<(&str, &str)> = cff_prop_storage
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+
+    page.cff_container(
+        cff_id,
+        cff_body_id,
+        cff_title_id,
+        &cff_master,
+        Rect::new(0.0, 0.0, frame.width, frame.height),
+        frame.title.height,
+        title,
+        frame.lanes.len(),
+        Margins {
+            left: Some(frame.logo.width + 40.0),
+            right: Some(frame.code.width + 40.0),
+            ..Margins::default()
         },
+        &cff_rel,
+        &cff_props,
     )?;
-    page.shape(
+
+    // 2. Emit Swimlane List.
+    let first_lane_y = frame.lanes.first().map_or(frame.title.height, |l| l.rect.y);
+    let total_lanes_h: f64 = frame.lanes.iter().map(|l| l.rect.height).sum();
+    let ordered_lane_sheets: Vec<usize> = lane_ids.iter().map(|(id, _, _)| *id).collect();
+    let mut list_clauses = Vec::new();
+    if !all_list_members.is_empty() {
+        list_clauses.push(format!("DEPENDSON(1,{})", sheet_refs(&all_list_members)));
+    }
+    list_clauses.push(format!("DEPENDSON(2,{})", sheet_refs(&ordered_lane_sheets)));
+    list_clauses.push(format!("DEPENDSON(4,Sheet.{cff_id}!SheetRef())"));
+    let list_rel = sum_depends(&list_clauses);
+
+    page.swimlane_list(
+        list_id,
+        &list_master,
+        Rect::new(0.0, first_lane_y, frame.width, total_lanes_h),
+        template.frame.lane_header_width,
+        &list_rel,
+    )?;
+
+    // 3. Emit each native Swimlane container.
+    for (idx, lane) in frame.lanes.iter().enumerate() {
+        let (lid, body_id, header_id) = lane_ids[idx];
+        let mut clauses = vec![format!("DEPENDSON(5,Sheet.{list_id}!SheetRef())")];
+        if let Some(members) = lane_members.get(&lid)
+            && !members.is_empty()
+        {
+            clauses.push(format!("DEPENDSON(1,{})", sheet_refs(members)));
+        }
+        let lane_rel = sum_depends(&clauses);
+        page.swimlane(
+            lid,
+            body_id,
+            header_id,
+            list_id,
+            &lane_master,
+            lane.rect,
+            lane.header.width,
+            &lane.id,
+            &lane.name,
+            &lane_rel,
+        )?;
+    }
+
+    // 4. Emit header logo box, vector logo, and code box inside the CFF title header area.
+    page.box_shape(
+        logo_box_id,
         frame.logo,
-        Outline::Box,
         ShapeStyle {
             fill: None,
             line: Some(FRAME_LINE),
             weight: FRAME_STROKE,
+            props: &[("SimpulRole", "logo")],
             ..ShapeStyle::default()
         },
     )?;
-    page.logo(logo_place(frame.logo, &template.logo), &template.logo)?;
-    page.shape(
+    page.logo(
+        logo_id,
+        logo_place(frame.logo, &template.logo),
+        &template.logo,
+    )?;
+    page.box_shape(
+        code_id,
         frame.code,
-        Outline::Box,
         ShapeStyle {
             fill: None,
             line: None,
@@ -130,55 +326,16 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 right: Some(20.0),
                 ..Margins::default()
             },
+            props: &[("SimpulRole", "code")],
             ..ShapeStyle::default()
         },
     )?;
 
-    // Swimlanes
-    for lane in &frame.lanes {
-        page.shape(
-            lane.rect,
-            Outline::Box,
-            ShapeStyle {
-                fill: Some(PAPER),
-                line: Some(FRAME_LINE),
-                weight: FRAME_STROKE,
-                ..ShapeStyle::default()
-            },
-        )?;
-        page.shape(
-            lane.header,
-            Outline::Box,
-            ShapeStyle {
-                fill: Some(PAPER),
-                line: Some(FRAME_LINE),
-                weight: FRAME_STROKE,
-                text: Some(&lane.name),
-                font: LANE_FONT,
-                size: LANE_FONT_SIZE,
-                bold: true,
-                vertical: true,
-                ..ShapeStyle::default()
-            },
-        )?;
-        let right = lane.header.x + lane.header.width;
-        page.shape(
-            Rect::new(right, lane.rect.y, lane.rect.width - right, 0.0),
-            Outline::Top,
-            ShapeStyle {
-                fill: None,
-                line: Some(LANE_DIVIDER),
-                weight: 1.0,
-                dashed: true,
-                ..ShapeStyle::default()
-            },
-        )?;
-    }
-
-    // Steps and connection rows
+    // 5. Emit native Visio master shapes for steps (`Process`, `Decision`, `Subprocess`, `Start/End`).
     let ends = connection_rows(flow);
-    let mut shape_ids: HashMap<&str, usize> = HashMap::new();
-    for step in &flow.steps {
+    for (idx, step) in flow.steps.iter().enumerate() {
+        let sid = step_sheet_ids[idx];
+        let master = step_master(&masters, step.kind)?;
         let local_step = Step {
             x: 0.0,
             y: 0.0,
@@ -187,10 +344,40 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         let connections: Vec<Point> = ends
             .get(step.id.as_str())
             .map_or_default(|list| list.iter().map(|end| end_point(&local_step, end)).collect());
-        let name = format!("Step {}", step.number);
-        let id = page.shape(
+        let name = if step.number.is_empty() {
+            format!("Step {}", step.id)
+        } else {
+            format!("Step {}", step.number)
+        };
+
+        let mut rel_clauses = Vec::new();
+        if let Some(&lsheet) = lane_sheet_by_id.get(step.lane.as_str()) {
+            rel_clauses.push(format!(
+                "DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lsheet}!SheetRef())"
+            ));
+        }
+        let mut callouts = Vec::new();
+        if let Some(bid) = badge_sheet_ids[idx] {
+            callouts.push(bid);
+        }
+        if let Some(did) = doc_sheet_ids[idx] {
+            callouts.push(did);
+        }
+        if !callouts.is_empty() {
+            rel_clauses.push(format!("DEPENDSON(3,{})", sheet_refs(&callouts)));
+        }
+        let rel_str = (!rel_clauses.is_empty()).then(|| sum_depends(&rel_clauses));
+        let pinned_s = if step.pinned { "1" } else { "0" };
+        let props = [
+            ("StepId", step.id.as_str()),
+            ("SimpulKind", kind_tag(step.kind)),
+            ("SimpulPinned", pinned_s),
+        ];
+
+        page.master_shape(
+            sid,
+            master,
             step.rect(),
-            Outline::from(step.kind),
             ShapeStyle {
                 fill: Some(PAPER),
                 line: Some(INK),
@@ -205,19 +392,29 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 },
                 name: Some(&name),
                 connections: &connections,
-                step_id: Some(&step.id),
+                relationships: rel_str.as_deref(),
+                props: &props,
                 ..ShapeStyle::default()
             },
         )?;
-        shape_ids.insert(step.id.as_str(), id);
     }
 
-    // Number boxes and documents
-    for step in &flow.steps {
-        if shows_number(step) {
-            page.shape(
+    // 6. Emit callout-linked step number badges and native `Document` master callouts.
+    for (idx, step) in flow.steps.iter().enumerate() {
+        let sid = step_sheet_ids[idx];
+        let lane_clause = lane_sheet_by_id.get(step.lane.as_str()).map(|lsheet| {
+            format!("DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lsheet}!SheetRef())")
+        });
+        let callout_rel = match lane_clause {
+            Some(lc) => format!("SUM(DEPENDSON(6,Sheet.{sid}!SheetRef()),{lc})"),
+            None => format!("SUM(DEPENDSON(6,Sheet.{sid}!SheetRef()))"),
+        };
+
+        if let Some(bid) = badge_sheet_ids[idx] {
+            let props = [("SimpulRole", "number"), ("ParentStepId", step.id.as_str())];
+            page.box_shape(
+                bid,
                 number_box(step),
-                Outline::Box,
                 ShapeStyle {
                     fill: None,
                     line: Some(INK),
@@ -232,16 +429,22 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                         top: Some(0.0),
                         bottom: Some(0.0),
                     },
+                    relationships: Some(&callout_rel),
+                    props: &props,
                     ..ShapeStyle::default()
                 },
             )?;
         }
-        if step.kind.allows_document()
-            && let Some(ref document) = step.document
-        {
-            page.shape(
+
+        if let (Some(did), Some(document)) = (doc_sheet_ids[idx], step.document.as_deref()) {
+            let props = [
+                ("SimpulRole", "document"),
+                ("ParentStepId", step.id.as_str()),
+            ];
+            page.master_shape(
+                did,
+                &doc_master,
                 document_box(step),
-                Outline::Document,
                 ShapeStyle {
                     fill: Some(PAPER),
                     line: Some(INK),
@@ -255,19 +458,20 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                         bottom: Some(8.0),
                         ..Margins::default()
                     },
+                    relationships: Some(&callout_rel),
+                    props: &props,
                     ..ShapeStyle::default()
                 },
             )?;
         }
     }
 
-    // Connectors and crossing hops
+    // 7. Emit native `Dynamic connector` shapes with glue and page-level crossing jumps.
     let paths = route_all_lines(flow);
-    let hops = line_hops(&paths);
     for (index, line) in flow.lines.iter().enumerate() {
         let (Some(&from_sheet), Some(&to_sheet)) = (
-            shape_ids.get(line.from.step.as_str()),
-            shape_ids.get(line.to.step.as_str()),
+            step_sheet_by_id.get(line.from.step.as_str()),
+            step_sheet_by_id.get(line.to.step.as_str()),
         ) else {
             continue;
         };
@@ -276,9 +480,25 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 .and_then(|list| list.iter().position(|known| same_end(known, end)))
                 .unwrap_or(0)
         };
+        let same_lane_sheet = match (
+            step_lane_map.get(line.from.step.as_str()),
+            step_lane_map.get(line.to.step.as_str()),
+        ) {
+            (Some(&fl), Some(&tl)) if fl == tl => lane_sheet_by_id.get(fl).copied(),
+            _ => None,
+        };
+        let conn_rel = match same_lane_sheet {
+            Some(ls) => {
+                format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{ls}!SheetRef()))")
+            }
+            None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
+        };
+        let pinned_s = if line.pinned { "1" } else { "0" };
+        let props = [("LineId", line.id.as_str()), ("SimpulPinned", pinned_s)];
+
         page.line(
+            line_sheet_ids[index],
             &paths[index],
-            &hops[index],
             Glue {
                 sheet: from_sheet,
                 row: row_of(&line.from),
@@ -287,8 +507,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 sheet: to_sheet,
                 row: row_of(&line.to),
             },
-            &connector,
+            &connector_master,
             line.label.as_deref(),
+            Some(&conn_rel),
+            &props,
         )?;
     }
 
@@ -297,37 +519,8 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     let updated_pages = update_pages_xml(&pages_xml, page_width, page_height)?;
     parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
 
-    if let Ok(json) = write_flow_json(flow) {
-        let encoded = STANDARD.encode(json.as_bytes());
-        let doc_xml = part_text(&parts, "visio/document.xml")?;
-        let updated_doc = embed_solution_xml(&doc_xml, &encoded)?;
-        parts.insert("visio/document.xml".to_owned(), updated_doc);
-    }
     let clean = clean_package(parts, title)?;
     zip_parts(&clean)
-}
-
-/// Read a flowchart saved by Simpul from a `.vsdx` archive (`visio/document.xml` `<SolutionXML>`).
-pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
-    let parts = unzip_parts(bytes)
-        .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
-    if let Ok(doc_xml) = part_text(&parts, "visio/document.xml")
-        && let Ok(Some(encoded)) = extract_solution_xml(&doc_xml)
-    {
-        let decoded = STANDARD
-            .decode(encoded.trim().as_bytes())
-            .map_err(|err| FlowError::Validation(format!("corrupt Simpul Visio payload: {err}")))?;
-        let json = String::from_utf8(decoded).map_err(|_| {
-            FlowError::Validation("invalid UTF-8 in Simpul Visio payload".to_owned())
-        })?;
-        return parse_flow_json(&json);
-    }
-    if let Ok(json) = part_text(&parts, "simpul/flow.json") {
-        return parse_flow_json(&json);
-    }
-    Err(FlowError::Validation(
-        "this Visio file does not contain editable Simpul flowchart data".to_owned(),
-    ))
 }
 
 fn same_end(a: &End, b: &End) -> bool {

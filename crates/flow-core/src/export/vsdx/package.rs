@@ -17,6 +17,8 @@ pub type Parts = BTreeMap<String, Vec<u8>>;
 #[derive(Debug, Clone)]
 pub struct MasterInfo {
     pub id: String,
+    pub name_u: String,
+    pub target: String,
     pub geometry_rows: usize,
 }
 
@@ -69,8 +71,21 @@ pub fn part_text(parts: &Parts, name: &str) -> Result<String, VsdxError> {
 
 /// Structurally read Visio masters from `masters.xml`, `masters.xml.rels`, and `masterN.xml`.
 pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxError> {
-    let index = part_text(parts, "visio/masters/masters.xml")?;
-    let rels = part_text(parts, "visio/masters/_rels/masters.xml.rels")?;
+    let list = read_master_list(parts)?;
+    Ok(list
+        .into_iter()
+        .map(|info| (info.name_u.clone(), info))
+        .collect())
+}
+
+/// Read all masters present in a `.vsdx` archive (returns empty vec if archive has no masters).
+pub fn read_master_list(parts: &Parts) -> Result<Vec<MasterInfo>, VsdxError> {
+    let Ok(index) = part_text(parts, "visio/masters/masters.xml") else {
+        return Ok(Vec::new());
+    };
+    let Ok(rels) = part_text(parts, "visio/masters/_rels/masters.xml.rels") else {
+        return Ok(Vec::new());
+    };
 
     let mut targets: HashMap<String, String> = HashMap::new();
     let mut rel_reader = Reader::from_str(&rels);
@@ -88,7 +103,7 @@ pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxEr
         }
     }
 
-    let mut masters = HashMap::new();
+    let mut masters = Vec::new();
     let mut reader = Reader::from_str(&index);
     let mut current_master: Option<(String, String)> = None;
     loop {
@@ -96,7 +111,9 @@ pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxEr
             Event::Eof => break,
             Event::Start(e) if e.name().as_ref() == b"Master" => {
                 let id = attr_string(&e, b"ID").unwrap_or_default();
-                let name_u = attr_string(&e, b"NameU").unwrap_or_default();
+                let name_u = attr_string(&e, b"NameU")
+                    .or_else(|| attr_string(&e, b"Name"))
+                    .unwrap_or_default();
                 current_master = Some((id, name_u));
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"Rel" => {
@@ -105,15 +122,15 @@ pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxEr
                     && let Some(target) = targets.get(&rel_id)
                 {
                     let master_path = format!("visio/masters/{target}");
-                    let content = part_text(parts, &master_path)?;
-                    let geometry_rows = count_first_geometry_rows(&content)?;
-                    masters.insert(
-                        name_u.clone(),
-                        MasterInfo {
-                            id: id.clone(),
-                            geometry_rows,
-                        },
-                    );
+                    let geometry_rows = part_text(parts, &master_path)
+                        .and_then(|content| count_first_geometry_rows(&content))
+                        .unwrap_or(0);
+                    masters.push(MasterInfo {
+                        id: id.clone(),
+                        name_u: name_u.clone(),
+                        target: master_path,
+                        geometry_rows,
+                    });
                 }
             }
             Event::End(e) if e.name().as_ref() == b"Master" => {
@@ -252,43 +269,7 @@ pub fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> 
     Ok(parts)
 }
 
-/// Embed a base64-encoded Simpul flowchart payload inside `visio/document.xml` using
-/// Visio's official `<SolutionXML Name="simpul">` extension element.
-pub fn embed_solution_xml(document_xml: &str, encoded_flow: &str) -> Result<Vec<u8>, VsdxError> {
-    let mut reader = Reader::from_str(document_xml);
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    let mut skip_existing = false;
-    loop {
-        match reader.read_event()? {
-            Event::Eof => break,
-            Event::Start(e)
-                if e.name().as_ref() == b"SolutionXML"
-                    && attr_string(&e, b"Name").as_deref() == Some("simpul") =>
-            {
-                skip_existing = true;
-            }
-            Event::End(e) if skip_existing && e.name().as_ref() == b"SolutionXML" => {
-                skip_existing = false;
-            }
-            _ if skip_existing => {}
-            Event::End(e) if e.name().as_ref() == b"VisioDocument" => {
-                writer
-                    .create_element("SolutionXML")
-                    .with_attribute(("Name", "simpul"))
-                    .write_inner_content(|w| {
-                        w.create_element("SimpulFlow")
-                            .write_text_content(BytesText::new(encoded_flow))?;
-                        Ok(())
-                    })?;
-                writer.write_event(Event::End(e))?;
-            }
-            other => writer.write_event(other)?,
-        }
-    }
-    Ok(writer.into_inner().into_inner())
-}
-
-/// Extract the base64 payload from `<SolutionXML Name="simpul"><SimpulFlow>...</SimpulFlow></SolutionXML>`.
+/// Extract legacy Simpul base64 payload from `<SolutionXML Name="simpul"><SimpulFlow>...</SimpulFlow></SolutionXML>`.
 pub fn extract_solution_xml(document_xml: &str) -> Result<Option<String>, VsdxError> {
     let mut reader = Reader::from_str(document_xml);
     let mut in_solution = false;
@@ -330,7 +311,11 @@ fn strip_custom_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
         match reader.read_event()? {
             Event::Eof => break,
             Event::Empty(e) if e.name().as_ref() == b"Override" => {
-                if attr_string(&e, b"PartName").as_deref() == Some("/docProps/custom.xml") {
+                let part = attr_string(&e, b"PartName");
+                if matches!(
+                    part.as_deref(),
+                    Some("/docProps/custom.xml" | "/docProps/thumbnail.emf")
+                ) {
                     continue;
                 }
                 writer.write_event(Event::Empty(e))?;
@@ -428,7 +413,7 @@ fn build_app_props_xml() -> Result<Vec<u8>, VsdxError> {
     Ok(writer.into_inner().into_inner())
 }
 
-fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref() == name {
             return attr

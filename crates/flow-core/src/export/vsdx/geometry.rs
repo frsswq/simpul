@@ -1,38 +1,16 @@
-//! Visio `ShapeSheet` geometry outlines, row vertices, and connector path padding.
+//! Visio `ShapeSheet` XML cell/section helpers, box geometry, and connector path padding.
 
-use crate::model::{Point, StepKind};
+use quick_xml::events::BytesText;
 
-use super::package::{XmlWriter, num, write_cell_num};
+use crate::model::{Point, Rect};
+use crate::style::{FONT, INK, PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE};
 
-#[derive(Debug, Clone, Copy)]
-pub enum Outline {
-    Box,
-    Process,
-    Decision,
-    Subprocess,
-    Start,
-    End,
-    Document,
-    Top,
-}
-
-impl From<StepKind> for Outline {
-    fn from(kind: StepKind) -> Self {
-        match kind {
-            StepKind::Process => Self::Process,
-            StepKind::Decision => Self::Decision,
-            StepKind::Subprocess => Self::Subprocess,
-            StepKind::Start => Self::Start,
-            StepKind::End => Self::End,
-        }
-    }
-}
+use super::package::{XmlWriter, num, write_cell_num, write_cell_str};
 
 #[derive(Debug, Clone, Copy)]
 pub enum RowKind {
     Move,
     Line,
-    Arc,
 }
 
 impl RowKind {
@@ -40,176 +18,63 @@ impl RowKind {
         match self {
             Self::Move => "MoveTo",
             Self::Line => "LineTo",
-            Self::Arc => "ArcTo",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Vertex {
-    pub kind: RowKind,
-    pub x: f64,
-    pub y: f64,
-    pub a: Option<f64>,
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Align {
+    #[default]
+    Center,
+    Right,
 }
 
-pub fn outline_vertices(kind: Outline, width: f64, height: f64) -> Vec<Vertex> {
-    match kind {
-        Outline::Box | Outline::Process | Outline::Subprocess => vec![
-            Vertex {
-                kind: RowKind::Move,
-                x: 0.0,
-                y: 0.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 1.0,
-                y: 0.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 1.0,
-                y: 1.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 0.0,
-                y: 1.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 0.0,
-                y: 0.0,
-                a: None,
-            },
-        ],
-        Outline::Decision => vec![
-            Vertex {
-                kind: RowKind::Move,
-                x: 0.5,
-                y: 0.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 1.0,
-                y: 0.5,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 0.5,
-                y: 1.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 0.0,
-                y: 0.5,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 0.5,
-                y: 0.0,
-                a: None,
-            },
-        ],
-        Outline::Start | Outline::End => {
-            let r = if width > 0.0 {
-                (height / 2.0 / width).min(0.5)
-            } else {
-                0.5
-            };
-            vec![
-                Vertex {
-                    kind: RowKind::Move,
-                    x: r,
-                    y: 0.0,
-                    a: None,
-                },
-                Vertex {
-                    kind: RowKind::Line,
-                    x: 1.0 - r,
-                    y: 0.0,
-                    a: None,
-                },
-                Vertex {
-                    kind: RowKind::Arc,
-                    x: 1.0 - r,
-                    y: 1.0,
-                    a: Some(0.5),
-                },
-                Vertex {
-                    kind: RowKind::Line,
-                    x: r,
-                    y: 1.0,
-                    a: None,
-                },
-                Vertex {
-                    kind: RowKind::Arc,
-                    x: r,
-                    y: 0.0,
-                    a: Some(0.5),
-                },
-            ]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Margins {
+    pub left: Option<f64>,
+    pub right: Option<f64>,
+    pub top: Option<f64>,
+    pub bottom: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShapeStyle<'a> {
+    pub fill: Option<&'a str>,
+    pub line: Option<&'a str>,
+    pub weight: f64,
+    pub dashed: bool,
+    pub text: Option<&'a str>,
+    pub font: &'a str,
+    pub color: &'a str,
+    pub bold: bool,
+    pub size: f64,
+    pub align: Align,
+    pub margins: Margins,
+    pub name: Option<&'a str>,
+    pub connections: &'a [Point],
+    pub relationships: Option<&'a str>,
+    pub props: &'a [(&'a str, &'a str)],
+}
+
+impl Default for ShapeStyle<'_> {
+    fn default() -> Self {
+        Self {
+            fill: Some(PAPER),
+            line: Some(INK),
+            weight: STROKE,
+            dashed: false,
+            text: None,
+            font: FONT,
+            color: INK,
+            bold: false,
+            size: STEP_FONT_SIZE,
+            align: Align::Center,
+            margins: Margins::default(),
+            name: None,
+            connections: &[],
+            relationships: None,
+            props: &[],
         }
-        Outline::Top => vec![
-            Vertex {
-                kind: RowKind::Move,
-                x: 0.0,
-                y: 1.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 1.0,
-                y: 1.0,
-                a: None,
-            },
-        ],
-        Outline::Document => vec![
-            Vertex {
-                kind: RowKind::Move,
-                x: 0.0,
-                y: 1.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 1.0,
-                y: 1.0,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 1.0,
-                y: 0.15,
-                a: None,
-            },
-            Vertex {
-                kind: RowKind::Arc,
-                x: 0.5,
-                y: 0.15,
-                a: Some(-0.12),
-            },
-            Vertex {
-                kind: RowKind::Arc,
-                x: 0.0,
-                y: 0.15,
-                a: Some(0.12),
-            },
-            Vertex {
-                kind: RowKind::Line,
-                x: 0.0,
-                y: 1.0,
-                a: None,
-            },
-        ],
     }
 }
 
@@ -227,35 +92,31 @@ pub fn padded_path(points: &[Point], rows: usize) -> Vec<Point> {
     padded
 }
 
-pub fn write_geometry_section(
-    w: &mut XmlWriter,
-    section_ix: usize,
-    no_fill: bool,
-    vertices: &[Vertex],
-    width: f64,
-    height: f64,
-) -> std::io::Result<()> {
-    let ix_s = section_ix.to_string();
+/// Write a standard rectangular `Geometry` section (`0..1` in `Width`/`Height`).
+pub fn write_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std::io::Result<()> {
+    const CORNERS: [(RowKind, f64, f64); 5] = [
+        (RowKind::Move, 0.0, 0.0),
+        (RowKind::Line, 1.0, 0.0),
+        (RowKind::Line, 1.0, 1.0),
+        (RowKind::Line, 0.0, 1.0),
+        (RowKind::Line, 0.0, 0.0),
+    ];
     w.create_element("Section")
-        .with_attributes([("N", "Geometry"), ("IX", ix_s.as_str())])
+        .with_attributes([("N", "Geometry"), ("IX", "0")])
         .write_inner_content(|w| {
-            write_cell_num(w, "NoFill", if no_fill { 1.0 } else { 0.0 }, None)?;
+            write_cell_num(w, "NoFill", 0.0, None)?;
             write_cell_num(w, "NoLine", 0.0, None)?;
             write_cell_num(w, "NoShow", 0.0, None)?;
             write_cell_num(w, "NoSnap", 0.0, None)?;
-            for (index, v) in vertices.iter().enumerate() {
+            for (index, (kind, vx, vy)) in CORNERS.iter().enumerate() {
                 let row_ix = (index + 1).to_string();
-                let xf = format!("Width*{}", num(v.x));
-                let yf = format!("Height*{}", num(v.y));
-                let af = v.a.map(|a| format!("Height*{}", num(a)));
+                let xf = format!("Width*{}", num(*vx));
+                let yf = format!("Height*{}", num(*vy));
                 w.create_element("Row")
-                    .with_attributes([("T", v.kind.as_str()), ("IX", row_ix.as_str())])
+                    .with_attributes([("T", kind.as_str()), ("IX", row_ix.as_str())])
                     .write_inner_content(|w| {
-                        write_cell_num(w, "X", v.x * width, Some(&xf))?;
-                        write_cell_num(w, "Y", v.y * height, Some(&yf))?;
-                        if let (Some(a), Some(a_formula)) = (v.a, af.as_deref()) {
-                            write_cell_num(w, "A", a * height, Some(a_formula))?;
-                        }
+                        write_cell_num(w, "X", vx * width, Some(&xf))?;
+                        write_cell_num(w, "Y", vy * height, Some(&yf))?;
                         Ok(())
                     })?;
             }
@@ -275,4 +136,172 @@ pub fn label_point_inches(points: &[Point]) -> Point {
         a.x + ((b.x - a.x) / denom) * along,
         a.y + ((b.y - a.y) / denom) * along,
     )
+}
+
+pub fn write_common_style(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
+    let line_pattern = if style.line.is_none() {
+        0.0
+    } else if style.dashed {
+        2.0
+    } else {
+        1.0
+    };
+    write_cell_str(w, "FillForegnd", style.fill.unwrap_or(PAPER), None)?;
+    write_cell_num(
+        w,
+        "FillPattern",
+        if style.fill.is_none() { 0.0 } else { 1.0 },
+        None,
+    )?;
+    write_cell_str(w, "LineColor", style.line.unwrap_or(INK), None)?;
+    write_cell_num(w, "LineWeight", style.weight / PX_PER_INCH, None)?;
+    write_cell_num(w, "LinePattern", line_pattern, None)?;
+    write_text_block(w, style)?;
+    write_text_style(w, style.font, style.size, style.bold, style.color)?;
+    write_paragraph(w, style.align)?;
+    Ok(())
+}
+
+pub fn write_connections(
+    w: &mut XmlWriter,
+    rect: Rect,
+    width: f64,
+    height: f64,
+    connections: &[Point],
+) -> std::io::Result<()> {
+    if connections.is_empty() || rect.width <= 0.0 || rect.height <= 0.0 {
+        return Ok(());
+    }
+    w.create_element("Section")
+        .with_attribute(("N", "Connection"))
+        .write_inner_content(|w| {
+            for (index, pt) in connections.iter().enumerate() {
+                let fx = pt.x / rect.width;
+                let fy = 1.0 - pt.y / rect.height;
+                let ix_s = index.to_string();
+                let xf = format!("Width*{}", num(fx));
+                let yf = format!("Height*{}", num(fy));
+                w.create_element("Row")
+                    .with_attributes([("T", "Connection"), ("IX", ix_s.as_str())])
+                    .write_inner_content(|w| {
+                        write_cell_num(w, "X", fx * width, Some(&xf))?;
+                        write_cell_num(w, "Y", fy * height, Some(&yf))?;
+                        write_cell_num(w, "DirX", 0.0, None)?;
+                        write_cell_num(w, "DirY", 0.0, None)?;
+                        write_cell_num(w, "Type", 0.0, None)?;
+                        write_cell_num(w, "AutoGen", 0.0, None)?;
+                        Ok(())
+                    })?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+pub fn write_user_row(
+    w: &mut XmlWriter,
+    name: &str,
+    value: &str,
+    unit: Option<&str>,
+    formula: Option<&str>,
+) -> std::io::Result<()> {
+    w.create_element("Row")
+        .with_attribute(("N", name))
+        .write_inner_content(|w| {
+            let mut elem = w
+                .create_element("Cell")
+                .with_attributes([("N", "Value"), ("V", value)]);
+            if let Some(u) = unit {
+                elem = elem.with_attribute(("U", u));
+            }
+            if let Some(f) = formula {
+                elem = elem.with_attribute(("F", f));
+            }
+            elem.write_empty()?;
+            Ok(())
+        })?;
+    Ok(())
+}
+
+pub fn write_text_style(
+    w: &mut XmlWriter,
+    font: &str,
+    size: f64,
+    bold: bool,
+    color: &str,
+) -> std::io::Result<()> {
+    w.create_element("Section")
+        .with_attribute(("N", "Character"))
+        .write_inner_content(|w| {
+            w.create_element("Row")
+                .with_attribute(("IX", "0"))
+                .write_inner_content(|w| {
+                    write_cell_str(w, "Font", font, None)?;
+                    write_cell_str(w, "Color", color, None)?;
+                    write_cell_num(w, "Size", size / PX_PER_INCH, None)?;
+                    write_cell_num(w, "Style", if bold { 1.0 } else { 0.0 }, None)?;
+                    Ok(())
+                })?;
+            Ok(())
+        })?;
+    Ok(())
+}
+
+pub fn write_paragraph(w: &mut XmlWriter, align: Align) -> std::io::Result<()> {
+    let v = match align {
+        Align::Center => 1.0,
+        Align::Right => 2.0,
+    };
+    w.create_element("Section")
+        .with_attribute(("N", "Paragraph"))
+        .write_inner_content(|w| {
+            w.create_element("Row")
+                .with_attribute(("IX", "0"))
+                .write_inner_content(|w| {
+                    write_cell_num(w, "HorzAlign", v, None)?;
+                    Ok(())
+                })?;
+            Ok(())
+        })?;
+    Ok(())
+}
+
+pub fn write_text_block(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
+    let margin = |v: Option<f64>| v.unwrap_or(2.0) / PX_PER_INCH;
+    write_cell_num(w, "LeftMargin", margin(style.margins.left), None)?;
+    write_cell_num(w, "RightMargin", margin(style.margins.right), None)?;
+    write_cell_num(w, "TopMargin", margin(style.margins.top), None)?;
+    write_cell_num(w, "BottomMargin", margin(style.margins.bottom), None)?;
+    Ok(())
+}
+
+pub fn write_properties(w: &mut XmlWriter, props: &[(&str, &str)]) -> std::io::Result<()> {
+    if props.is_empty() {
+        return Ok(());
+    }
+    w.create_element("Section")
+        .with_attribute(("N", "Property"))
+        .write_inner_content(|w| {
+            for (name, value) in props {
+                w.create_element("Row")
+                    .with_attribute(("N", *name))
+                    .write_inner_content(|w| {
+                        write_cell_str(w, "Value", value, None)?;
+                        write_cell_num(w, "Invisible", 1.0, None)?;
+                        Ok(())
+                    })?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+pub fn write_text_elem(w: &mut XmlWriter, value: Option<&str>) -> std::io::Result<()> {
+    if let Some(v) = value
+        && !v.is_empty()
+    {
+        w.create_element("Text")
+            .write_text_content(BytesText::new(v))?;
+    }
+    Ok(())
 }

@@ -1,19 +1,17 @@
-//! Export a flowchart to draw.io XML (`.drawio`) using `quick-xml`.
+//! Export a flowchart to native draw.io XML (`.drawio`) using `quick-xml`.
 
 use std::collections::HashMap;
 use std::io::Cursor;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use quick_xml::events::Event;
-use quick_xml::{Reader, Writer, XmlVersion};
+use quick_xml::Writer;
 
 use crate::geometry::{
     document_box, frame_of, logo_place, route_all_lines, shows_number, step_by_id,
 };
 use crate::logo::{Logo, logo_svg};
-use crate::model::{Flow, Point, Side, StepKind};
-use crate::parse::{FlowError, parse_flow_json, write_flow_json};
+use crate::model::{Flow, Point, Side, Step, StepKind};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
@@ -27,29 +25,28 @@ fn box_style() -> String {
     )
 }
 
-fn step_style(kind: StepKind) -> String {
+fn step_style(step: &Step) -> String {
     let base = box_style();
-    match kind {
-        StepKind::Process => format!("{base}fontSize={STEP_FONT_SIZE};"),
-        StepKind::Decision => {
-            format!("{base}shape=mxgraph.flowchart.decision;fontSize={STEP_FONT_SIZE};")
-        }
-        StepKind::Subprocess => format!("{base}shape=process;size=0.14;fontSize={STEP_FONT_SIZE};"),
-        StepKind::Start | StepKind::End => {
-            format!("{base}shape=mxgraph.dfd.start;fontSize={STEP_FONT_SIZE};")
-        }
-    }
+    let (shape_part, kind_tag) = match step.kind {
+        StepKind::Process => ("", "process"),
+        StepKind::Decision => ("shape=mxgraph.flowchart.decision;", "decision"),
+        StepKind::Subprocess => ("shape=process;size=0.14;", "subprocess"),
+        StepKind::Start => ("shape=mxgraph.dfd.start;", "start"),
+        StepKind::End => ("shape=mxgraph.dfd.start;", "end"),
+    };
+    let pinned_part = if step.pinned { "simpulPinned=1;" } else { "" };
+    format!("{base}{shape_part}fontSize={STEP_FONT_SIZE};simpulKind={kind_tag};{pinned_part}")
 }
 
 fn number_style() -> String {
     format!(
-        "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={INK};dashed=0;strokeWidth={STROKE};fontFamily={FONT};fontStyle=1;fontSize={NUMBER_FONT_SIZE};fontColor={INK};align=center;verticalAlign=middle;"
+        "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={INK};dashed=0;strokeWidth={STROKE};fontFamily={FONT};fontStyle=1;fontSize={NUMBER_FONT_SIZE};fontColor={INK};align=center;verticalAlign=middle;simpulRole=number;"
     )
 }
 
 fn document_style() -> String {
     format!(
-        "{}shape=document;boundedLbl=1;fontSize={DOCUMENT_FONT_SIZE};align=center;verticalAlign=middle;",
+        "{}shape=document;boundedLbl=1;fontSize={DOCUMENT_FONT_SIZE};align=center;verticalAlign=middle;simpulRole=document;",
         box_style()
     )
 }
@@ -60,7 +57,6 @@ fn line_style() -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_vertex(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     id: &str,
@@ -100,7 +96,67 @@ fn write_vertex(
     Ok(())
 }
 
-/// Serialize `flow` as guaranteed well-formed draw.io XML matching the consultant template style.
+fn write_title_object(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    flow: &Flow,
+    title: &str,
+    title_field: &str,
+    code_field: &str,
+    style: &str,
+    width: f64,
+    height: f64,
+) -> std::io::Result<()> {
+    let w_s = num(width);
+    let h_s = num(height);
+    let mut obj = writer.create_element("object").with_attributes([
+        ("id", "title"),
+        ("label", title),
+        ("simpulRole", "title"),
+        ("simpulTemplate", flow.template.as_str()),
+    ]);
+
+    let mut extra_attrs: Vec<(String, &str)> = Vec::new();
+    for (key, value) in &flow.fields {
+        if key == title_field || key == code_field {
+            continue;
+        }
+        if is_valid_xml_attr_suffix(key) {
+            extra_attrs.push((format!("simpulField_{key}"), value.as_str()));
+        }
+    }
+    for (attr_name, attr_val) in &extra_attrs {
+        obj = obj.with_attribute((attr_name.as_str(), *attr_val));
+    }
+
+    obj.write_inner_content(|w| {
+        w.create_element("mxCell")
+            .with_attributes([("style", style), ("vertex", "1"), ("parent", "1")])
+            .write_inner_content(|w| {
+                w.create_element("mxGeometry")
+                    .with_attributes([
+                        ("x", "0"),
+                        ("y", "0"),
+                        ("width", w_s.as_str()),
+                        ("height", h_s.as_str()),
+                        ("as", "geometry"),
+                    ])
+                    .write_empty()?;
+                Ok(())
+            })?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn is_valid_xml_attr_suffix(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+/// Serialize `flow` as native draw.io XML with swimlane containers, child step badges,
+/// child document callouts, native shapes, and orthogonal connectors.
 pub fn write_drawio(flow: &Flow) -> String {
     let frame = frame_of(flow);
     let template = template_for(&flow.template);
@@ -117,14 +173,10 @@ pub fn write_drawio(flow: &Flow) -> String {
         .map_or("", String::as_str);
     let diagram_name = if title.is_empty() { "Flowchart" } else { title };
 
-    let encoded_flow = write_flow_json(flow)
-        .ok()
-        .map_or_default(|json| STANDARD.encode(json.as_bytes()));
-
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     if writer
         .create_element("mxfile")
-        .with_attributes([("host", "simpul"), ("simpul", encoded_flow.as_str())])
+        .with_attribute(("host", "simpul"))
         .write_inner_content(|w| {
             w.create_element("diagram")
                 .with_attributes([("id", flow.id.as_str()), ("name", diagram_name)])
@@ -150,24 +202,23 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     .write_empty()?;
 
                                 let title_style = format!(
-                                    "whiteSpace=nowrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};overflow=hidden;spacingLeft={};spacingRight={};fontFamily={TITLE_FONT};fontStyle=1;fontSize={TITLE_FONT_SIZE};align=center;verticalAlign=middle;",
+                                    "whiteSpace=nowrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};overflow=hidden;spacingLeft={};spacingRight={};fontFamily={TITLE_FONT};fontStyle=1;fontSize={TITLE_FONT_SIZE};align=center;verticalAlign=middle;simpulRole=title;",
                                     num(frame.logo.width + 40.0),
                                     num(frame.code.width + 40.0),
                                 );
-                                write_vertex(
+                                write_title_object(
                                     w,
-                                    "title",
-                                    "1",
+                                    flow,
                                     title,
+                                    template.title_field,
+                                    template.code_field,
                                     &title_style,
-                                    0.0,
-                                    0.0,
                                     frame.title.width,
                                     frame.title.height,
                                 )?;
 
                                 let logo_box_style = format!(
-                                    "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};"
+                                    "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};simpulRole=logo;"
                                 );
                                 write_vertex(
                                     w,
@@ -183,7 +234,7 @@ pub fn write_drawio(flow: &Flow) -> String {
 
                                 let mark = logo_place(frame.logo, &template.logo);
                                 let logo_img_style = format!(
-                                    "shape=image;imageAspect=1;aspect=fixed;image={};",
+                                    "shape=image;imageAspect=1;aspect=fixed;image={};simpulRole=logo-image;",
                                     logo_data_uri(&template.logo)
                                 );
                                 write_vertex(
@@ -199,7 +250,7 @@ pub fn write_drawio(flow: &Flow) -> String {
                                 )?;
 
                                 let code_style = format!(
-                                    "whiteSpace=nowrap;rounded=0;fillColor=none;strokeColor=none;dashed=0;overflow=hidden;spacingRight=20;fontFamily={TITLE_FONT};fontStyle=1;fontSize={CODE_FONT_SIZE};align=right;verticalAlign=middle;"
+                                    "whiteSpace=nowrap;rounded=0;fillColor=none;strokeColor=none;dashed=0;overflow=hidden;spacingRight=20;fontFamily={TITLE_FONT};fontStyle=1;fontSize={CODE_FONT_SIZE};align=right;verticalAlign=middle;simpulRole=code;"
                                 );
                                 write_vertex(
                                     w,
@@ -217,7 +268,7 @@ pub fn write_drawio(flow: &Flow) -> String {
                                 for lane in &frame.lanes {
                                     lane_top.insert(lane.id.as_str(), lane.rect.y);
                                     let lane_style = format!(
-                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={LANE_FONT};fontStyle=1;fontSize={LANE_FONT_SIZE};",
+                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={LANE_FONT};fontStyle=1;fontSize={LANE_FONT_SIZE};simpulRole=lane;",
                                         num(lane.header.width),
                                     );
                                     write_vertex(
@@ -246,7 +297,7 @@ pub fn write_drawio(flow: &Flow) -> String {
                                         &step_cell_id,
                                         &parent,
                                         &step.text,
-                                        &step_style(step.kind),
+                                        &step_style(step),
                                         step.x,
                                         step.y - dy,
                                         step.width,
@@ -272,11 +323,11 @@ pub fn write_drawio(flow: &Flow) -> String {
                                         write_vertex(
                                             w,
                                             &format!("document-{}", step.id),
-                                            &parent,
+                                            &step_cell_id,
                                             document,
                                             &doc_style,
-                                            doc.x,
-                                            doc.y - dy,
+                                            doc.x - step.x,
+                                            doc.y - step.y,
                                             doc.width,
                                             doc.height,
                                         )?;
@@ -294,8 +345,13 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     let path = &paths[index];
                                     let (exit_x, exit_y) = fraction(line.from.side, line.from.at);
                                     let (entry_x, entry_y) = fraction(line.to.side, line.to.at);
+                                    let route_tag = if line.pinned {
+                                        "simpulPinned=1;"
+                                    } else {
+                                        "simpulAuto=1;"
+                                    };
                                     let edge_style = format!(
-                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;",
+                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{route_tag}",
                                         num(exit_x),
                                         num(exit_y),
                                         num(entry_x),
@@ -306,6 +362,13 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     let tgt_id = format!("step-{}", to.id);
                                     let label_val = line.label.as_deref().unwrap_or("");
                                     let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
+                                    let waypoints: &[Point] = if line.pinned {
+                                        &line.via
+                                    } else if path.len() > 2 {
+                                        &path[1..path.len() - 1]
+                                    } else {
+                                        &[]
+                                    };
 
                                     w.create_element("mxCell")
                                         .with_attributes([
@@ -330,17 +393,15 @@ pub fn write_drawio(flow: &Flow) -> String {
                                                 w.create_element("Array")
                                                     .with_attribute(("as", "points"))
                                                     .write_inner_content(|w| {
-                                                        if path.len() > 2 {
-                                                            for pt in &path[1..path.len() - 1] {
-                                                                let px_s = num(pt.x);
-                                                                let py_s = num(pt.y);
-                                                                w.create_element("mxPoint")
-                                                                    .with_attributes([
-                                                                        ("x", px_s.as_str()),
-                                                                        ("y", py_s.as_str()),
-                                                                    ])
-                                                                    .write_empty()?;
-                                                            }
+                                                        for pt in waypoints {
+                                                            let px_s = num(pt.x);
+                                                            let py_s = num(pt.y);
+                                                            w.create_element("mxPoint")
+                                                                .with_attributes([
+                                                                    ("x", px_s.as_str()),
+                                                                    ("y", py_s.as_str()),
+                                                                ])
+                                                                .write_empty()?;
                                                         }
                                                         Ok(())
                                                     })?;
@@ -400,43 +461,4 @@ fn num(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
     let normalized = if rounded == 0.0 { 0.0 } else { rounded };
     format!("{normalized}")
-}
-
-/// Read a flowchart saved by Simpul from a `.drawio` XML file (`<mxfile simpul="...">`).
-pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
-    let mut reader = Reader::from_str(xml);
-    loop {
-        match reader.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(e) | Event::Empty(e)) if e.name().as_ref() == b"mxfile" => {
-                for attr in e.attributes().flatten() {
-                    if attr.key.as_ref() == b"simpul" {
-                        let encoded =
-                            attr.normalized_value(XmlVersion::Implicit1_0)
-                                .map_err(|err| {
-                                    FlowError::Validation(format!(
-                                        "invalid draw.io attribute: {err}"
-                                    ))
-                                })?;
-                        let decoded = STANDARD.decode(encoded.as_bytes()).map_err(|err| {
-                            FlowError::Validation(format!("corrupt Simpul draw.io payload: {err}"))
-                        })?;
-                        let json = String::from_utf8(decoded).map_err(|_| {
-                            FlowError::Validation("invalid UTF-8 in draw.io payload".to_owned())
-                        })?;
-                        return parse_flow_json(&json);
-                    }
-                }
-            }
-            Ok(_) => {}
-            Err(err) => {
-                return Err(FlowError::Validation(format!(
-                    "could not parse draw.io XML: {err}"
-                )));
-            }
-        }
-    }
-    Err(FlowError::Validation(
-        "this draw.io file does not contain editable Simpul flowchart data".to_owned(),
-    ))
 }
