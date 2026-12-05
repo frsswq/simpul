@@ -11,6 +11,8 @@ RUN_VISIO=0
 VISIO_OUT=""
 RUN_DRAWIO=0
 DRAWIO_OUT=""
+RUN_PARITY=0
+PARITY_OUT=""
 
 while (( $# > 0 )); do
     case "$1" in
@@ -36,8 +38,24 @@ while (( $# > 0 )); do
             DRAWIO_OUT="$1"
             RUN_DRAWIO=1
             ;;
+        --parity)
+            RUN_PARITY=1
+            RUN_VISIO=1
+            RUN_DRAWIO=1
+            ;;
+        --parity-out)
+            shift
+            if (( $# == 0 )); then
+                echo "Missing directory argument for --parity-out" >&2
+                exit 2
+            fi
+            PARITY_OUT="$1"
+            RUN_PARITY=1
+            RUN_VISIO=1
+            RUN_DRAWIO=1
+            ;;
         -h|--help)
-            echo "Usage: scripts/guardrails.sh [--skip-tla] [--skip-cargo] [--visio] [--visio-out <dir>] [--drawio] [--drawio-out <dir>]"
+            echo "Usage: scripts/guardrails.sh [--skip-tla] [--skip-cargo] [--visio] [--visio-out <dir>] [--drawio] [--drawio-out <dir>] [--parity] [--parity-out <dir>]"
             exit 0
             ;;
         *)
@@ -321,6 +339,9 @@ if (( SKIP_CARGO == 0 )); then
         else
             win_script="$(wslpath -w "$ROOT/scripts/verify_vsdx_visio.ps1")"
             png_dir="$VISIO_OUT"
+            if [[ -z "$png_dir" && "$RUN_PARITY" == "1" ]]; then
+                png_dir="$tmp_out/parity-visio"
+            fi
             if [[ -n "$png_dir" ]]; then
                 mkdir -p "$png_dir"
             fi
@@ -352,22 +373,50 @@ if (( SKIP_CARGO == 0 )); then
             echo "FAIL: --drawio requires python3." >&2
             fail=1
         else
-            if [[ -n "$DRAWIO_OUT" ]]; then
-                mkdir -p "$DRAWIO_OUT"
+            drawio_png_dir="$DRAWIO_OUT"
+            if [[ -z "$drawio_png_dir" && "$RUN_PARITY" == "1" ]]; then
+                drawio_png_dir="$tmp_out/parity-drawio"
+            fi
+            if [[ -n "$drawio_png_dir" ]]; then
+                mkdir -p "$drawio_png_dir"
             fi
             for fixture in sample stress; do
                 drawio_args=("$tmp_out/${fixture}.drawio")
                 if [[ "$fixture" == "stress" ]]; then
                     drawio_args+=(--expect-jump-arc)
                 fi
-                if [[ -n "$DRAWIO_OUT" ]]; then
-                    drawio_args+=(--export-png "$DRAWIO_OUT/${fixture}_drawio.png")
+                if [[ -n "$drawio_png_dir" ]]; then
+                    drawio_args+=(--export-png "$drawio_png_dir/${fixture}_drawio.png")
                 fi
                 if ! python3 "$ROOT/scripts/verify_drawio.py" "${drawio_args[@]}"; then
                     echo "FAIL: draw.io CLI check failed for ${fixture}.drawio." >&2
                     fail=1
                 fi
             done
+        fi
+    fi
+
+    if (( RUN_PARITY == 1 && fail == 0 )); then
+        echo "[Parity] Running cross-renderer visual parity check (Simpul vs Visio vs draw.io)..."
+        visio_png_dir="${VISIO_OUT:-$tmp_out/parity-visio}"
+        drawio_png_dir="${DRAWIO_OUT:-$tmp_out/parity-drawio}"
+        parity_args=(
+            --visio "$visio_png_dir/sample_visio.png"
+            --drawio "$drawio_png_dir/sample_drawio.png"
+        )
+        if [[ -n "$PARITY_OUT" ]]; then
+            mkdir -p "$PARITY_OUT"
+            parity_args+=(--diff-dir "$PARITY_OUT")
+        fi
+        simpul_png="$tmp_out/sample_simpul_ui.png"
+        if "$ROOT/scripts/capture_ui.sh" "$simpul_png"; then
+            parity_args+=(--simpul-ui "$simpul_png")
+        else
+            echo "WARN: Simpul UI capture unavailable; checking Visio vs draw.io parity only." >&2
+        fi
+        if ! python3 "$ROOT/scripts/verify_visual_parity.py" "${parity_args[@]}"; then
+            echo "FAIL: Cross-renderer visual parity check failed." >&2
+            fail=1
         fi
     fi
 else

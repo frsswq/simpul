@@ -58,10 +58,20 @@ try {
     $layoutErrors = @()
 
     function Check-PageGeometry($phase) {
+        $pw = $page.PageSheet.CellsU("PageWidth").ResultIU
+        $ph = $page.PageSheet.CellsU("PageHeight").ResultIU
+
+        $laneCount = 0
+        $dividerCount = 0
+        $topLaneTop = -1.0
+        $titleBorderBottom = -1.0
+
         foreach ($s in $page.Shapes) {
             $m = if ($s.Master) { $s.Master.NameU } else { "" }
             $w = $s.CellsU("Width").ResultIU
             $h = $s.CellsU("Height").ResultIU
+            $role = if ($s.CellExistsU("Prop.SimpulRole", 0)) { $s.CellsU("Prop.SimpulRole").ResultStr("") } else { "" }
+
             if ($m -eq "CFF Container") {
                 $body = $s.Shapes.Item(1)
                 $title = $s.Shapes.Item(2)
@@ -79,11 +89,17 @@ try {
                 if ([Math]::Abs($ty - ($h - $th / 2.0)) -gt $tol) {
                     $script:layoutErrors += "[$phase] CFF title PinY ($ty) != top ($($h - $th / 2.0))"
                 }
+                if (($pw - $w) -lt 0.40 -or ($ph - $h) -lt 0.40) {
+                    $script:layoutErrors += "[$phase] Page ($pw x $ph) missing 0.25in outer margin around CFF ($w x $h)"
+                }
                 $flowId = $s.CellsU("Prop.SimpulFlowId").ResultStr("")
                 if ($flowId -eq "0" -or $flowId -eq "") {
                     $script:layoutErrors += "[$phase] CFF Prop.SimpulFlowId corrupted: '$flowId'"
                 }
             } elseif ($m -eq "Swimlane") {
+                $laneCount += 1
+                $laneTop = $s.CellsU("PinY").ResultIU + $h / 2.0
+                if ($laneTop -gt $topLaneTop) { $topLaneTop = $laneTop }
                 $body = $s.Shapes.Item(1)
                 $hdr = $s.Shapes.Item(2)
                 $bw = $body.CellsU("Width").ResultIU
@@ -93,6 +109,9 @@ try {
                 $hpx = $hdr.CellsU("PinX").ResultIU
                 if ([Math]::Abs($bw - $w) -gt $tol -or [Math]::Abs($bh - $h) -gt $tol) {
                     $script:layoutErrors += "[$phase] Swimlane $($s.ID) body ($bw x $bh) != lane ($w x $h)"
+                }
+                if ($body.CellsU("LinePattern").ResultIU -ne 1) {
+                    $script:layoutErrors += "[$phase] Swimlane $($s.ID) body LinePattern != 1 (missing outer border)"
                 }
                 if ([Math]::Abs($hw - $h) -gt $tol) {
                     $script:layoutErrors += "[$phase] Swimlane $($s.ID) header length ($hw) != lane height ($h)"
@@ -109,7 +128,30 @@ try {
                 if ([Math]::Abs($bbw - $w) -gt $tol -or [Math]::Abs($bbh - $h) -gt $tol) {
                     $script:layoutErrors += "[$phase] Shape $($s.ID) ($m) geometry extents ($bbw x $bbh) != Width/Height ($w x $h)"
                 }
+            } elseif ($role -eq "lane-divider") {
+                $dividerCount += 1
+                if ($s.CellsU("LinePattern").ResultIU -ne 2) {
+                    $script:layoutErrors += "[$phase] lane-divider $($s.ID) LinePattern != 2 (not dashed)"
+                }
+            } elseif ($role -eq "title-border") {
+                if ($s.CellsU("LinePattern").ResultIU -ne 1) {
+                    $script:layoutErrors += "[$phase] title-border $($s.ID) LinePattern != 1"
+                }
+                $titleBorderBottom = $s.CellsU("PinY").ResultIU - $h / 2.0
+            } elseif ($role -eq "number") {
+                if ($s.CellsU("FillPattern").ResultIU -ne 1) {
+                    $script:layoutErrors += "[$phase] number badge $($s.ID) FillPattern != 1 (not opaque white)"
+                }
             }
+        }
+
+        if ($dividerCount -ne $laneCount) {
+            $script:layoutErrors += "[$phase] Expected $laneCount lane-divider shapes, found $dividerCount"
+        }
+        if ($titleBorderBottom -lt 0 -or $topLaneTop -lt 0) {
+            $script:layoutErrors += "[$phase] Missing title-border or Swimlane for header-gap check"
+        } elseif (($titleBorderBottom - $topLaneTop) -lt 0.08) {
+            $script:layoutErrors += "[$phase] Title bar gap above lane 1 too small: $($titleBorderBottom - $topLaneTop) in"
         }
     }
 

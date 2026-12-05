@@ -6,8 +6,8 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    End, Flow, Lane, Line, Point, Side, Step, StepKind, end_point, line_hops, parse_flow_json,
-    route_all_lines, sample_flow, write_drawio, write_flow_json, write_vsdx,
+    End, Flow, Lane, Line, Point, Side, Step, StepKind, end_point, frame_of, line_hops,
+    parse_flow_json, route_all_lines, sample_flow, write_drawio, write_flow_json, write_vsdx,
 };
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
@@ -283,11 +283,20 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
         ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("{label}: invalid zip: {e}"))?;
     let mut saw_page1 = false;
     let mut saw_pages = false;
+    let mut saw_windows = false;
     let mut saw_line_jump_code = false;
+    let mut saw_print_fit = false;
     let mut saw_core = false;
+    let mut saw_title_border = false;
+    let mut lane_divider_count = 0usize;
     let mut connect_count = 0usize;
     let mut master_shape_count = 0usize;
     let mut shape_count = 0usize;
+    let frame = frame_of(flow);
+    let expected_pw = (frame.width + 48.0) / 96.0;
+    let expected_ph = (frame.height + 48.0) / 96.0;
+    let mut page_width_in: Option<f64> = None;
+    let mut page_height_in: Option<f64> = None;
 
     for idx in 0..archive.len() {
         let mut entry = archive
@@ -330,8 +339,52 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
                 if content.contains("LineJumpCode") && content.contains("LineJumpStyle") {
                     saw_line_jump_code = true;
                 }
+                if content.contains("PrintFitOnPages")
+                    && content.contains("PrintPagesAcross")
+                    && content.contains("PrintPagesDown")
+                {
+                    saw_print_fit = true;
+                }
+                let mut reader = Reader::from_str(&content);
+                loop {
+                    match reader.read_event() {
+                        Ok(Event::Eof) => break,
+                        Ok(Event::Empty(e) | Event::Start(e)) if e.name().as_ref() == b"Cell" => {
+                            let mut cell_n = None;
+                            let mut cell_v = None;
+                            for attr in e.attributes().flatten() {
+                                if let Ok(v) = attr.normalized_value(XmlVersion::Implicit1_0) {
+                                    if attr.key.as_ref() == b"N" {
+                                        cell_n = Some(v.into_owned());
+                                    } else if attr.key.as_ref() == b"V" {
+                                        cell_v = Some(v.into_owned());
+                                    }
+                                }
+                            }
+                            if let (Some(n), Some(v)) = (cell_n.as_deref(), cell_v.as_deref()) {
+                                if n == "PageWidth" {
+                                    page_width_in = v.parse::<f64>().ok();
+                                } else if n == "PageHeight" {
+                                    page_height_in = v.parse::<f64>().ok();
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => return Err(format!("{label}: pages.xml error: {e}")),
+                    }
+                }
+            } else if name == "visio/windows.xml" {
+                saw_windows = true;
+                check(
+                    content.contains("<ShowPageBreaks>0</ShowPageBreaks>"),
+                    format!("{label}: visio/windows.xml must disable ShowPageBreaks"),
+                )?;
             } else if name == "visio/pages/page1.xml" {
                 saw_page1 = true;
+                if content.contains(r#"V="title-border""#) {
+                    saw_title_border = true;
+                }
+                lane_divider_count = content.matches(r#"V="lane-divider""#).count();
                 let mut reader = Reader::from_str(&content);
                 loop {
                     match reader.read_event() {
@@ -360,7 +413,30 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
 
     check(saw_page1, format!("{label}: missing visio/pages/page1.xml"))?;
     check(saw_pages, format!("{label}: missing visio/pages/pages.xml"))?;
+    check(saw_windows, format!("{label}: missing visio/windows.xml"))?;
     check(saw_core, format!("{label}: missing docProps/core.xml"))?;
+    check(
+        saw_print_fit,
+        format!("{label}: expected PrintFitOnPages/PrintPagesAcross/PrintPagesDown in pages.xml"),
+    )?;
+    check(
+        page_width_in.is_some_and(|w| (w - expected_pw).abs() < 0.02)
+            && page_height_in.is_some_and(|h| (h - expected_ph).abs() < 0.02),
+        format!(
+            "{label}: page size ({page_width_in:?} x {page_height_in:?}) != expected ({expected_pw:.3} x {expected_ph:.3}) with 24px sheet margin"
+        ),
+    )?;
+    check(
+        saw_title_border,
+        format!("{label}: missing 52px title-border chrome shape"),
+    )?;
+    check(
+        lane_divider_count == flow.lanes.len(),
+        format!(
+            "{label}: expected {} lane-divider shapes, found {lane_divider_count}",
+            flow.lanes.len()
+        ),
+    )?;
     check(
         shape_count >= flow.steps.len() + flow.lines.len(),
         format!("{label}: unexpectedly low shape count {shape_count}"),
