@@ -5,10 +5,12 @@ use std::env;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use flow_core::{
-    load_flow_bytes_with_info, parse_flow_json, sample_flow, write_drawio, write_flow_json,
-    write_pdf, write_png, write_vsdx,
+    layout_flow, line_hops, load_workbook_bytes, parse_flow_json, sample_flow, write_drawio,
+    write_flow_json, write_pdf, write_png, write_vsdx, write_workbook_drawio, write_workbook_pdf,
+    write_workbook_vsdx,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -99,8 +101,14 @@ fn check_corpus_dir(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Err
     collect_diagram_files(dir, &mut files)?;
     files.sort();
     let mut ok_count = 0usize;
-    let mut warn_count = 0usize;
+    let mut multi_sheet_files = 0usize;
+    let mut total_sheets = 0usize;
     let mut vector_pdf_count = 0usize;
+    let mut max_steps = 0usize;
+    let mut max_lines = 0usize;
+    let mut max_layout_ms = 0.0_f64;
+    let mut max_hops_ms = 0.0_f64;
+    let mut sheet_timings: Vec<(f64, f64, usize, usize, usize)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
 
     for path in &files {
@@ -111,28 +119,115 @@ fn check_corpus_dir(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Err
                 continue;
             }
         };
-        let loaded = match load_flow_bytes_with_info(&bytes) {
-            Ok(l) => l,
+        let wb = match load_workbook_bytes(&bytes) {
+            Ok(w) => w,
             Err(e) => {
-                failures.push(format!("{}: load error: {e}", path.display()));
+                failures.push(format!(
+                    "{}: load_workbook_bytes error: {e}",
+                    path.display()
+                ));
                 continue;
             }
         };
-        if let Err(e) = loaded.flow.check_invariants() {
-            failures.push(format!("{}: invariant error: {e}", path.display()));
+        if let Err(e) = wb.check_invariants() {
+            failures.push(format!("{}: workbook invariant error: {e}", path.display()));
             continue;
         }
-        if !loaded.warnings.is_empty() {
-            warn_count += 1;
+        if wb.sheets.len() > 1 {
+            multi_sheet_files += 1;
         }
-        if let Err(e) = write_vsdx(&loaded.flow) {
-            failures.push(format!("{}: write_vsdx error: {e}", path.display()));
+        total_sheets += wb.sheets.len();
+
+        for sheet in &wb.sheets {
+            let t0 = Instant::now();
+            let layout = layout_flow(&sheet.flow);
+            let layout_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            let _hops = line_hops(&layout.line_paths);
+            let hops_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            max_steps = max_steps.max(sheet.flow.steps.len());
+            max_lines = max_lines.max(sheet.flow.lines.len());
+            max_layout_ms = max_layout_ms.max(layout_ms);
+            max_hops_ms = max_hops_ms.max(hops_ms);
+            sheet_timings.push((
+                layout_ms,
+                hops_ms,
+                sheet.flow.lanes.len(),
+                sheet.flow.steps.len(),
+                sheet.flow.lines.len(),
+            ));
+        }
+
+        let vsdx = match write_workbook_vsdx(&wb) {
+            Ok(v) => v,
+            Err(e) => {
+                failures.push(format!(
+                    "{}: write_workbook_vsdx error: {e}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        match load_workbook_bytes(&vsdx) {
+            Ok(round) => {
+                if round.sheets.len() != wb.sheets.len() {
+                    failures.push(format!(
+                        "{}: .vsdx round-trip sheet count {} != {}",
+                        path.display(),
+                        round.sheets.len(),
+                        wb.sheets.len()
+                    ));
+                    continue;
+                }
+                if let Err(e) = round.check_invariants() {
+                    failures.push(format!(
+                        "{}: .vsdx round-trip invariant error: {e}",
+                        path.display()
+                    ));
+                    continue;
+                }
+            }
+            Err(e) => {
+                failures.push(format!(
+                    "{}: .vsdx round-trip load error: {e}",
+                    path.display()
+                ));
+                continue;
+            }
+        }
+
+        let drawio = write_workbook_drawio(&wb);
+        if let Err(e) = verify_xml_well_formed("drawio", &drawio) {
+            failures.push(format!(
+                "{}: write_workbook_drawio XML error: {e}",
+                path.display()
+            ));
             continue;
         }
-        let pdf = match write_pdf(&loaded.flow) {
+        match load_workbook_bytes(drawio.as_bytes()) {
+            Ok(round) if round.sheets.len() == wb.sheets.len() => {}
+            Ok(round) => {
+                failures.push(format!(
+                    "{}: .drawio round-trip sheet count {} != {}",
+                    path.display(),
+                    round.sheets.len(),
+                    wb.sheets.len()
+                ));
+                continue;
+            }
+            Err(e) => {
+                failures.push(format!(
+                    "{}: .drawio round-trip load error: {e}",
+                    path.display()
+                ));
+                continue;
+            }
+        }
+
+        let pdf = match write_workbook_pdf(&wb) {
             Ok(p) => p,
             Err(e) => {
-                failures.push(format!("{}: write_pdf error: {e}", path.display()));
+                failures.push(format!("{}: write_workbook_pdf error: {e}", path.display()));
                 continue;
             }
         };
@@ -142,14 +237,25 @@ fn check_corpus_dir(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Err
         ok_count += 1;
     }
 
+    sheet_timings.sort_by(|a, b| b.0.total_cmp(&a.0));
     println!(
-        "Corpus check: total={} ok={} multi_page_warnings={} vector_pdf={} failures={}",
+        "Corpus check: total={} ok={} multi_sheet_files={} total_sheets={} vector_pdf={} failures={} max_steps={} max_lines={} max_layout_ms={:.2} max_hops_ms={:.2}",
         files.len(),
         ok_count,
-        warn_count,
+        multi_sheet_files,
+        total_sheets,
         vector_pdf_count,
-        failures.len()
+        failures.len(),
+        max_steps,
+        max_lines,
+        max_layout_ms,
+        max_hops_ms,
     );
+    for (idx, (lms, hms, lanes, steps, lines)) in sheet_timings.iter().take(5).enumerate() {
+        println!(
+            "  slowest[{idx}]: layout={lms:.2}ms hops={hms:.2}ms ({lanes} lanes, {steps} steps, {lines} lines)"
+        );
+    }
     for fail in &failures {
         eprintln!("  FAIL: {fail}");
     }
@@ -166,6 +272,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(PathBuf::from)
             .ok_or("missing directory after --check-dir")?;
         return check_corpus_dir(&dir);
+    }
+    if env::args().nth(1).as_deref() == Some("--export-file") {
+        let in_path = env::args()
+            .nth(2)
+            .map(PathBuf::from)
+            .ok_or("missing input file after --export-file")?;
+        let out_dir = env::args()
+            .nth(3)
+            .map(PathBuf::from)
+            .ok_or("missing output dir after --export-file <in>")?;
+        let bytes = fs::read(&in_path)?;
+        let wb = load_workbook_bytes(&bytes)?;
+        wb.check_invariants()?;
+        fs::create_dir_all(&out_dir)?;
+        let vsdx = write_workbook_vsdx(&wb)?;
+        let drawio = write_workbook_drawio(&wb);
+        let pdf = write_workbook_pdf(&wb)?;
+        fs::write(out_dir.join("export.vsdx"), &vsdx)?;
+        fs::write(out_dir.join("export.drawio"), &drawio)?;
+        fs::write(out_dir.join("export.pdf"), &pdf)?;
+        println!(
+            "Exported workbook: sheets={} vsdx_bytes={} pdf_bytes={}",
+            wb.sheets.len(),
+            vsdx.len(),
+            pdf.len()
+        );
+        return Ok(());
     }
     let out_dir = env::args()
         .nth(1)

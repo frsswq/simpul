@@ -3,6 +3,8 @@
 //!
 //! Units are 96 px/in pixels (so 12 px equals 9 pt in Visio).
 
+use std::collections::{BTreeMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 pub const FONT: &str = "Arial Narrow";
@@ -62,49 +64,76 @@ pub const MIN_VERTICAL_SPACING: u16 = 24;
 pub const MAX_VERTICAL_SPACING: u16 = 160;
 pub const DEFAULT_VERTICAL_SPACING: u16 = 56;
 
-/// Named spacing presets `(label, horizontal_px, vertical_px)`.
-pub const SPACING_PRESETS: [(&str, u16, u16); 3] = [
-    ("Compact", 48, 32),
-    (
-        "Default",
-        DEFAULT_HORIZONTAL_SPACING,
-        DEFAULT_VERTICAL_SPACING,
-    ),
-    ("Spacious", 112, 80),
-];
+/// Bounds and defaults for logo scale percentage (`40%` to `160%`, default `100%`).
+pub const MIN_LOGO_SCALE_PCT: u16 = 40;
+pub const MAX_LOGO_SCALE_PCT: u16 = 160;
+pub const DEFAULT_LOGO_SCALE_PCT: u16 = 100;
+pub const LOGO_SCALE_STEP_PCT: u16 = 10;
 
-/// Optional diagram-level horizontal and vertical margin/spacing overrides (`None` = default).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// Optional diagram-level and per-column/per-row horizontal and vertical margin/spacing overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct LayoutSpacing {
-    /// Horizontal gap between columns in CSS px (also scales left/right swimlane margin).
+    /// Global horizontal gap between columns in CSS px (also scales left/right swimlane margin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal: Option<u16>,
-    /// Vertical gap between stacked rows in CSS px (also scales top/bottom swimlane margin).
+    /// Global vertical gap between stacked rows in CSS px (also scales top/bottom swimlane margin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical: Option<u16>,
+    /// Optional per-column horizontal gap overrides (key = column index, gap after that column).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub col_gaps: BTreeMap<u16, u16>,
+    /// Optional per-lane / per-row vertical spacing overrides (`lane_id -> track -> gap px`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub row_gaps: BTreeMap<String, BTreeMap<u16, u16>>,
 }
 
 impl LayoutSpacing {
-    #[allow(clippy::trivially_copy_pass_by_ref)] // Required by serde `skip_serializing_if` signature.
-    pub const fn is_default(&self) -> bool {
-        self.horizontal.is_none() && self.vertical.is_none()
+    pub fn is_default(&self) -> bool {
+        self.horizontal.is_none()
+            && self.vertical.is_none()
+            && self.col_gaps.is_empty()
+            && self.row_gaps.is_empty()
     }
 
-    pub const fn effective_horizontal(self) -> u16 {
+    pub const fn effective_horizontal(&self) -> u16 {
         match self.horizontal {
             Some(v) => v,
             None => DEFAULT_HORIZONTAL_SPACING,
         }
     }
 
-    pub const fn effective_vertical(self) -> u16 {
+    pub const fn effective_vertical(&self) -> u16 {
         match self.vertical {
             Some(v) => v,
             None => DEFAULT_VERTICAL_SPACING,
         }
     }
 
-    /// Clamp spacing values into valid bounds and normalize template defaults back to `None`.
+    pub fn effective_col_gap_px(&self, col: u16) -> u16 {
+        self.col_gaps
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| self.effective_horizontal())
+    }
+
+    pub fn has_col_gap_override(&self, col: u16) -> bool {
+        self.col_gaps.contains_key(&col)
+    }
+
+    pub fn effective_row_gap_px(&self, lane_id: &str, track: u16) -> u16 {
+        self.row_gaps
+            .get(lane_id)
+            .and_then(|tracks| tracks.get(&track).copied())
+            .unwrap_or_else(|| self.effective_vertical())
+    }
+
+    pub fn has_row_gap_override(&self, lane_id: &str, track: u16) -> bool {
+        self.row_gaps
+            .get(lane_id)
+            .is_some_and(|tracks| tracks.contains_key(&track))
+    }
+
+    /// Clamp spacing values into valid bounds and normalize template/global defaults back to absent.
     pub fn sanitized(self) -> Self {
         let horizontal = self
             .horizontal
@@ -114,13 +143,44 @@ impl LayoutSpacing {
             .vertical
             .map(|v| v.clamp(MIN_VERTICAL_SPACING, MAX_VERTICAL_SPACING))
             .filter(|&v| v != DEFAULT_VERTICAL_SPACING);
+        let base_h = horizontal.unwrap_or(DEFAULT_HORIZONTAL_SPACING);
+        let base_v = vertical.unwrap_or(DEFAULT_VERTICAL_SPACING);
+
+        let col_gaps: BTreeMap<u16, u16> = self
+            .col_gaps
+            .into_iter()
+            .filter_map(|(col, v)| {
+                let clamped = v.clamp(MIN_HORIZONTAL_SPACING, MAX_HORIZONTAL_SPACING);
+                (clamped != base_h).then_some((col, clamped))
+            })
+            .collect();
+
+        let mut row_gaps: BTreeMap<String, BTreeMap<u16, u16>> = BTreeMap::new();
+        for (lane_id, tracks) in self.row_gaps {
+            if lane_id.trim().is_empty() {
+                continue;
+            }
+            let cleaned: BTreeMap<u16, u16> = tracks
+                .into_iter()
+                .filter_map(|(track, v)| {
+                    let clamped = v.clamp(MIN_VERTICAL_SPACING, MAX_VERTICAL_SPACING);
+                    (clamped != base_v).then_some((track, clamped))
+                })
+                .collect();
+            if !cleaned.is_empty() {
+                row_gaps.insert(lane_id, cleaned);
+            }
+        }
+
         Self {
             horizontal,
             vertical,
+            col_gaps,
+            row_gaps,
         }
     }
 
-    pub fn check_valid(self) -> Result<(), String> {
+    pub fn check_valid(&self) -> Result<(), String> {
         if let Some(h) = self.horizontal
             && !(MIN_HORIZONTAL_SPACING..=MAX_HORIZONTAL_SPACING).contains(&h)
         {
@@ -135,46 +195,184 @@ impl LayoutSpacing {
                 "ValidLayoutSpacing violated: vertical spacing {v} outside {MIN_VERTICAL_SPACING}..={MAX_VERTICAL_SPACING}"
             ));
         }
+        for (&col, &gap) in &self.col_gaps {
+            if !(MIN_HORIZONTAL_SPACING..=MAX_HORIZONTAL_SPACING).contains(&gap) {
+                return Err(format!(
+                    "ValidLayoutSpacing violated: column {col} gap {gap} outside {MIN_HORIZONTAL_SPACING}..={MAX_HORIZONTAL_SPACING}"
+                ));
+            }
+        }
+        for (lane_id, tracks) in &self.row_gaps {
+            for (&track, &gap) in tracks {
+                if !(MIN_VERTICAL_SPACING..=MAX_VERTICAL_SPACING).contains(&gap) {
+                    return Err(format!(
+                        "ValidLayoutSpacing violated: lane \"{lane_id}\" track {track} gap {gap} outside {MIN_VERTICAL_SPACING}..={MAX_VERTICAL_SPACING}"
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Horizontal corridor gap between adjacent columns (with extra room for document callouts).
-    pub fn col_gap(self, has_doc: bool) -> f64 {
+    /// Shift per-column gap overrides right when inserting a column at `at_col`.
+    pub fn shift_col_gaps_insert(&mut self, at_col: u16) {
+        if self.col_gaps.is_empty() {
+            return;
+        }
+        let prev = std::mem::take(&mut self.col_gaps);
+        for (col, gap) in prev {
+            let next_col = if col >= at_col {
+                col.saturating_add(1)
+            } else {
+                col
+            };
+            self.col_gaps.insert(next_col, gap);
+        }
+    }
+
+    /// Shift per-column gap overrides left when deleting column `del_col`.
+    pub fn shift_col_gaps_delete(&mut self, del_col: u16) {
+        if self.col_gaps.is_empty() {
+            return;
+        }
+        let prev = std::mem::take(&mut self.col_gaps);
+        for (col, gap) in prev {
+            if col == del_col {
+                continue;
+            }
+            let next_col = if col > del_col { col - 1 } else { col };
+            self.col_gaps.insert(next_col, gap);
+        }
+    }
+
+    /// Remove row-gap overrides referencing deleted swimlanes.
+    pub fn prune_lanes(&mut self, valid_lanes: &HashSet<&str>) {
+        self.row_gaps
+            .retain(|lane_id, _| valid_lanes.contains(lane_id.as_str()));
+    }
+
+    /// Horizontal corridor gap between adjacent columns (global fallback).
+    pub fn col_gap(&self, has_doc: bool) -> f64 {
         let base = f64::from(self.effective_horizontal());
         if has_doc { base + 16.0 } else { base }
     }
 
+    /// Horizontal corridor gap after column `col` (honors per-column override if present).
+    pub fn col_gap_for(&self, col: u16, has_doc: bool) -> f64 {
+        let base = f64::from(self.effective_col_gap_px(col));
+        if has_doc { base + 16.0 } else { base }
+    }
+
     /// Left inset from swimlane header to column 0 (`48 px` at default `80 px` horizontal spacing).
-    pub fn pad_left(self) -> f64 {
+    pub fn pad_left(&self) -> f64 {
         (f64::from(self.effective_horizontal()) * 0.6)
             .round()
             .clamp(24.0, 96.0)
     }
 
     /// Right margin past the rightmost shape/connector (`60 px` at default `80 px` horizontal spacing).
-    pub fn margin_right(self) -> f64 {
+    pub fn margin_right(&self) -> f64 {
         (f64::from(self.effective_horizontal()) * 0.75)
             .round()
             .clamp(28.0, 120.0)
     }
 
-    /// Vertical corridor gap between stacked tracks inside a swimlane.
-    pub fn track_gap(self, has_doc: bool) -> f64 {
+    /// Vertical corridor gap between stacked tracks inside a swimlane (global fallback).
+    pub fn track_gap(&self, has_doc: bool) -> f64 {
         let base = f64::from(self.effective_vertical());
         if has_doc { base + 12.0 } else { base }
     }
 
+    /// Vertical corridor gap below `track` in `lane_id` (between `track` and `track + 1`).
+    pub fn track_gap_for(&self, lane_id: &str, track: u16, has_doc: bool) -> f64 {
+        let base = f64::from(self.effective_row_gap_px(lane_id, track));
+        if has_doc { base + 12.0 } else { base }
+    }
+
     /// Top padding inside each swimlane above track 0 (`36 px` at default `56 px` vertical spacing).
-    pub fn lane_pad_top(self) -> f64 {
+    pub fn lane_pad_top(&self) -> f64 {
         (f64::from(self.effective_vertical()) * 36.0 / 56.0)
             .round()
             .clamp(16.0, 120.0)
     }
 
-    /// Bottom padding inside each swimlane below its lowest track.
-    pub fn lane_pad_bottom(self, has_doc: bool) -> f64 {
+    /// Bottom padding inside `lane_id` below its lowest track `last_track`.
+    pub fn lane_pad_bottom_for(&self, lane_id: &str, last_track: u16, has_doc: bool) -> f64 {
+        let base = (f64::from(self.effective_row_gap_px(lane_id, last_track)) * 36.0 / 56.0)
+            .round()
+            .clamp(16.0, 140.0);
+        if has_doc { base + 16.0 } else { base }
+    }
+
+    /// Bottom padding inside each swimlane below its lowest track (global fallback).
+    pub fn lane_pad_bottom(&self, has_doc: bool) -> f64 {
         let base = self.lane_pad_top();
         if has_doc { base + 16.0 } else { base }
+    }
+
+    /// Compact string encoding for per-column gaps (`"0=96,2=120"`) used in `.vsdx`/`.drawio`.
+    pub fn encode_col_gaps(&self) -> Option<String> {
+        if self.col_gaps.is_empty() {
+            return None;
+        }
+        Some(
+            self.col_gaps
+                .iter()
+                .map(|(c, v)| format!("{c}={v}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
+
+    /// Decode per-column gaps encoded by [`Self::encode_col_gaps`].
+    pub fn decode_col_gaps(raw: &str) -> BTreeMap<u16, u16> {
+        let mut out = BTreeMap::new();
+        for token in raw.split(',') {
+            let Some((c_s, v_s)) = token.trim().split_once('=') else {
+                continue;
+            };
+            if let (Ok(col), Ok(val)) = (c_s.trim().parse::<u16>(), v_s.trim().parse::<u16>()) {
+                out.insert(
+                    col,
+                    val.clamp(MIN_HORIZONTAL_SPACING, MAX_HORIZONTAL_SPACING),
+                );
+            }
+        }
+        out
+    }
+
+    /// Compact string encoding for per-row gaps (`"l1:0=72;l2:1=40"`) used in `.vsdx`/`.drawio`.
+    pub fn encode_row_gaps(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        for (lane_id, tracks) in &self.row_gaps {
+            for (track, val) in tracks {
+                parts.push(format!("{lane_id}:{track}={val}"));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(";"))
+    }
+
+    /// Decode per-row gaps encoded by [`Self::encode_row_gaps`].
+    pub fn decode_row_gaps(raw: &str) -> BTreeMap<String, BTreeMap<u16, u16>> {
+        let mut out: BTreeMap<String, BTreeMap<u16, u16>> = BTreeMap::new();
+        for token in raw.split(';') {
+            let Some((lhs, v_s)) = token.trim().split_once('=') else {
+                continue;
+            };
+            let Some((lane_id, t_s)) = lhs.rsplit_once(':') else {
+                continue;
+            };
+            let lane_id = lane_id.trim();
+            if lane_id.is_empty() {
+                continue;
+            }
+            if let (Ok(track), Ok(val)) = (t_s.trim().parse::<u16>(), v_s.trim().parse::<u16>()) {
+                out.entry(lane_id.to_owned())
+                    .or_default()
+                    .insert(track, val.clamp(MIN_VERTICAL_SPACING, MAX_VERTICAL_SPACING));
+            }
+        }
+        out
     }
 }
 

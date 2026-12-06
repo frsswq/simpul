@@ -192,11 +192,11 @@ def crop_diagram_from_export(path: Path) -> tuple[int, int, bytearray]:
 def crop_diagram_from_simpul_ui(path: Path) -> tuple[int, int, bytearray]:
     """Crop the white diagram frame out of a full Simpul desktop UI screenshot."""
     w, h, luma = read_png_luma(path)
-    # Exclude fixed chrome: left Shapes pane (~240 px), top ribbon + ruler (~170 px), bottom bar (~60 px).
-    vx0 = min(w - 1, int(w * 0.20))
-    vx1 = max(vx0 + 1, w - 16)
-    vy0 = min(h - 1, int(h * 0.25))
-    vy1 = max(vy0 + 1, h - 64)
+    # Exclude fixed chrome: slim left rail (48 px), two-row top ribbon (78 px), bottom bar (50 px).
+    vx0 = min(w - 1, 56)
+    vx1 = max(vx0 + 1, w - 8)
+    vy0 = min(h - 1, 86)
+    vy1 = max(vy0 + 1, h - 56)
     vw, vh, view = crop_subrect(luma, w, vx0, vy0, vx1, vy1)
 
     # Locate the white page sheet (rows/cols where >= 50% of pixels are near-white >= 246).
@@ -279,10 +279,10 @@ def check_frame_structure(
         if cov < 0.70:
             errors.append(f"{label}: {edge} outer frame border missing/broken (coverage={cov:.2f})")
 
-    # 2. Header 12 px white gap between 52 px title bar (~10.1%) and lane 1 (~12.4%),
+    # 2. Header 12 px white gap between 52 px title bar (~9.5%) and lane 1 (~11.7%),
     # measured on full-res cropped luma so min-pooling does not bleed adjacent 2 px borders.
-    gap_y0 = max(1, int(h * 0.107))
-    gap_y1 = max(gap_y0 + 1, int(h * 0.118))
+    gap_y0 = max(1, int(h * 0.100))
+    gap_y1 = max(gap_y0 + 1, int(h * 0.112))
     gap_x0 = int(w * 0.02)
     gap_x1 = max(gap_x0 + 1, int(w * 0.98))
     gap_ink = sum(

@@ -6,32 +6,17 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use flow_core::{DraftStore, MAX_DRAFTS, new_flow};
+use flow_core::{DraftStore, MAX_DRAFTS, Workbook, new_flow};
 use gpui::{Context, Window};
 use simpul_kernel::Token;
 
 use super::FlowchartEditor;
-use super::state::{
-    DRAFT_SLOT, DiscardIntent, DraftAutosaveEffect, DraftAutosaveEvent, EditorMode, HoverEvent,
-    PageViewMode,
-};
+use super::state::{DRAFT_SLOT, DraftAutosaveEffect, DraftAutosaveEvent};
 
 /// Debounce delay before persisting edits to the local Draft Library on a background thread.
 const DRAFT_AUTOSAVE_DEBOUNCE_MS: u64 = 800;
 
 impl FlowchartEditor {
-    /// Load the cached draft metadata list once at startup or when explicitly opening the library.
-    pub(super) fn refresh_draft_list(&mut self) {
-        let Some(ref store) = self.draft_store else {
-            return;
-        };
-        if let Ok(drafts) = store.list_drafts() {
-            self.slots.update(&DRAFT_SLOT, |state| {
-                state.drafts = drafts;
-            });
-        }
-    }
-
     /// Resolve (or allocate) the active draft ID for the current document, reusing an existing
     /// draft associated with `self.current_file` so reopening a file does not spawn duplicates.
     fn resolve_or_allocate_draft_id(&mut self) -> String {
@@ -110,7 +95,7 @@ impl FlowchartEditor {
             return;
         };
         let draft_id = self.resolve_or_allocate_draft_id();
-        let flow = self.flow().clone();
+        let workbook = self.workbook();
         let file_path = self.current_file.clone();
         let now_secs = (self.wall_clock_secs)();
         let should_prune = self
@@ -122,7 +107,12 @@ impl FlowchartEditor {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let saved = store.save_draft(&draft_id, &flow, file_path.as_deref(), now_secs);
+                    let saved = store.save_workbook_draft(
+                        &draft_id,
+                        &workbook,
+                        file_path.as_deref(),
+                        now_secs,
+                    );
                     let pruned = if saved.is_ok() && should_prune {
                         store.prune_excess(MAX_DRAFTS).unwrap_or_default()
                     } else {
@@ -162,27 +152,15 @@ impl FlowchartEditor {
             return;
         };
         let draft_id = self.resolve_or_allocate_draft_id();
+        let workbook = self.workbook();
         let now_secs = (self.wall_clock_secs)();
-        if let Ok(meta) = store.save_draft(
-            &draft_id,
-            self.flow(),
-            self.current_file.as_deref(),
-            now_secs,
-        ) {
+        if let Ok(meta) =
+            store.save_workbook_draft(&draft_id, &workbook, self.current_file.as_deref(), now_secs)
+        {
             self.slots.update(&DRAFT_SLOT, |state| {
                 DraftStore::upsert_meta(&mut state.drafts, meta);
             });
         }
-    }
-
-    /// Request switching to a saved draft, prompting first if the current document has unsaved edits.
-    pub(super) fn open_draft_by_id(
-        &mut self,
-        draft_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_discard_or_proceed(DiscardIntent::OpenDraft(draft_id.to_owned()), window, cx);
     }
 
     pub(super) fn execute_open_draft_by_id(
@@ -196,37 +174,23 @@ impl FlowchartEditor {
         };
         match store.load_draft(draft_id) {
             Ok(record) => {
+                let title = record.meta.title.clone();
+                let id = record.meta.id.clone();
+                let path = record.meta.file_path.clone().map(PathBuf::from);
                 self.cancel_draft_autosave();
                 self.close_popovers();
-                self.mode = EditorMode::Idle;
-                let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-                self.selection.clear();
-                self.selected_lane = None;
-                self.history.reset(record.flow.clone());
-                self.clean_snapshot = record.flow;
-                self.doc_gen = self.doc_gen.wrapping_add(1);
-                self.current_file = record.meta.file_path.map(PathBuf::from);
                 self.slots.update(&DRAFT_SLOT, |state| {
-                    state.active_draft_id = Some(record.meta.id.clone());
+                    state.active_draft_id = Some(id);
                 });
-                self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
+                self.replace_workbook(record.into_workbook(), path, Some(window), cx);
                 self.needs_initial_fit = true;
                 self.sync_inspector_inputs(window, cx);
-                self.set_status(
-                    format!("Opened draft \"{}\".", record.meta.title),
-                    false,
-                    cx,
-                );
+                self.set_status(format!("Opened draft \"{title}\"."), false, cx);
             }
             Err(err) => {
                 self.set_status(format!("Could not load draft: {err}"), true, cx);
             }
         }
-    }
-
-    /// Request creating a fresh draft, prompting first if the current document has unsaved edits.
-    pub(super) fn create_new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_discard_or_proceed(DiscardIntent::CreateNewDraft, window, cx);
     }
 
     pub(super) fn execute_create_new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,42 +201,20 @@ impl FlowchartEditor {
             state.active_draft_id = Some(id.clone());
             id
         });
-        self.mode = EditorMode::Idle;
-        let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-        self.selection.clear();
-        self.selected_lane = None;
-        let fresh = new_flow("sop");
-        self.history.reset(fresh.clone());
-        self.clean_snapshot = fresh;
-        self.doc_gen = self.doc_gen.wrapping_add(1);
-        self.current_file = None;
-        self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
+        let fresh = Workbook::from_single_flow(new_flow("sop"), Some("Page-1".to_owned()));
+        self.replace_workbook(fresh, None, Some(window), cx);
         self.needs_initial_fit = true;
         self.focus_handle.focus(window, cx);
         self.sync_inspector_inputs(window, cx);
         let now_secs = (self.wall_clock_secs)();
+        let workbook = self.workbook();
         if let Some(ref store) = self.draft_store
-            && let Ok(meta) = store.save_draft(&next_id, self.flow(), None, now_secs)
+            && let Ok(meta) = store.save_workbook_draft(&next_id, &workbook, None, now_secs)
         {
             self.slots.update(&DRAFT_SLOT, |state| {
                 DraftStore::upsert_meta(&mut state.drafts, meta);
             });
         }
-        self.set_status("Created a new draft flowchart.", false, cx);
-    }
-
-    pub(super) fn delete_draft_by_id(&mut self, draft_id: &str, cx: &mut Context<Self>) {
-        let Some(ref store) = self.draft_store else {
-            return;
-        };
-        if store.delete_draft(draft_id).is_ok() {
-            self.slots.update(&DRAFT_SLOT, |state| {
-                if state.active_draft_id.as_deref() == Some(draft_id) {
-                    state.active_draft_id = None;
-                }
-                state.drafts.retain(|d| d.id != draft_id);
-            });
-            self.set_status("Deleted draft.", false, cx);
-        }
+        self.set_status("Created a new flowchart.", false, cx);
     }
 }

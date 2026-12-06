@@ -24,10 +24,13 @@ pub use self::ports::{
 };
 pub(crate) use self::ports::{reconcile_line_vias, resolve_all_line_sides_with_geometry};
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, Step, StepKind, TextStyle,
+    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line,
+    MAX_FONT_SIZE, MAX_LOGO_SCALE_PCT, MIN_FONT_SIZE, MIN_LOGO_SCALE_PCT, Step, StepKind,
+    TextStyle,
 };
-use crate::style::{LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE};
+use crate::style::{
+    CODE_FONT_SIZE, LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE, TITLE_FONT_SIZE,
+};
 
 pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let used: HashSet<&str> = taken.into_iter().collect();
@@ -474,6 +477,22 @@ pub fn apply_text_style_to_lane(flow: &Flow, lane_id: &str, patch: &TextStylePat
     out
 }
 
+/// Apply a [`TextStylePatch`] to the header title.
+pub fn apply_text_style_to_title(flow: &Flow, patch: &TextStylePatch) -> Flow {
+    let mut out = flow.clone();
+    apply_style_patch(&mut out.title_style, patch, TITLE_FONT_SIZE);
+    reconcile_line_vias(flow, &mut out);
+    out
+}
+
+/// Apply a [`TextStylePatch`] to the header code.
+pub fn apply_text_style_to_code(flow: &Flow, patch: &TextStylePatch) -> Flow {
+    let mut out = flow.clone();
+    apply_style_patch(&mut out.code_style, patch, CODE_FONT_SIZE);
+    reconcile_line_vias(flow, &mut out);
+    out
+}
+
 /// Change shape kind across all selected steps in `ids` while upholding terminal shape policy.
 pub fn update_steps_kind<S: std::hash::BuildHasher>(
     flow: &Flow,
@@ -521,6 +540,16 @@ pub fn set_field(flow: &Flow, key: &str, value: String) -> Flow {
 pub fn set_logo(flow: &Flow, logo: Option<FlowLogo>) -> Flow {
     let mut out = flow.clone();
     out.logo = logo;
+    out
+}
+
+/// Update the top-left brand logo scale percentage (`40..=160`; `100` or `None` resets to default).
+pub fn set_logo_scale_pct(flow: &Flow, pct: Option<u16>) -> Flow {
+    let mut out = flow.clone();
+    out.logo_scale_pct = pct
+        .map(|v| v.clamp(MIN_LOGO_SCALE_PCT, MAX_LOGO_SCALE_PCT))
+        .filter(|&v| v != DEFAULT_LOGO_SCALE_PCT);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -582,6 +611,38 @@ pub fn set_layout_spacing(flow: &Flow, spacing: LayoutSpacing) -> Flow {
     out.spacing = spacing.sanitized();
     reconcile_line_vias(flow, &mut out);
     out
+}
+
+/// Set or clear (`None`) a per-column horizontal gap override after `col`.
+pub fn set_column_gap(flow: &Flow, col: u16, gap: Option<u16>) -> Flow {
+    let mut spacing = flow.spacing.clone();
+    if let Some(px) = gap {
+        spacing.col_gaps.insert(col, px);
+    } else {
+        spacing.col_gaps.remove(&col);
+    }
+    set_layout_spacing(flow, spacing)
+}
+
+/// Set or clear (`None`) a per-row / per-lane vertical gap override for `(lane_id, track)`.
+pub fn set_row_gap(flow: &Flow, lane_id: &str, track: u16, gap: Option<u16>) -> Flow {
+    if !has_lane(flow, lane_id) {
+        return flow.clone();
+    }
+    let mut spacing = flow.spacing.clone();
+    if let Some(px) = gap {
+        spacing
+            .row_gaps
+            .entry(lane_id.to_owned())
+            .or_default()
+            .insert(track, px);
+    } else if let Some(tracks) = spacing.row_gaps.get_mut(lane_id) {
+        tracks.remove(&track);
+        if tracks.is_empty() {
+            spacing.row_gaps.remove(lane_id);
+        }
+    }
+    set_layout_spacing(flow, spacing)
 }
 
 /// Reset diagram-level horizontal and vertical spacing back to template defaults.

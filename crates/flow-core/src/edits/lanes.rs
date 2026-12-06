@@ -99,13 +99,20 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
 
     compact_lane_tracks(&mut steps);
 
+    let mut spacing = flow.spacing.clone();
+    let kept_lane_ids: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
+    spacing.prune_lanes(&kept_lane_ids);
+
     let mut out = Flow {
         id: flow.id.clone(),
         template: flow.template.clone(),
         fields: flow.fields.clone(),
         logo: flow.logo.clone(),
+        logo_scale_pct: flow.logo_scale_pct,
+        title_style: flow.title_style.clone(),
+        code_style: flow.code_style.clone(),
         page_breaks: flow.page_breaks.clone(),
-        spacing: flow.spacing,
+        spacing,
         lanes,
         steps,
         lines: flow.lines.clone(),
@@ -221,6 +228,9 @@ pub fn new_flow(template_id: &str) -> Flow {
         template: template.id.to_owned(),
         fields,
         logo: None,
+        logo_scale_pct: None,
+        title_style: TextStyle::default(),
+        code_style: TextStyle::default(),
         page_breaks: None,
         spacing: LayoutSpacing::default(),
         lanes,

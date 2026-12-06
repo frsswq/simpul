@@ -4,17 +4,17 @@ use std::fmt::Write as _;
 
 use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
-    logo_fit_rect, logo_place, number_box_rect, shows_number,
+    number_box_rect, shows_number,
 };
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
 use crate::hops::{line_hops, svg_path_with_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{
     FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters, split_flow_pages,
 };
 use crate::style::{
-    ARROW_SIZE, CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK,
-    LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER, STROKE,
-    SUBPROCESS_BAR, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
+    ARROW_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, LANE_FONT,
+    LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
 };
 use crate::template::template_for;
 
@@ -112,24 +112,23 @@ fn render_frame(
     write_rect(out, frame.logo, "none", FRAME_LINE, FRAME_STROKE);
 
     // Brand logo (default vector, custom embedded PNG, or hidden)
+    let logo_scale = flow.effective_logo_scale();
     match &flow.logo {
         None => {
-            let mark = logo_place(frame.logo, &template.logo);
-            let scale_x = mark.width / template.logo.width;
-            let scale_y = mark.height / template.logo.height;
-            let _ = writeln!(
-                out,
-                r#"<g transform="translate({:.2},{:.2}) scale({:.6},{:.6})">"#,
-                mark.x, mark.y, scale_x, scale_y
-            );
-            for path in template.logo.paths {
+            if let Some(logo) = template.logo {
+                let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
+                let scale_x = mark.width / logo.width;
+                let scale_y = mark.height / logo.height;
                 let _ = writeln!(
                     out,
-                    r#"<path fill="{}" d="{}"/>"#,
-                    template.logo.color, path
+                    r#"<g transform="translate({:.2},{:.2}) scale({:.6},{:.6})">"#,
+                    mark.x, mark.y, scale_x, scale_y
                 );
+                for path in logo.paths {
+                    let _ = writeln!(out, r#"<path fill="{}" d="{}"/>"#, logo.color, path);
+                }
+                out.push_str("</g>\n");
             }
-            out.push_str("</g>\n");
         }
         Some(FlowLogo::Hidden) => {}
         Some(FlowLogo::Png {
@@ -137,7 +136,12 @@ fn render_frame(
             height,
             data_base64,
         }) => {
-            let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+            let mark = logo_fit_rect_scaled(
+                frame.logo,
+                f64::from(*width),
+                f64::from(*height),
+                logo_scale,
+            );
             let _ = writeln!(
                 out,
                 r#"<image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{data_base64}"/>"#,
@@ -146,40 +150,54 @@ fn render_frame(
         }
     }
 
-    // Title text (centered Georgia bold)
-    let title = flow
-        .fields
-        .get(template.title_field)
-        .map_or("", String::as_str);
-    if !title.is_empty() {
-        let cx = frame.title.x + frame.title.width / 2.0;
-        let cy = frame.title.y + frame.title.height / 2.0;
-        let _ = writeln!(
-            out,
-            r#"<text x="{cx:.2}" y="{cy:.2}" fill="{INK}" font-family="{TITLE_FONT}, {FONT_FALLBACK_TITLE}" font-size="{TITLE_FONT_SIZE:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{}</text>"#,
-            xml_escape(title)
-        );
+    // Wrapped Title & Code text honoring editable fonts/sizes/weights
+    let header_metrics = compute_header_metrics(flow, frame.width, page_badge);
+    if !header_metrics.title_lines.is_empty() {
+        let title_font = flow.effective_title_font();
+        let title_size = flow.effective_title_font_size();
+        let title_weight = if flow.effective_title_bold() {
+            "700"
+        } else {
+            "400"
+        };
+        let title_left = frame.logo.right() + 28.0;
+        let title_right = (frame.code.x - 28.0).max(title_left + 120.0);
+        let cx = f64::midpoint(title_left, title_right);
+        let line_h = title_size * 1.25;
+        let total_h = (header_metrics.title_lines.len() as f64) * line_h;
+        let start_y = frame.title.y + (frame.title.height - total_h) / 2.0 + line_h / 2.0;
+        for (idx, line) in header_metrics.title_lines.iter().enumerate() {
+            let y = start_y + (idx as f64) * line_h;
+            let _ = writeln!(
+                out,
+                r#"<text x="{cx:.2}" y="{y:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_TITLE}" font-size="{title_size:.2}" font-weight="{title_weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                xml_escape(title_font),
+                xml_escape(line)
+            );
+        }
     }
 
-    // Code text (right-aligned Georgia bold) and optional multi-page indicator
-    let code = flow
-        .fields
-        .get(template.code_field)
-        .map_or("", String::as_str);
-    let code_display = match (code.is_empty(), page_badge) {
-        (false, Some((p, total))) => format!("{code}  (p. {p}/{total})"),
-        (true, Some((p, total))) => format!("Page {p} of {total}"),
-        (false, None) => code.to_owned(),
-        (true, None) => String::new(),
-    };
-    if !code_display.is_empty() {
-        let rx = frame.code.right() - 20.0;
-        let cy = frame.code.y + frame.code.height / 2.0;
-        let _ = writeln!(
-            out,
-            r#"<text x="{rx:.2}" y="{cy:.2}" fill="{INK}" font-family="{TITLE_FONT}, {FONT_FALLBACK_TITLE}" font-size="{CODE_FONT_SIZE:.2}" font-weight="700" text-anchor="end" dominant-baseline="central">{}</text>"#,
-            xml_escape(&code_display)
-        );
+    if !header_metrics.code_lines.is_empty() {
+        let code_font = flow.effective_code_font();
+        let code_size = flow.effective_code_font_size();
+        let code_weight = if flow.effective_code_bold() {
+            "700"
+        } else {
+            "400"
+        };
+        let rx = frame.code.right() - 16.0;
+        let line_h = code_size * 1.25;
+        let total_h = (header_metrics.code_lines.len() as f64) * line_h;
+        let start_y = frame.code.y + (frame.code.height - total_h) / 2.0 + line_h / 2.0;
+        for (idx, line) in header_metrics.code_lines.iter().enumerate() {
+            let y = start_y + (idx as f64) * line_h;
+            let _ = writeln!(
+                out,
+                r#"<text x="{rx:.2}" y="{y:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_TITLE}" font-size="{code_size:.2}" font-weight="{code_weight}" text-anchor="end" dominant-baseline="central">{}</text>"#,
+                xml_escape(code_font),
+                xml_escape(line)
+            );
+        }
     }
 
     // Swimlanes

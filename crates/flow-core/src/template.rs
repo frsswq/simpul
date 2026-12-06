@@ -1,6 +1,6 @@
 //! Flowchart template definitions (title bar, logo box, code box, default lanes).
 
-use crate::logo::{Logo, BRAND_LOGO};
+use crate::logo::Logo;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TemplateField {
@@ -29,7 +29,7 @@ pub struct Template {
     pub title_field: &'static str,
     pub code_field: &'static str,
     pub default_lanes: &'static [&'static str],
-    pub logo: Logo,
+    pub logo: Option<Logo>,
     pub frame: FrameSpec,
 }
 
@@ -53,7 +53,7 @@ pub const SOP_TEMPLATE: Template = Template {
     title_field: "title",
     code_field: "code",
     default_lanes: &["Requester", "Reviewer", "Approver"],
-    logo: BRAND_LOGO,
+    logo: None,
     frame: FrameSpec {
         title_height: 52.0,
         logo_width: 128.0,

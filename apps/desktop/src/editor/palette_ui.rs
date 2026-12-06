@@ -1,4 +1,4 @@
-//! Searchable `CommandRegistry`-backed Command Palette overlay and local Drafts Library popover.
+//! Searchable `CommandRegistry`-backed Command Palette overlay.
 
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -10,13 +10,12 @@ use gpui_component::{h_flex, v_flex};
 use simpul_kernel::CommandSpec;
 
 use super::FlowchartEditor;
-use super::icons::{ICON_LIBRARY, ICON_NEW, ICON_SEARCH, ICON_TRASH, svg_icon};
-use super::state::{COMMAND_PALETTE_SLOT, CommandPaletteState, DRAFT_SLOT, ToolbarMenu};
+use super::icons::{ICON_SEARCH, svg_icon};
+use super::state::{COMMAND_PALETTE_SLOT, CommandPaletteState};
 use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE,
-    FOREGROUND, HOVER, ICON_MD, ICON_SM, MUTED_FOREGROUND, RADIUS_MD, RADIUS_SM, SPACE_0_5,
-    SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, TOOLBAR_HEIGHT, TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL,
-    TYPE_SECTION, shadow_popover,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD, FOREGROUND,
+    HOVER, ICON_MD, MUTED_FOREGROUND, RADIUS_MD, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, SPACE_2_5,
+    TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL, shadow_popover,
 };
 
 impl FlowchartEditor {
@@ -260,216 +259,6 @@ impl FlowchartEditor {
                     }),
                 )
                 .child(modal)
-                .into_any_element(),
-        )
-    }
-
-    /// Render the floating local Drafts Library popover anchored under the top toolbar.
-    pub(super) fn render_library_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.toolbar_menu() != ToolbarMenu::Library {
-            return None;
-        }
-        let draft_state = self.slots.get(&DRAFT_SLOT).cloned().unwrap_or_default();
-
-        let mut list = v_flex()
-            .id("draft-library-list")
-            .w_full()
-            .max_h(px(300.0))
-            .overflow_y_scroll()
-            .gap(px(SPACE_0_5));
-
-        if draft_state.drafts.is_empty() {
-            list = list.child(
-                div()
-                    .w_full()
-                    .px(px(SPACE_2))
-                    .py(px(14.0))
-                    .text_size(px(TYPE_LABEL.size))
-                    .text_color(rgb(MUTED_FOREGROUND))
-                    .child("Edits auto-save here as local drafts."),
-            );
-        } else {
-            for meta in &draft_state.drafts {
-                let is_active = draft_state.active_draft_id.as_deref() == Some(meta.id.as_str());
-                let open_id = meta.id.clone();
-                let del_id = meta.id.clone();
-                let subtitle = meta
-                    .file_path
-                    .as_deref()
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .and_then(|n| n.to_str())
-                    .map_or_else(|| format!("Local draft · {}", meta.id), ToOwned::to_owned);
-                list = list.child(
-                    h_flex()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "draft-row-{}",
-                            meta.id
-                        ))))
-                        .w_full()
-                        .px(px(SPACE_2))
-                        .py(px(SPACE_1_5))
-                        .rounded(px(RADIUS_SM))
-                        .bg(rgb(if is_active { ACCENT } else { CARD }))
-                        .border_1()
-                        .border_color(rgb(if is_active { ACCENT_BORDER } else { CARD }))
-                        .items_center()
-                        .justify_between()
-                        .gap(px(SPACE_1_5))
-                        .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
-                        .child(
-                            v_flex()
-                                .id(ElementId::Name(SharedString::from(format!(
-                                    "draft-open-{}",
-                                    meta.id
-                                ))))
-                                .flex_1()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_draft_by_id(&open_id, window, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(TYPE_CONTROL.size))
-                                        .line_height(px(TYPE_CONTROL.line_height))
-                                        .font_weight(if is_active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(rgb(if is_active {
-                                            ACCENT_FOREGROUND
-                                        } else {
-                                            FOREGROUND
-                                        }))
-                                        .child(meta.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(TYPE_CAPTION.size))
-                                        .line_height(px(TYPE_CAPTION.line_height))
-                                        .text_color(rgb(MUTED_FOREGROUND))
-                                        .child(subtitle),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(format!(
-                                    "draft-del-{}",
-                                    meta.id
-                                ))))
-                                .w(px(24.0))
-                                .h(px(24.0))
-                                .rounded(px(RADIUS_SM))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(HOVER)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_draft_by_id(&del_id, cx);
-                                }))
-                                .child(svg_icon(ICON_TRASH, ICON_SM, DESTRUCTIVE)),
-                        ),
-                );
-            }
-        }
-
-        let panel = v_flex()
-            .id("draft-library-popover")
-            .absolute()
-            .top(px(TOOLBAR_HEIGHT + 2.0))
-            .left(px(52.0))
-            .w(px(280.0))
-            .p(px(SPACE_1_5))
-            .bg(rgb(CARD))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(RADIUS_MD))
-            .shadow(shadow_popover())
-            .gap(px(SPACE_1_5))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                h_flex()
-                    .w_full()
-                    .px(px(SPACE_1))
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(SPACE_1_5))
-                            .child(svg_icon(ICON_LIBRARY, ICON_MD, FOREGROUND))
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_SECTION.size))
-                                    .line_height(px(TYPE_SECTION.line_height))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(FOREGROUND))
-                                    .child("Draft Library"),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .id("draft-new-btn")
-                            .h(px(24.0))
-                            .px(px(SPACE_2))
-                            .rounded(px(RADIUS_SM))
-                            .bg(rgb(BACKGROUND))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .items_center()
-                            .gap(px(SPACE_1))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create_new_draft(window, cx);
-                            }))
-                            .child(svg_icon(ICON_NEW, ICON_SM, FOREGROUND))
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_LABEL.size))
-                                    .text_color(rgb(FOREGROUND))
-                                    .child("New Draft"),
-                            ),
-                    ),
-            )
-            .child(div().w_full().h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
-            .child(list)
-            .child(
-                div()
-                    .w_full()
-                    .px(px(SPACE_1))
-                    .pt(px(SPACE_0_5))
-                    .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .text_size(px(TYPE_CAPTION.size))
-                    .text_color(rgb(MUTED_FOREGROUND))
-                    .child(format!(
-                        "{} saved draft{} · auto-saved on edit",
-                        draft_state.drafts.len(),
-                        if draft_state.drafts.len() == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    )),
-            );
-
-        Some(
-            div()
-                .id("draft-library-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                        cx.notify();
-                    }),
-                )
-                .child(panel)
                 .into_any_element(),
         )
     }

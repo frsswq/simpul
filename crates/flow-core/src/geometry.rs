@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::edits::resolve_all_line_sides_with_geometry;
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
 use crate::logo::Logo;
 use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
@@ -286,25 +287,12 @@ pub fn line_label_point(points: &[Point]) -> Option<Point> {
 
 /// Fit any aspect-ratio logo centered inside `box_rect` with a 12 px margin.
 pub fn logo_fit_rect(box_rect: Rect, width: f64, height: f64) -> Rect {
-    let margin = 12.0;
-    let safe_w = width.max(1.0);
-    let safe_h = height.max(1.0);
-    let scale = ((box_rect.width - 2.0 * margin) / safe_w)
-        .min((box_rect.height - 2.0 * margin) / safe_h)
-        .max(0.0);
-    let w = safe_w * scale;
-    let h = safe_h * scale;
-    Rect::new(
-        box_rect.x + (box_rect.width - w) / 2.0,
-        box_rect.y + (box_rect.height - h) / 2.0,
-        w,
-        h,
-    )
+    logo_fit_rect_scaled(box_rect, width, height, 1.0)
 }
 
 /// Logo bounding box centered inside `box_rect` with a 12 px margin.
 pub fn logo_place(box_rect: Rect, logo: &Logo) -> Rect {
-    logo_fit_rect(box_rect, logo.width, logo.height)
+    logo_place_scaled(box_rect, logo, 1.0)
 }
 
 /// Return the side of `rect` closest to `point`.
@@ -330,6 +318,9 @@ pub(crate) struct GridGeometry {
     pub(crate) lanes: Vec<LaneLayout>,
     pub(crate) step_rects: HashMap<String, Rect>,
     pub(crate) obstacles: Vec<Rect>,
+    pub(crate) header_height: f64,
+    pub(crate) logo_width: f64,
+    pub(crate) code_width: f64,
     pub(crate) total_height: f64,
 }
 
@@ -355,11 +346,11 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         }
     }
 
-    let spacing = flow.spacing;
+    let spacing = &flow.spacing;
     let mut columns = Vec::with_capacity(col_count);
     let mut cur_x = spec.lane_header_width + spacing.pad_left();
     for (idx, &has_doc) in col_has_doc.iter().enumerate() {
-        let gap_after = spacing.col_gap(has_doc);
+        let gap_after = spacing.col_gap_for(idx as u16, has_doc);
         columns.push(ColumnBand {
             col: idx as u16,
             x: cur_x,
@@ -368,6 +359,19 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         });
         cur_x += CELL_WIDTH + gap_after;
     }
+
+    // Estimate header width from columns so wrapped long titles/codes size header height before lanes.
+    let mut est_right = spec.lane_header_width + 440.0;
+    if let Some(last_col) = columns.last() {
+        let last_has_doc = col_has_doc.last().copied().unwrap_or(false);
+        let extra = if last_has_doc {
+            DOC_WIDTH * 2.0 / 3.0 + DOC_STACK_DX
+        } else {
+            0.0
+        };
+        est_right = est_right.max(last_col.x + last_col.width + extra);
+    }
+    let header_metrics = compute_header_metrics(flow, est_right + spacing.margin_right(), None);
 
     // 2. Determine track counts and document presence per (lane, track).
     let mut lane_track_counts: HashMap<&str, usize> =
@@ -381,7 +385,7 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         }
     }
 
-    let mut cur_y = spec.title_height + spec.gap;
+    let mut cur_y = header_metrics.title_height + spec.gap;
     let mut lanes_layout = Vec::with_capacity(flow.lanes.len());
     let mut lane_index_map: HashMap<&str, usize> = HashMap::with_capacity(flow.lanes.len());
     for (idx, lane) in flow.lanes.iter().enumerate() {
@@ -400,14 +404,15 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
                 .copied()
                 .unwrap_or(false);
             if t + 1 < t_count {
-                let gap = spacing.track_gap(has_doc);
+                let gap = spacing.track_gap_for(&lane.id, t as u16, has_doc);
                 y_inner += CELL_HEIGHT + gap;
             } else {
-                let pad_bottom = spacing.lane_pad_bottom(has_doc);
+                let pad_bottom = spacing.lane_pad_bottom_for(&lane.id, t as u16, has_doc);
                 y_inner += CELL_HEIGHT + pad_bottom;
             }
         }
-        let min_lane_h = if spacing.is_default() {
+        let lane_has_override = spacing.row_gaps.contains_key(&lane.id);
+        let min_lane_h = if spacing.is_default() && !lane_has_override {
             spec.lane_height
         } else {
             CELL_HEIGHT + 16.0
@@ -461,6 +466,9 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         lanes: lanes_layout,
         step_rects,
         obstacles,
+        header_height: header_metrics.title_height,
+        logo_width: header_metrics.logo_width,
+        code_width: header_metrics.code_width,
         total_height: cur_y,
     }
 }
@@ -551,12 +559,15 @@ pub(crate) fn path_violates_body_bounds(path: &[Point]) -> bool {
 /// Compute the complete deterministic layout and routed connectors for `flow`.
 pub fn layout_flow(flow: &Flow) -> ComputedLayout {
     let spec = template_for(&flow.template).frame;
-    let spacing = flow.spacing;
+    let spacing = &flow.spacing;
     let GridGeometry {
         columns,
         lanes: mut lanes_layout,
         step_rects,
         obstacles,
+        header_height,
+        logo_width,
+        code_width,
         total_height: cur_y,
     } = compute_grid_geometry(flow);
 
@@ -627,14 +638,9 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
     let frame = Frame {
         width,
         height: cur_y,
-        title: Rect::new(0.0, 0.0, width, spec.title_height),
-        logo: Rect::new(0.0, 0.0, spec.logo_width, spec.title_height),
-        code: Rect::new(
-            width - spec.code_width,
-            0.0,
-            spec.code_width,
-            spec.title_height,
-        ),
+        title: Rect::new(0.0, 0.0, width, header_height),
+        logo: Rect::new(0.0, 0.0, logo_width, header_height),
+        code: Rect::new(width - code_width, 0.0, code_width, header_height),
         lanes: frame_lanes,
     };
 

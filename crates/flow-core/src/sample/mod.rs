@@ -1,12 +1,15 @@
-//! Non-confidential sample flowchart using the strict swimlane-column grid model.
+//! Non-confidential sample flowcharts using the strict swimlane-column grid model.
+
+mod large;
 
 use std::collections::BTreeMap;
 
+pub use self::large::{large_sample_flow, large_sample_workbook};
 use crate::model::{
     DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step, StepKind, TextStyle,
 };
 
-fn make_step(
+pub(super) fn make_step(
     id: &str,
     number: &str,
     kind: StepKind,
@@ -30,7 +33,7 @@ fn make_step(
     }
 }
 
-fn make_line(
+pub(super) fn make_line(
     id: &str,
     from_step: &str,
     from_side: Option<Side>,
@@ -93,6 +96,9 @@ pub fn sample_flow() -> Flow {
         template: "sop".to_owned(),
         fields,
         logo: None,
+        logo_scale_pct: None,
+        title_style: TextStyle::default(),
+        code_style: TextStyle::default(),
         page_breaks: None,
         spacing: LayoutSpacing::default(),
         lanes: vec![

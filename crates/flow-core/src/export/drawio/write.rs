@@ -8,19 +8,20 @@ use base64::engine::general_purpose::STANDARD;
 use quick_xml::Writer;
 
 use crate::geometry::{
-    document_box_rect, document_stack_back_rect, layout_flow, logo_fit_rect, logo_place,
-    shows_number, step_by_id,
+    document_box_rect, document_stack_back_rect, layout_flow, shows_number, step_by_id,
 };
+use crate::header_layout::{logo_fit_rect_scaled, logo_place_scaled};
 use crate::logo::{Logo, logo_svg};
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::encode_page_breaks;
 use crate::style::{
-    CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
-    LANE_DIVIDER, NUMBER_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
+    DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE, LANE_DIVIDER,
+    NUMBER_FONT_SIZE, STROKE, TEXT_SPACING,
 };
 use crate::template::template_for;
+use crate::workbook::Workbook;
 
 fn box_style() -> String {
     format!(
@@ -165,6 +166,9 @@ fn write_title_object(
     let page_breaks_attr = encode_page_breaks(flow.page_breaks.as_deref());
     let spacing_h_attr = flow.spacing.horizontal.map(|h| h.to_string());
     let spacing_v_attr = flow.spacing.vertical.map(|v| v.to_string());
+    let col_gaps_attr = flow.spacing.encode_col_gaps();
+    let row_gaps_attr = flow.spacing.encode_row_gaps();
+    let logo_scale_attr = flow.logo_scale_pct.map(|p| p.to_string());
     let mut extra_attrs: Vec<(String, &str)> = Vec::new();
     if let Some(ref encoded) = page_breaks_attr {
         extra_attrs.push(("simpulPageBreaks".to_owned(), encoded.as_str()));
@@ -174,6 +178,15 @@ fn write_title_object(
     }
     if let Some(ref v) = spacing_v_attr {
         extra_attrs.push(("simpulSpacingV".to_owned(), v.as_str()));
+    }
+    if let Some(ref cg) = col_gaps_attr {
+        extra_attrs.push(("simpulColGaps".to_owned(), cg.as_str()));
+    }
+    if let Some(ref rg) = row_gaps_attr {
+        extra_attrs.push(("simpulRowGaps".to_owned(), rg.as_str()));
+    }
+    if let Some(ref ls) = logo_scale_attr {
+        extra_attrs.push(("simpulLogoScale".to_owned(), ls.as_str()));
     }
     for (key, value) in &flow.fields {
         if key == title_field || key == code_field {
@@ -214,9 +227,56 @@ fn is_valid_xml_attr_suffix(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
 }
 
+/// Serialize a multi-sheet [`Workbook`] as a multi-`<diagram>` native draw.io `<mxfile>`.
+pub fn write_workbook_drawio(workbook: &Workbook) -> String {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    if writer
+        .create_element("mxfile")
+        .with_attribute(("host", "simpul"))
+        .write_inner_content(|w| {
+            for sheet in &workbook.sheets {
+                write_diagram_element(w, &sheet.flow, &sheet.id, &sheet.name)?;
+            }
+            Ok(())
+        })
+        .is_err()
+    {
+        return String::new();
+    }
+    let mut xml = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
+    xml.push('\n');
+    xml
+}
+
 /// Serialize `flow` as native draw.io XML with swimlane containers, child step badges,
 /// child document callouts, native shapes, and orthogonal connectors.
 pub fn write_drawio(flow: &Flow) -> String {
+    let template = template_for(&flow.template);
+    let title = flow
+        .fields
+        .get(template.title_field)
+        .map_or("", String::as_str);
+    let diagram_name = if title.is_empty() { "Page-1" } else { title };
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    if writer
+        .create_element("mxfile")
+        .with_attribute(("host", "simpul"))
+        .write_inner_content(|w| write_diagram_element(w, flow, &flow.id, diagram_name))
+        .is_err()
+    {
+        return String::new();
+    }
+    let mut xml = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
+    xml.push('\n');
+    xml
+}
+
+fn write_diagram_element(
+    w: &mut Writer<Cursor<Vec<u8>>>,
+    flow: &Flow,
+    diagram_id: &str,
+    diagram_name: &str,
+) -> std::io::Result<()> {
     let layout = layout_flow(flow);
     let frame = &layout.frame;
     let template = template_for(&flow.template);
@@ -231,128 +291,136 @@ pub fn write_drawio(flow: &Flow) -> String {
         .fields
         .get(template.code_field)
         .map_or("", String::as_str);
-    let diagram_name = if title.is_empty() { "Flowchart" } else { title };
 
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    if writer
-        .create_element("mxfile")
-        .with_attribute(("host", "simpul"))
+    w.create_element("diagram")
+        .with_attributes([("id", diagram_id), ("name", diagram_name)])
         .write_inner_content(|w| {
-            w.create_element("diagram")
-                .with_attributes([("id", flow.id.as_str()), ("name", diagram_name)])
+            w.create_element("mxGraphModel")
+                .with_attributes([
+                    ("grid", "1"),
+                    ("gridSize", "10"),
+                    ("guides", "1"),
+                    ("connect", "1"),
+                    ("arrows", "1"),
+                    ("page", "0"),
+                    ("math", "0"),
+                    ("shadow", "0"),
+                ])
                 .write_inner_content(|w| {
-                    w.create_element("mxGraphModel")
-                        .with_attributes([
-                            ("grid", "1"),
-                            ("gridSize", "10"),
-                            ("guides", "1"),
-                            ("connect", "1"),
-                            ("arrows", "1"),
-                            ("page", "0"),
-                            ("math", "0"),
-                            ("shadow", "0"),
-                        ])
-                        .write_inner_content(|w| {
-                            w.create_element("root").write_inner_content(|w| {
-                                w.create_element("mxCell")
-                                    .with_attribute(("id", "0"))
-                                    .write_empty()?;
-                                w.create_element("mxCell")
-                                    .with_attributes([("id", "1"), ("parent", "0")])
-                                    .write_empty()?;
+                    w.create_element("root").write_inner_content(|w| {
+                        w.create_element("mxCell")
+                            .with_attribute(("id", "0"))
+                            .write_empty()?;
+                        w.create_element("mxCell")
+                            .with_attributes([("id", "1"), ("parent", "0")])
+                            .write_empty()?;
 
-                                let title_style = format!(
-                                    "whiteSpace=nowrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};overflow=hidden;spacingLeft={};spacingRight={};fontFamily={TITLE_FONT};fontStyle=1;fontSize={TITLE_FONT_SIZE};align=center;verticalAlign=middle;simpulRole=title;",
-                                    num(frame.logo.width + 40.0),
-                                    num(frame.code.width + 40.0),
+                        let title_font = flow.effective_title_font();
+                        let title_size = flow.effective_title_font_size();
+                        let title_bold_flag = i32::from(flow.effective_title_bold());
+                        let title_style = format!(
+                            "whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};spacingLeft={};spacingRight={};fontFamily={title_font};fontStyle={title_bold_flag};fontSize={};align=center;verticalAlign=middle;simpulRole=title;{}",
+                            num(frame.logo.width + 28.0),
+                            num(frame.code.width + 28.0),
+                            num(title_size),
+                            simpul_text_style_attrs(&flow.title_style),
+                        );
+                        write_title_object(
+                            w,
+                            flow,
+                            title,
+                            template.title_field,
+                            template.code_field,
+                            &title_style,
+                            frame.title.width,
+                            frame.title.height,
+                        )?;
+
+                        let logo_box_style = format!(
+                            "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};simpulRole=logo;"
+                        );
+                        write_vertex(
+                            w,
+                            "logo",
+                            "1",
+                            "",
+                            &logo_box_style,
+                            0.0,
+                            0.0,
+                            frame.logo.width,
+                            frame.logo.height,
+                        )?;
+
+                        let logo_scale = flow.effective_logo_scale();
+                        match &flow.logo {
+                            None => {
+                                if let Some(logo) = template.logo {
+                                    let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
+                                    let logo_img_style = format!(
+                                        "shape=image;imageAspect=1;aspect=fixed;image={};simpulRole=logo-image;",
+                                        logo_data_uri(&logo)
+                                    );
+                                    write_vertex(
+                                        w,
+                                        "logo-image",
+                                        "1",
+                                        "",
+                                        &logo_img_style,
+                                        mark.x,
+                                        mark.y,
+                                        mark.width,
+                                        mark.height,
+                                    )?;
+                                }
+                            }
+                            Some(FlowLogo::Hidden) => {}
+                            Some(FlowLogo::Png {
+                                width,
+                                height,
+                                data_base64,
+                            }) => {
+                                let mark = logo_fit_rect_scaled(
+                                    frame.logo,
+                                    f64::from(*width),
+                                    f64::from(*height),
+                                    logo_scale,
                                 );
-                                write_title_object(
-                                    w,
-                                    flow,
-                                    title,
-                                    template.title_field,
-                                    template.code_field,
-                                    &title_style,
-                                    frame.title.width,
-                                    frame.title.height,
-                                )?;
-
-                                let logo_box_style = format!(
-                                    "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor={FRAME_LINE};dashed=0;strokeWidth={FRAME_STROKE};simpulRole=logo;"
+                                let logo_img_style = format!(
+                                    "shape=image;imageAspect=1;aspect=fixed;image=data:image/png,{data_base64};simpulRole=logo-image;"
                                 );
                                 write_vertex(
                                     w,
-                                    "logo",
+                                    "logo-image",
                                     "1",
                                     "",
-                                    &logo_box_style,
-                                    0.0,
-                                    0.0,
-                                    frame.logo.width,
-                                    frame.logo.height,
+                                    &logo_img_style,
+                                    mark.x,
+                                    mark.y,
+                                    mark.width,
+                                    mark.height,
                                 )?;
+                            }
+                        }
 
-                                match &flow.logo {
-                                    None => {
-                                        let mark = logo_place(frame.logo, &template.logo);
-                                        let logo_img_style = format!(
-                                            "shape=image;imageAspect=1;aspect=fixed;image={};simpulRole=logo-image;",
-                                            logo_data_uri(&template.logo)
-                                        );
-                                        write_vertex(
-                                            w,
-                                            "logo-image",
-                                            "1",
-                                            "",
-                                            &logo_img_style,
-                                            mark.x,
-                                            mark.y,
-                                            mark.width,
-                                            mark.height,
-                                        )?;
-                                    }
-                                    Some(FlowLogo::Hidden) => {}
-                                    Some(FlowLogo::Png {
-                                        width,
-                                        height,
-                                        data_base64,
-                                    }) => {
-                                        let mark = logo_fit_rect(
-                                            frame.logo,
-                                            f64::from(*width),
-                                            f64::from(*height),
-                                        );
-                                        let logo_img_style = format!(
-                                            "shape=image;imageAspect=1;aspect=fixed;image=data:image/png,{data_base64};simpulRole=logo-image;"
-                                        );
-                                        write_vertex(
-                                            w,
-                                            "logo-image",
-                                            "1",
-                                            "",
-                                            &logo_img_style,
-                                            mark.x,
-                                            mark.y,
-                                            mark.width,
-                                            mark.height,
-                                        )?;
-                                    }
-                                }
-
-                                let code_style = format!(
-                                    "whiteSpace=nowrap;rounded=0;fillColor=none;strokeColor=none;dashed=0;overflow=hidden;spacingRight=20;fontFamily={TITLE_FONT};fontStyle=1;fontSize={CODE_FONT_SIZE};align=right;verticalAlign=middle;simpulRole=code;"
-                                );
-                                write_vertex(
-                                    w,
-                                    "code",
-                                    "1",
-                                    code,
-                                    &code_style,
-                                    frame.code.x,
-                                    0.0,
-                                    frame.code.width,
-                                    frame.code.height,
-                                )?;
+                        let code_font = flow.effective_code_font();
+                        let code_size = flow.effective_code_font_size();
+                        let code_bold_flag = i32::from(flow.effective_code_bold());
+                        let code_style = format!(
+                            "whiteSpace=wrap;rounded=0;fillColor=none;strokeColor=none;dashed=0;spacingRight=16;fontFamily={code_font};fontStyle={code_bold_flag};fontSize={};align=right;verticalAlign=middle;simpulRole=code;{}",
+                            num(code_size),
+                            simpul_text_style_attrs(&flow.code_style),
+                        );
+                        write_vertex(
+                            w,
+                            "code",
+                            "1",
+                            code,
+                            &code_style,
+                            frame.code.x,
+                            0.0,
+                            frame.code.width,
+                            frame.code.height,
+                        )?;
 
                                 let edge_base = line_style();
                                 for (index, line) in flow.lines.iter().enumerate() {
@@ -549,17 +617,7 @@ pub fn write_drawio(flow: &Flow) -> String {
                         })?;
                     Ok(())
                 })?;
-            Ok(())
-        })
-        .is_err()
-    {
-        return String::new();
-    }
-
-    let bytes = writer.into_inner().into_inner();
-    let mut xml = String::from_utf8(bytes).unwrap_or_default();
-    xml.push('\n');
-    xml
+    Ok(())
 }
 
 fn label_offset(path: &[Point]) -> f64 {

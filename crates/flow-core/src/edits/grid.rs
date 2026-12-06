@@ -300,6 +300,7 @@ pub fn insert_column(flow: &Flow, at_col: u16) -> Flow {
             step.col += 1;
         }
     }
+    out.spacing.shift_col_gaps_insert(at_col);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -320,6 +321,7 @@ pub fn delete_column(flow: &Flow, col: u16) -> Flow {
             step.col -= 1;
         }
     }
+    out.spacing.shift_col_gaps_delete(col);
     compact_lane_tracks(&mut out.steps);
     reconcile_line_vias(&pruned, &mut out);
     out
@@ -338,6 +340,12 @@ pub fn compact_grid(flow: &Flow) -> Flow {
     for step in &mut out.steps {
         if let Some(&mapped) = col_map.get(&step.col) {
             step.col = mapped;
+        }
+    }
+    let old_col_gaps = std::mem::take(&mut out.spacing.col_gaps);
+    for (old_c, gap) in old_col_gaps {
+        if let Some(&new_c) = col_map.get(&old_c) {
+            out.spacing.col_gaps.insert(new_c, gap);
         }
     }
     compact_lane_tracks(&mut out.steps);

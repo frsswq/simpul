@@ -27,6 +27,7 @@ use crate::theme::{MUTED_FOREGROUND, UI_FONT_FAMILY};
 pub(super) struct StepPaintFlags {
     pub selected: bool,
     pub editing: bool,
+    pub editing_document: bool,
     pub is_target: bool,
     pub show_ports: bool,
 }
@@ -43,6 +44,7 @@ pub(super) fn paint_step(
     let StepPaintFlags {
         selected,
         editing,
+        editing_document,
         is_target,
         show_ports,
     } = flags;
@@ -160,23 +162,25 @@ pub(super) fn paint_step(
         }
         let doc = document_box_rect(rect);
         paint_document_shape(viewport, camera, doc, window);
-        let text_rect = Rect::new(
-            doc.x + TEXT_SPACING,
-            doc.y + 2.0,
-            doc.width - TEXT_SPACING * 2.0,
-            doc.height - 11.0,
-        );
-        paint_wrapped_text(
-            rect_to_screen(viewport, camera, text_rect),
-            doc_text,
-            FONT,
-            (DOCUMENT_FONT_SIZE * camera.zoom) as f32,
-            FontWeight::NORMAL,
-            color_ink(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
+        if !editing_document {
+            let text_rect = Rect::new(
+                doc.x + TEXT_SPACING,
+                doc.y + 2.0,
+                doc.width - TEXT_SPACING * 2.0,
+                doc.height - 11.0,
+            );
+            paint_wrapped_text(
+                rect_to_screen(viewport, camera, text_rect),
+                doc_text,
+                FONT,
+                (DOCUMENT_FONT_SIZE * camera.zoom) as f32,
+                FontWeight::NORMAL,
+                color_ink(),
+                TextAlign::Center,
+                window,
+                cx,
+            );
+        }
     }
 
     // 4 midpoint connection dots when hovered, selected, or connecting

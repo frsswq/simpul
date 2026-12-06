@@ -1,32 +1,32 @@
-//! Canvas right-click context menus for shapes, connectors, swimlane headers, and empty canvas.
+//! Canvas right-click context menus for shapes, connectors, swimlane headers, logo, sheet tabs,
+//! and empty canvas.
+
+mod extra;
 
 use std::collections::HashSet;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, FlowLogo, Point, StepKind, frame_of, has_side_override,
-    insert_lane_at, layout_flow, page_break_columns, place_step, place_step_in_new_column,
-    place_step_in_new_track, remove_items, remove_lane, reset_line_routing, reset_line_sides,
-    reset_line_via, reset_page_breaks, step_at_slot, toggle_page_break, update_step_kind,
+    DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, frame_of, has_side_override, insert_lane_at,
+    page_break_columns, place_step, place_step_in_new_column, place_step_in_new_track,
+    remove_items, remove_lane, reset_line_routing, reset_line_sides, reset_line_via,
+    reset_page_breaks, step_at_slot, toggle_page_break, update_step_kind,
 };
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Point as GpuiPoint, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rgb,
+    AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, Point as GpuiPoint, Styled as _, Window, div, px, rgb,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::v_flex;
 
+use self::extra::{ctx_divider, ctx_item, ctx_kind_item, ctx_section_label};
 use super::FlowchartEditor;
 use super::actions::{CopySelected, DuplicateSelected, PasteClipboard, StartConnectMode, ZoomFit};
 use super::pointer::{CanvasHit, nearest_page_break_column};
 use super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, PageViewMode, ToolbarMenu,
+    CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, HeaderSelection, PageViewMode,
+    ToolbarMenu,
 };
 use crate::canvas_geom::{GridDropTarget, hit_drop_target};
-use crate::theme::{
-    ACCENT, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE, FOREGROUND, HOVER,
-    MUTED_FOREGROUND, RADIUS_MD, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, TYPE_CONTROL, TYPE_LABEL,
-    shadow_popover,
-};
+use crate::theme::{BORDER, CARD, RADIUS_MD, SPACE_0_5, SPACE_1, shadow_popover};
 
 const MENU_WIDTH: f32 = 216.0;
 
@@ -52,6 +52,29 @@ impl FlowchartEditor {
             ContextMenuState::Open {
                 screen_pos,
                 target: ContextMenuTarget::Logo,
+            },
+        );
+        cx.notify();
+    }
+
+    /// Open a context menu anchored above a right-clicked bottom Visio sheet tab.
+    pub(super) fn open_sheet_tab_context_menu(
+        &mut self,
+        index: usize,
+        screen: GpuiPoint<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        if self.is_command_palette_open() {
+            self.close_command_palette(window, cx);
+        }
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+        self.slots.insert(
+            &CONTEXT_MENU_SLOT,
+            ContextMenuState::Open {
+                screen_pos: Point::new(f64::from(screen.x), f64::from(screen.y) - 150.0),
+                target: ContextMenuTarget::SheetTab { index },
             },
         );
         cx.notify();
@@ -88,8 +111,16 @@ impl FlowchartEditor {
 
         let world_pt = self.screen_to_world(screen);
         let target = match self.hit_canvas(screen) {
+            CanvasHit::StepDocument(id) => {
+                self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.selection = HashSet::from([id.clone()]);
+                self.sync_inspector_inputs(window, cx);
+                ContextMenuTarget::StepDocument(id)
+            }
             CanvasHit::Step(id) => {
                 self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = None);
                 if !self.selection.contains(&id) {
                     self.selection = HashSet::from([id.clone()]);
                     self.sync_inspector_inputs(window, cx);
@@ -100,6 +131,7 @@ impl FlowchartEditor {
             | CanvasHit::LineSegmentHandle { line_id: id, .. }
             | CanvasHit::LineEndpoint { line_id: id, .. } => {
                 self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = None);
                 if !self.selection.contains(&id) {
                     self.selection = HashSet::from([id.clone()]);
                     self.sync_inspector_inputs(window, cx);
@@ -108,16 +140,25 @@ impl FlowchartEditor {
             }
             CanvasHit::LaneHeader { lane_id, index } => {
                 self.selection.clear();
+                self.update_chrome(|chrome| chrome.selected_header = None);
                 self.selected_lane = Some(lane_id.clone());
                 self.sync_inspector_inputs(window, cx);
                 ContextMenuTarget::Lane { lane_id, index }
             }
             CanvasHit::HeaderLogo => ContextMenuTarget::Logo,
             CanvasHit::HeaderTitle => {
+                self.selection.clear();
+                self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Title));
+                self.sync_inspector_inputs(window, cx);
                 self.begin_inline_header_edit("title", window, cx);
                 return;
             }
             CanvasHit::HeaderCode => {
+                self.selection.clear();
+                self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Code));
+                self.sync_inspector_inputs(window, cx);
                 self.begin_inline_header_edit("code", window, cx);
                 return;
             }
@@ -147,8 +188,8 @@ impl FlowchartEditor {
             .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
         self.quick_kind = kind;
         let flow = self.flow().clone();
-        let layout = layout_flow(&flow);
-        let Some(target) = hit_drop_target(&flow, &layout, world_pt) else {
+        let cached = self.cached_full_layout();
+        let Some(target) = hit_drop_target(&flow, &cached.layout, world_pt) else {
             self.set_status(
                 "Right-click inside a swimlane to add a shape there.",
                 false,
@@ -174,7 +215,7 @@ impl FlowchartEditor {
             } => place_step_in_new_track(&flow, kind, &lane, insert_track, col),
         };
         if let Some(new_id) = added
-            && self.history.push(next)
+            && self.history_mut().push(next)
         {
             self.selected_lane = None;
             self.selection = HashSet::from([new_id.clone()]);
@@ -429,7 +470,7 @@ impl FlowchartEditor {
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             let (next, new_lane_id) =
                                 insert_lane_at(this.flow(), index, "New Role");
-                            if this.history.push(next) {
+                            if this.history_mut().push(next) {
                                 this.selection.clear();
                                 this.selected_lane = Some(new_lane_id.clone());
                                 this.reconcile_after_flow_change(Some(window), cx);
@@ -448,7 +489,7 @@ impl FlowchartEditor {
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             let (next, new_lane_id) =
                                 insert_lane_at(this.flow(), index + 1, "New Role");
-                            if this.history.push(next) {
+                            if this.history_mut().push(next) {
                                 this.selection.clear();
                                 this.selected_lane = Some(new_lane_id.clone());
                                 this.reconcile_after_flow_change(Some(window), cx);
@@ -472,42 +513,14 @@ impl FlowchartEditor {
                     ));
                 }
             }
+            ContextMenuTarget::StepDocument(step_id) => {
+                panel = self.populate_document_menu(panel, step_id, cx);
+            }
             ContextMenuTarget::Logo => {
-                let is_custom_or_hidden = self.flow().logo.is_some();
-                let is_hidden = self.flow().logo == Some(FlowLogo::Hidden);
-                panel = panel
-                    .child(ctx_section_label("Flowchart Logo"))
-                    .child(ctx_item(
-                        "ctx-logo-replace",
-                        "Replace Logo Image...",
-                        None,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.action_replace_logo(cx);
-                        }),
-                    ));
-                if is_custom_or_hidden {
-                    panel = panel.child(ctx_item(
-                        "ctx-logo-reset",
-                        "Reset to Default Logo",
-                        None,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.action_reset_logo(cx);
-                        }),
-                    ));
-                }
-                if !is_hidden {
-                    panel = panel.child(ctx_divider()).child(ctx_item(
-                        "ctx-logo-hide",
-                        "Hide Logo",
-                        None,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.action_hide_logo(cx);
-                        }),
-                    ));
-                }
+                panel = self.populate_logo_menu(panel, cx);
+            }
+            ContextMenuTarget::SheetTab { index } => {
+                panel = self.populate_sheet_tab_menu(panel, index, cx);
             }
             ContextMenuTarget::PageBreak { col } => {
                 let col_display = usize::from(col) + 1;
@@ -548,8 +561,8 @@ impl FlowchartEditor {
                     ));
             }
             ContextMenuTarget::Empty { world_pt } => {
-                let layout = layout_flow(self.flow());
-                let nearest_col = nearest_page_break_column(&layout, world_pt.x);
+                let cached = self.cached_full_layout();
+                let nearest_col = nearest_page_break_column(&cached.layout, world_pt.x);
                 let active_breaks = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
                 let has_custom_breaks = self.flow().page_breaks.is_some();
                 panel = panel
@@ -666,103 +679,4 @@ impl FlowchartEditor {
                 .into_any_element(),
         )
     }
-}
-
-fn ctx_divider() -> impl IntoElement {
-    div()
-        .w_full()
-        .h(px(1.0))
-        .my(px(SPACE_1))
-        .bg(rgb(BORDER_SUBTLE))
-}
-
-fn ctx_section_label(label: &'static str) -> impl IntoElement {
-    div()
-        .px(px(SPACE_2))
-        .py(px(SPACE_0_5))
-        .text_size(px(TYPE_LABEL.size))
-        .line_height(px(TYPE_LABEL.line_height))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(MUTED_FOREGROUND))
-        .child(label)
-}
-
-fn ctx_item(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    shortcut: Option<&'static str>,
-    danger: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let fg = if danger { DESTRUCTIVE } else { FOREGROUND };
-    let mut row = h_flex()
-        .id(ElementId::Name(id.into()))
-        .w_full()
-        .h(px(28.0))
-        .px(px(SPACE_2))
-        .rounded(px(RADIUS_SM))
-        .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
-        .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(TYPE_CONTROL.size))
-                .line_height(px(TYPE_CONTROL.line_height))
-                .text_color(rgb(fg))
-                .child(label.into()),
-        );
-    if let Some(sc) = shortcut {
-        row = row.child(
-            div()
-                .text_size(px(TYPE_LABEL.size))
-                .line_height(px(TYPE_LABEL.line_height))
-                .text_color(rgb(MUTED_FOREGROUND))
-                .child(sc),
-        );
-    }
-    row
-}
-
-fn ctx_kind_item(
-    id: impl Into<SharedString>,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    h_flex()
-        .id(ElementId::Name(id.into()))
-        .w_full()
-        .h(px(26.0))
-        .px(px(SPACE_2))
-        .rounded(px(RADIUS_SM))
-        .bg(rgb(if active { ACCENT } else { CARD }))
-        .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-        .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(TYPE_CONTROL.size))
-                .line_height(px(TYPE_CONTROL.line_height))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active {
-                    ACCENT_FOREGROUND
-                } else {
-                    FOREGROUND
-                }))
-                .child(label),
-        )
-        .children(active.then(|| {
-            div()
-                .text_size(px(TYPE_LABEL.size))
-                .text_color(rgb(ACCENT_FOREGROUND))
-                .child("Current")
-        }))
 }

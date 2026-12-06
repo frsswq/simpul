@@ -6,9 +6,11 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step, StepKind, TextStyle,
-    end_point_rect, frame_of, layout_flow, line_hops, parse_flow_json, sample_flow, write_drawio,
-    write_flow_json, write_vsdx,
+    DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step,
+    StepKind, TextStyle, end_point_rect, frame_of, large_sample_flow, large_sample_workbook,
+    layout_flow, line_hops, load_workbook_bytes, parse_flow_json, sample_flow, split_flow_pages,
+    write_drawio, write_flow_json, write_pdf, write_png, write_vsdx, write_workbook_drawio,
+    write_workbook_json, write_workbook_pdf, write_workbook_vsdx,
 };
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
@@ -125,6 +127,9 @@ fn stress_flow() -> Flow {
         template: "sop".to_owned(),
         fields,
         logo: None,
+        logo_scale_pct: None,
+        title_style: TextStyle::default(),
+        code_style: TextStyle::default(),
         page_breaks: None,
         spacing: LayoutSpacing::default(),
         lanes: vec![
@@ -443,6 +448,7 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
     let cases = [
         ("sample", sample_flow(), false),
         ("stress", stress_flow(), true),
+        ("large", large_sample_flow(), true),
     ];
     for (name, flow, expect_hops) in cases {
         flow.check_invariants()?;
@@ -484,7 +490,7 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
             let total_hops: usize = hops.iter().map(Vec::len).sum();
             check(
                 total_hops > 0,
-                format!("{name}: expected crossing hops on stress fixture, found 0"),
+                format!("{name}: expected crossing hops on {name} fixture, found 0"),
             )?;
         }
 
@@ -501,6 +507,34 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
         let vsdx = write_vsdx(&flow).map_err(|e| format!("{name}: write_vsdx: {e}"))?;
         verify_vsdx(&format!("{name}.vsdx"), &flow, &vsdx, expect_hops)?;
 
+        let pdf = write_pdf(&flow).map_err(|e| format!("{name}: write_pdf: {e}"))?;
+        check(
+            pdf.starts_with(b"%PDF-1.4") && pdf.len() > 1000,
+            format!("{name}: invalid PDF output"),
+        )?;
+
+        let png = write_png(&flow).map_err(|e| format!("{name}: write_png: {e}"))?;
+        check(
+            png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 1000,
+            format!("{name}: invalid PNG output"),
+        )?;
+
+        if name == "large" {
+            let pages = split_flow_pages(&flow, DEFAULT_MAX_COLS_PER_PAGE);
+            check(
+                pages.len() == 3,
+                format!(
+                    "large fixture expected 3 split print pages, got {}",
+                    pages.len()
+                ),
+            )?;
+            let total_opcs: usize = pages.iter().map(|p| p.off_page_connectors.len()).sum();
+            check(
+                total_opcs >= 2,
+                format!("large fixture expected paired Off-Page Connectors, found {total_opcs}"),
+            )?;
+        }
+
         if let Some(dir) = out_dir {
             fs::create_dir_all(dir).map_err(|e| format!("create_dir_all: {e}"))?;
             fs::write(dir.join(format!("{name}.json")), &json)
@@ -509,8 +543,14 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
                 .map_err(|e| format!("write {name}.drawio: {e}"))?;
             fs::write(dir.join(format!("{name}.vsdx")), &vsdx)
                 .map_err(|e| format!("write {name}.vsdx: {e}"))?;
+            fs::write(dir.join(format!("{name}.pdf")), &pdf)
+                .map_err(|e| format!("write {name}.pdf: {e}"))?;
+            fs::write(dir.join(format!("{name}.png")), &png)
+                .map_err(|e| format!("write {name}.png: {e}"))?;
         }
     }
+
+    verify_large_workbook_artifacts(out_dir)?;
 
     let bad_inputs = [
         (
@@ -549,5 +589,75 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
         )?;
     }
 
+    Ok(())
+}
+
+fn verify_large_workbook_artifacts(out_dir: Option<&Path>) -> Result<(), String> {
+    let wb = large_sample_workbook();
+    wb.check_invariants()?;
+
+    let json =
+        write_workbook_json(&wb).map_err(|e| format!("large_workbook write_workbook_json: {e}"))?;
+    let drawio = write_workbook_drawio(&wb);
+    parse_xml_strict("large_workbook.drawio", &drawio)?;
+    let vsdx =
+        write_workbook_vsdx(&wb).map_err(|e| format!("large_workbook write_workbook_vsdx: {e}"))?;
+    let pdf =
+        write_workbook_pdf(&wb).map_err(|e| format!("large_workbook write_workbook_pdf: {e}"))?;
+    check(
+        pdf.starts_with(b"%PDF-1.4") && pdf.len() > 2000,
+        "large_workbook: invalid PDF output",
+    )?;
+
+    for (ext, bytes) in [
+        ("json", json.as_bytes()),
+        ("drawio", drawio.as_bytes()),
+        ("vsdx", vsdx.as_slice()),
+    ] {
+        let round = load_workbook_bytes(bytes)
+            .map_err(|e| format!("large_workbook round-trip load ({ext}): {e}"))?;
+        round.check_invariants()?;
+        check(
+            round.sheets.len() == wb.sheets.len(),
+            format!(
+                "large_workbook ({ext}): sheet count {} != {}",
+                round.sheets.len(),
+                wb.sheets.len()
+            ),
+        )?;
+        for (orig, got) in wb.sheets.iter().zip(round.sheets.iter()) {
+            check(
+                orig.name == got.name,
+                format!(
+                    "large_workbook ({ext}): sheet name {:?} != {:?}",
+                    got.name, orig.name
+                ),
+            )?;
+            check(
+                orig.flow.steps.len() == got.flow.steps.len()
+                    && orig.flow.lines.len() == got.flow.lines.len(),
+                format!(
+                    "large_workbook ({ext}) sheet {}: step/line count mismatch ({}/{}) vs ({}/{})",
+                    orig.name,
+                    got.flow.steps.len(),
+                    got.flow.lines.len(),
+                    orig.flow.steps.len(),
+                    orig.flow.lines.len()
+                ),
+            )?;
+        }
+    }
+
+    if let Some(dir) = out_dir {
+        fs::create_dir_all(dir).map_err(|e| format!("create_dir_all: {e}"))?;
+        fs::write(dir.join("large_workbook.json"), &json)
+            .map_err(|e| format!("write large_workbook.json: {e}"))?;
+        fs::write(dir.join("large_workbook.drawio"), &drawio)
+            .map_err(|e| format!("write large_workbook.drawio: {e}"))?;
+        fs::write(dir.join("large_workbook.vsdx"), &vsdx)
+            .map_err(|e| format!("write large_workbook.vsdx: {e}"))?;
+        fs::write(dir.join("large_workbook.pdf"), &pdf)
+            .map_err(|e| format!("write large_workbook.pdf: {e}"))?;
+    }
     Ok(())
 }

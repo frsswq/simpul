@@ -10,8 +10,8 @@ mod shapes;
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, Flow, Frame, OffPageConnector, Point, Rect, Side, StepKind, layout_flow,
-    line_hops, step_by_id, template_for,
+    ComputedLayout, Flow, Frame, Hop, OffPageConnector, Point, Rect, Side, StepKind, step_by_id,
+    template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
@@ -22,8 +22,10 @@ use gpui::{
 use self::connectors::{paint_connector, paint_preview_line};
 use self::frame::{paint_frame, paint_swimlane_overlays};
 use self::pagination::{opc_gutters, paint_off_page_connectors, paint_page_breaks};
+pub use self::rulers::GapIndicator;
 use self::rulers::{
-    paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview, paint_page_sheet,
+    paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview,
+    paint_gap_indicator, paint_page_sheet,
 };
 use self::shapes::{StepPaintFlags, paint_autoconnect, paint_step};
 use crate::camera::{Camera, snap_px};
@@ -73,6 +75,8 @@ pub struct SlotDropPreview {
 /// Snapshot of editor overlay state painted onto the canvas in one pass.
 pub struct CanvasPaintState<'a> {
     pub flow: &'a Flow,
+    pub layout: &'a ComputedLayout,
+    pub hops: &'a [Vec<Hop>],
     pub camera: Camera,
     pub selection: &'a HashSet<String>,
     pub selected_lane: Option<&'a str>,
@@ -80,8 +84,13 @@ pub struct CanvasPaintState<'a> {
     pub dragging_over_lane: bool,
     pub lane_insert_index: Option<usize>,
     pub editing_step: Option<&'a str>,
+    pub editing_document: Option<&'a str>,
     pub editing_lane: Option<&'a str>,
     pub editing_field: Option<&'a str>,
+    pub selected_header_field: Option<&'a str>,
+    pub hovered_logo: bool,
+    pub doc_drop_target: Option<&'a str>,
+    pub gap_indicator: Option<GapIndicator>,
     pub hovered_step: Option<&'a str>,
     pub hovered_arrow: Option<(&'a str, Side)>,
     pub autoconnect_target: Option<&'a str>,
@@ -190,7 +199,7 @@ pub fn paint_canvas(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let layout = layout_flow(state.flow);
+    let layout = state.layout;
     let (left_gutter, right_gutter) = opc_gutters(state.off_page_connectors);
     let mut expanded_frame = layout.frame.clone();
     if left_gutter > 0.0 || right_gutter > 0.0 {
@@ -219,18 +228,25 @@ pub fn paint_canvas(
         template,
         state.editing_lane,
         state.editing_field,
+        state.selected_header_field,
+        state.hovered_logo,
         window,
         cx,
     );
 
     // 3. Optional faint alignment guides clipped inside swimlanes (off by default)
-    paint_alignment_guides(viewport, content_camera, &layout, state.show_grid, window);
+    paint_alignment_guides(viewport, content_camera, layout, state.show_grid, window);
+
+    // 3a. Live column/row spacing corridor highlight when hovering or dragging a gap
+    if let Some(ref indicator) = state.gap_indicator {
+        paint_gap_indicator(viewport, content_camera, layout, indicator, window, cx);
+    }
 
     // 3b. Print page-break guides when the flowchart spans multiple export pages
     paint_page_breaks(
         viewport,
         content_camera,
-        &layout,
+        layout,
         state.page_break_cols,
         window,
         cx,
@@ -251,7 +267,7 @@ pub fn paint_canvas(
     // 5. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, and labels
     let steps_map = step_by_id(state.flow);
     let paths = &layout.line_paths;
-    let hops = line_hops(paths);
+    let hops = state.hops;
 
     for (index, line) in state.flow.lines.iter().enumerate() {
         let selected = state.selection.contains(&line.id);
@@ -277,7 +293,9 @@ pub fn paint_canvas(
         };
         let selected = state.selection.contains(&step.id);
         let editing = state.editing_step == Some(step.id.as_str());
+        let editing_document = state.editing_document == Some(step.id.as_str());
         let is_target = state.autoconnect_target == Some(step.id.as_str())
+            || state.doc_drop_target == Some(step.id.as_str())
             || state
                 .connection_preview
                 .as_ref()
@@ -296,6 +314,7 @@ pub fn paint_canvas(
             StepPaintFlags {
                 selected,
                 editing,
+                editing_document,
                 is_target,
                 show_ports,
             },
@@ -315,7 +334,7 @@ pub fn paint_canvas(
         state.flow,
         frame.width,
         left_gutter,
-        &layout,
+        layout,
         state.off_page_connectors,
         window,
         cx,
@@ -335,7 +354,7 @@ pub fn paint_canvas(
             viewport,
             state.camera,
             state.flow,
-            &layout,
+            layout,
             step,
             step_rect,
             active_side,
@@ -355,7 +374,7 @@ pub fn paint_canvas(
             viewport,
             state.camera,
             state.flow,
-            &layout,
+            layout,
             &drop_preview.target,
             drop_preview.shape_kind,
             drop_preview.is_swap,
@@ -379,7 +398,7 @@ pub fn paint_canvas(
 
     // 12. Overview minimap overlay (hidden by default)
     if state.show_minimap {
-        paint_minimap(viewport, state.camera, state.flow, &layout, window);
+        paint_minimap(viewport, state.camera, state.flow, layout, window);
     }
 }
 

@@ -11,15 +11,15 @@ use std::fmt::Write as _;
 
 use crate::geometry::{
     ComputedLayout, Frame, document_box_rect, document_stack_back_rect, layout_flow,
-    line_label_point, logo_fit_rect, logo_place, number_box_rect, shows_number,
+    line_label_point, number_box_rect, shows_number,
 };
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
 use crate::hops::{HOP_RADIUS, Hop, line_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters};
 use crate::style::{
-    ARROW_SIZE, CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE,
-    LINE_FONT_SIZE, NUMBER_FONT_SIZE, PX_PER_INCH, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
-    TITLE_FONT_SIZE,
+    ARROW_SIZE, DOCUMENT_FONT_SIZE, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE,
+    NUMBER_FONT_SIZE, PX_PER_INCH, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
 };
 use crate::svg_path::path_polygons;
 use crate::template::{Template, template_for};
@@ -29,7 +29,7 @@ use super::svg::SHEET_MARGIN_PX;
 pub(in crate::export::render) use encoding::PdfImageXObject;
 use encoding::{
     PdfFont, decode_logo_pdf_image, encode_winansi_literal, estimate_text_width_pt,
-    format_code_display, page_is_winansi, parse_hex_rgb, signum_zero,
+    page_is_winansi, parse_hex_rgb, signum_zero,
 };
 
 const PDF_POINTS_PER_INCH: f64 = 72.0;
@@ -264,29 +264,32 @@ fn render_frame(
     canvas.rect_fill_stroke(frame.logo, None, Some(frame_grey), FRAME_STROKE);
 
     let mut logo_image = None;
+    let logo_scale = flow.effective_logo_scale();
     match &flow.logo {
         None => {
-            let mark = logo_place(frame.logo, &template.logo);
-            let scale_x = mark.width / template.logo.width;
-            let scale_y = mark.height / template.logo.height;
-            let (r, g, b) = parse_hex_rgb(template.logo.color).unwrap_or((0.0, 0.23, 0.45));
-            canvas.set_fill_rgb(r, g, b);
-            for path_data in template.logo.paths {
-                if let Ok(polys) = path_polygons(path_data) {
-                    for poly in polys {
-                        if poly.len() < 3 {
-                            continue;
-                        }
-                        for (idx, pt) in poly.iter().enumerate() {
-                            let world =
-                                Point::new(mark.x + pt.x * scale_x, mark.y + pt.y * scale_y);
-                            if idx == 0 {
-                                canvas.move_to(world);
-                            } else {
-                                canvas.line_to(world);
+            if let Some(logo) = template.logo {
+                let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
+                let scale_x = mark.width / logo.width;
+                let scale_y = mark.height / logo.height;
+                let (r, g, b) = parse_hex_rgb(logo.color).unwrap_or((0.0, 0.23, 0.45));
+                canvas.set_fill_rgb(r, g, b);
+                for path_data in logo.paths {
+                    if let Ok(polys) = path_polygons(path_data) {
+                        for poly in polys {
+                            if poly.len() < 3 {
+                                continue;
                             }
+                            for (idx, pt) in poly.iter().enumerate() {
+                                let world =
+                                    Point::new(mark.x + pt.x * scale_x, mark.y + pt.y * scale_y);
+                                if idx == 0 {
+                                    canvas.move_to(world);
+                                } else {
+                                    canvas.line_to(world);
+                                }
+                            }
+                            canvas.stream.push_str("h f\n");
                         }
-                        canvas.stream.push_str("h f\n");
                     }
                 }
             }
@@ -298,7 +301,12 @@ fn render_frame(
             data_base64,
         }) => {
             if let Some(img_obj) = decode_logo_pdf_image(data_base64)? {
-                let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+                let mark = logo_fit_rect_scaled(
+                    frame.logo,
+                    f64::from(*width),
+                    f64::from(*height),
+                    logo_scale,
+                );
                 let lx = canvas.px_x(mark.x);
                 let ly = canvas.px_y(mark.bottom());
                 let lw = mark.width * PX_TO_PT;
@@ -312,33 +320,45 @@ fn render_frame(
         }
     }
 
-    let title = flow
-        .fields
-        .get(template.title_field)
-        .map_or("", String::as_str);
-    if !title.is_empty() {
-        canvas.draw_text_centered(
-            frame.title.x + frame.title.width / 2.0,
-            frame.title.y + frame.title.height / 2.0,
-            title,
-            PdfFont::SerifBold,
-            TITLE_FONT_SIZE,
-        );
+    let header_metrics = compute_header_metrics(flow, frame.width, page_badge);
+    if !header_metrics.title_lines.is_empty() {
+        let title_font =
+            PdfFont::from_family(flow.effective_title_font(), flow.effective_title_bold());
+        let title_size = flow.effective_title_font_size();
+        let title_left = frame.logo.right() + 28.0;
+        let title_right = (frame.code.x - 28.0).max(title_left + 120.0);
+        let cx = f64::midpoint(title_left, title_right);
+        let line_h = title_size * 1.25;
+        let total_h = (header_metrics.title_lines.len() as f64) * line_h;
+        let start_y = frame.title.y + (frame.title.height - total_h) / 2.0 + line_h / 2.0;
+        for (idx, line) in header_metrics.title_lines.iter().enumerate() {
+            canvas.draw_text_centered(
+                cx,
+                start_y + (idx as f64) * line_h,
+                line,
+                title_font,
+                title_size,
+            );
+        }
     }
 
-    let code = flow
-        .fields
-        .get(template.code_field)
-        .map_or("", String::as_str);
-    let code_display = format_code_display(code, page_badge);
-    if !code_display.is_empty() {
-        canvas.draw_text_right(
-            frame.code.right() - 20.0,
-            frame.code.y + frame.code.height / 2.0,
-            &code_display,
-            PdfFont::SerifBold,
-            CODE_FONT_SIZE,
-        );
+    if !header_metrics.code_lines.is_empty() {
+        let code_font =
+            PdfFont::from_family(flow.effective_code_font(), flow.effective_code_bold());
+        let code_size = flow.effective_code_font_size();
+        let rx = frame.code.right() - 16.0;
+        let line_h = code_size * 1.25;
+        let total_h = (header_metrics.code_lines.len() as f64) * line_h;
+        let start_y = frame.code.y + (frame.code.height - total_h) / 2.0 + line_h / 2.0;
+        for (idx, line) in header_metrics.code_lines.iter().enumerate() {
+            canvas.draw_text_right(
+                rx,
+                start_y + (idx as f64) * line_h,
+                line,
+                code_font,
+                code_size,
+            );
+        }
     }
 
     for (idx, lane) in frame.lanes.iter().enumerate() {

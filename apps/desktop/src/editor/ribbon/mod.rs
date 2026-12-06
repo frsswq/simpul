@@ -3,12 +3,14 @@
 
 mod format_bar;
 mod menus;
+mod selection;
 
 use std::collections::HashSet;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, Flow, TextStylePatch, apply_text_style_to_items,
-    apply_text_style_to_lane, page_break_columns,
+    DEFAULT_MAX_COLS_PER_PAGE, Flow, TextStylePatch, apply_text_style_to_code,
+    apply_text_style_to_items, apply_text_style_to_lane, apply_text_style_to_title,
+    page_break_columns,
 };
 use gpui::{
     Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -18,14 +20,14 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
-    ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_EXPORT, ICON_GRID, ICON_LIBRARY, ICON_NEW, ICON_NUMBER,
-    ICON_OPEN, ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_TEXT, ICON_TRASH,
-    ICON_UNDO, app_icon_image, svg_icon,
+    ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_EXPORT, ICON_GRID, ICON_NEW, ICON_NUMBER, ICON_OPEN,
+    ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_TEXT, ICON_TRASH, ICON_UNDO,
+    app_icon_image, svg_icon,
 };
-use super::state::ToolbarMenu;
+use super::state::{HeaderSelection, ToolbarMenu};
 use super::{
     CompactGrid, DeleteSelected, EditSelectedStep, FlowchartEditor, NewFlow, OpenCommandPalette,
-    OpenFlow, Redo, RenumberSteps, SaveFlow, ToggleLibrary, Undo,
+    OpenFlow, Redo, RenumberSteps, SaveFlow, Undo,
 };
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
@@ -37,13 +39,15 @@ use crate::theme::{
 pub(super) const RIBBON_CTRL_H: f32 = 26.0;
 pub(super) const FONT_TRIGGER_W: f32 = 134.0;
 pub(super) const BOLD_BTN_W: f32 = 26.0;
-pub(super) const SIZE_BOX_W: f32 = 76.0;
-pub(super) const SPACING_BOX_W: f32 = 70.0;
+pub(super) const SIZE_BOX_W: f32 = 54.0;
+pub(super) const SPACING_BOX_W: f32 = 66.0;
 
 #[derive(Debug, Clone)]
 pub(super) enum TextFormatTarget {
     Items(HashSet<String>),
     Lane(String),
+    HeaderTitle,
+    HeaderCode,
 }
 
 pub(super) struct TextFormatSummary {
@@ -88,6 +92,22 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
                 ));
             }
         }
+        TextFormatTarget::HeaderTitle => {
+            entries.push((
+                flow.effective_title_font(),
+                flow.effective_title_font_size().round() as u16,
+                flow.effective_title_bold(),
+                !flow.title_style.is_default(),
+            ));
+        }
+        TextFormatTarget::HeaderCode => {
+            entries.push((
+                flow.effective_code_font(),
+                flow.effective_code_font_size().round() as u16,
+                flow.effective_code_bold(),
+                !flow.code_style.is_default(),
+            ));
+        }
     }
 
     let Some(&(first_font, first_size, first_bold, _)) = entries.first() else {
@@ -112,13 +132,16 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
 
 impl FlowchartEditor {
     pub(super) fn current_text_target(&self) -> Option<TextFormatTarget> {
-        if self.selection.is_empty() {
-            self.selected_lane
-                .as_ref()
-                .map(|id| TextFormatTarget::Lane(id.clone()))
-        } else {
-            Some(TextFormatTarget::Items(self.selection.clone()))
+        if !self.selection.is_empty() {
+            return Some(TextFormatTarget::Items(self.selection.clone()));
         }
+        if let Some(id) = self.selected_lane.as_ref() {
+            return Some(TextFormatTarget::Lane(id.clone()));
+        }
+        self.selected_header().map(|hdr| match hdr {
+            HeaderSelection::Title => TextFormatTarget::HeaderTitle,
+            HeaderSelection::Code => TextFormatTarget::HeaderCode,
+        })
     }
 
     pub(super) fn current_text_summary(&self) -> Option<TextFormatSummary> {
@@ -150,7 +173,117 @@ impl FlowchartEditor {
                     cx,
                 );
             }
+            TextFormatTarget::HeaderTitle => {
+                self.apply_edit_and_sync(|f| apply_text_style_to_title(f, &patch), window, cx);
+            }
+            TextFormatTarget::HeaderCode => {
+                self.apply_edit_and_sync(|f| apply_text_style_to_code(f, &patch), window, cx);
+            }
         }
+    }
+
+    /// Selected column index for per-column horizontal spacing editing, if a single step is selected.
+    pub(super) fn selected_spacing_column(&self) -> Option<u16> {
+        let step_id = self.single_selected_step_id()?;
+        self.flow()
+            .steps
+            .iter()
+            .find(|s| s.id == step_id)
+            .map(|s| s.col)
+    }
+
+    /// Selected `(lane_id, track)` for per-row vertical spacing editing, if a step or swimlane is selected.
+    pub(super) fn selected_spacing_row(&self) -> Option<(String, u16)> {
+        if let Some(step_id) = self.single_selected_step_id() {
+            return self
+                .flow()
+                .steps
+                .iter()
+                .find(|s| s.id == step_id)
+                .map(|s| (s.lane.clone(), s.track));
+        }
+        if let Some(lane_id) = self.selected_lane.as_ref() {
+            let last_track = self
+                .flow()
+                .steps
+                .iter()
+                .filter(|s| s.lane == *lane_id)
+                .map(|s| s.track)
+                .max()
+                .unwrap_or(0);
+            return Some((lane_id.clone(), last_track));
+        }
+        None
+    }
+
+    pub(super) fn sync_inspector_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.syncing_inputs = true;
+
+        let flow = self.flow().clone();
+
+        // Sync Figma-style Font Size input (empty -> "Mixed" placeholder when mixed or unselected).
+        let size_text = self
+            .current_text_summary()
+            .and_then(|s| s.size)
+            .map_or_else(String::new, |sz| sz.to_string());
+        self.font_size_input.update(cx, |s, cx| {
+            if s.value().as_ref() != size_text {
+                s.set_value(size_text, window, cx);
+            }
+        });
+
+        // Sync Horizontal & Vertical Margin Spacing inputs (per-column/row when selected, else global).
+        let h_val = match self.selected_spacing_column() {
+            Some(col) => flow.spacing.effective_col_gap_px(col),
+            None => flow.spacing.effective_horizontal(),
+        };
+        let v_val = match self.selected_spacing_row() {
+            Some((lane_id, track)) => flow.spacing.effective_row_gap_px(&lane_id, track),
+            None => flow.spacing.effective_vertical(),
+        };
+        let h_text = h_val.to_string();
+        let v_text = v_val.to_string();
+        self.spacing_h_input.update(cx, |s, cx| {
+            if s.value().as_ref() != h_text {
+                s.set_value(h_text, window, cx);
+            }
+        });
+        self.spacing_v_input.update(cx, |s, cx| {
+            if s.value().as_ref() != v_text {
+                s.set_value(v_text, window, cx);
+            }
+        });
+
+        if let Some(step_id) = self.single_selected_step_id()
+            && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)
+        {
+            let num = step.number.clone();
+            let doc = step.document.clone().unwrap_or_default();
+            self.step_number_input.update(cx, |s, cx| {
+                if s.value().as_ref() != num {
+                    s.set_value(num, window, cx);
+                }
+            });
+            self.step_doc_input.update(cx, |s, cx| {
+                if s.value().as_ref() != doc {
+                    s.set_value(doc, window, cx);
+                }
+            });
+        }
+
+        // Close contextual ribbon popovers when their selection target is no longer active.
+        let active_menu = self.toolbar_menu();
+        let menu_invalid = match active_menu {
+            ToolbarMenu::FontFamily | ToolbarMenu::FontSize => self.current_text_target().is_none(),
+            ToolbarMenu::DocumentCallout => self.single_selected_step_id().is_none(),
+            ToolbarMenu::ConnectorPorts => self.single_selected_line_id().is_none(),
+            ToolbarMenu::Closed | ToolbarMenu::Export => false,
+        };
+        if menu_invalid {
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+        }
+
+        self.syncing_inputs = false;
     }
 
     /// Render the two-row top ribbon (Row 1 primary toolbar + Row 2 format & spacing bar).
@@ -162,15 +295,14 @@ impl FlowchartEditor {
     }
 
     fn render_primary_toolbar_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_undo = self.history.can_undo();
-        let can_redo = self.history.can_redo();
+        let can_undo = self.history().can_undo();
+        let can_redo = self.history().can_redo();
         let has_selection = !self.selection.is_empty()
             || (self.selected_lane.is_some() && self.flow().lanes.len() > 1);
         let has_step_sel = self.single_selected_step_id().is_some()
             || self.selected_lane.is_some()
             || self.single_selected_line_id().is_some();
         let export_open = self.toolbar_menu() == ToolbarMenu::Export;
-        let library_open = self.toolbar_menu() == ToolbarMenu::Library;
         let palette_open = self.is_command_palette_open();
         let split_pages_on = !page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE).is_empty();
         let split_tooltip = if split_pages_on {
@@ -243,16 +375,6 @@ impl FlowchartEditor {
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.action_save_json(&SaveFlow, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-library",
-                        ICON_LIBRARY,
-                        "Draft Library (Auto-Saved Flowcharts)",
-                        true,
-                        library_open,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_toggle_library(&ToggleLibrary, window, cx);
                         }),
                     ))
                     .child(toolbar_divider())

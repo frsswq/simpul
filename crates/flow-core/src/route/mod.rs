@@ -1,8 +1,7 @@
 //! Obstacle-aware orthogonal connector routing with track separation and
 //! orthogonal-preserving bend updates.
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+mod astar;
 
 use crate::model::{Point, Rect, Side};
 
@@ -10,21 +9,13 @@ use crate::model::{Point, Rect, Side};
 pub const STUB: f64 = 20.0;
 
 /// Clearance kept around step obstacles when routing corridors.
-const OBSTACLE_CLEARANCE: f64 = 16.0;
+pub(super) const OBSTACLE_CLEARANCE: f64 = 16.0;
 
 /// Spacing between parallel tracks so lines do not visually merge.
-const TRACK_STEP: f64 = 12.0;
+pub(super) const TRACK_STEP: f64 = 12.0;
 
 /// Inner exclusion padding on obstacle bounding boxes during segment intersection checks.
-const OBSTACLE_PAD: f64 = 4.0;
-
-/// Cost penalties for A* orthogonal channel routing.
-const BEND_PENALTY: f64 = 40.0;
-const CROSSING_PENALTY: f64 = 15.0;
-const SHARED_TRACK_BASE: f64 = 2_000.0;
-const SHARED_TRACK_PER_PX: f64 = 20.0;
-const FRAME_MARGIN_PENALTY: f64 = 500.0;
-const OBSTACLE_PENALTY: f64 = 100_000.0;
+pub(super) const OBSTACLE_PAD: f64 = 4.0;
 
 /// Minimum X and Y of the diagram body (outside lane header and title bar).
 pub(crate) const BODY_MIN_X: f64 = 128.0;
@@ -207,27 +198,29 @@ pub fn route_orthogonal_avoiding(
     let stub_a = Point::new(start.x + dir_a.x * STUB, start.y + dir_a.y * STUB);
     let stub_b = Point::new(end.x + dir_b.x * STUB, end.y + dir_b.y * STUB);
 
-    let (xs, ys) = build_channel_grid(start, stub_a, end, stub_b, obstacles, occupied);
-    let Some(start_ix) = nearest_index(&xs, stub_a.x) else {
+    let (xs, ys) = astar::build_channel_grid(start, stub_a, end, stub_b, obstacles, occupied);
+    let Some(start_ix) = astar::nearest_index(&xs, stub_a.x) else {
         return simple;
     };
-    let Some(start_iy) = nearest_index(&ys, stub_a.y) else {
+    let Some(start_iy) = astar::nearest_index(&ys, stub_a.y) else {
         return simple;
     };
-    let Some(goal_ix) = nearest_index(&xs, stub_b.x) else {
+    let Some(goal_ix) = astar::nearest_index(&xs, stub_b.x) else {
         return simple;
     };
-    let Some(goal_iy) = nearest_index(&ys, stub_b.y) else {
+    let Some(goal_iy) = astar::nearest_index(&ys, stub_b.y) else {
         return simple;
     };
 
-    let Some(channel_pts) = astar_channel_search(
+    let Some(channel_pts) = astar::astar_channel_search(
         &xs,
         &ys,
+        start,
+        end,
         (start_ix, start_iy),
-        side_to_dir(from_side),
+        astar::side_to_dir(from_side),
         (goal_ix, goal_iy),
-        side_to_dir(to_side.opposite()),
+        astar::side_to_dir(to_side.opposite()),
         obstacles,
         occupied,
     ) else {
@@ -266,282 +259,6 @@ fn path_is_clean(path: &[Point], obstacles: &[Rect], occupied: &[OccupiedSegment
         }
     }
     true
-}
-
-fn build_channel_grid(
-    start: Point,
-    stub_a: Point,
-    end: Point,
-    stub_b: Point,
-    obstacles: &[Rect],
-    occupied: &[OccupiedSegment],
-) -> (Vec<f64>, Vec<f64>) {
-    let mut raw_x = vec![start.x, stub_a.x, end.x, stub_b.x];
-    let mut raw_y = vec![start.y, stub_a.y, end.y, stub_b.y];
-
-    let mut min_x = start.x.min(end.x);
-    let mut max_x = start.x.max(end.x);
-    let mut min_y = start.y.min(end.y);
-    let mut max_y = start.y.max(end.y);
-
-    for rect in obstacles {
-        let left = rect.x - OBSTACLE_CLEARANCE;
-        let right = rect.right() + OBSTACLE_CLEARANCE;
-        let top = rect.y - OBSTACLE_CLEARANCE;
-        let bottom = rect.bottom() + OBSTACLE_CLEARANCE;
-        raw_x.push(left);
-        raw_x.push(right);
-        raw_y.push(top);
-        raw_y.push(bottom);
-        min_x = min_x.min(left);
-        max_x = max_x.max(right);
-        min_y = min_y.min(top);
-        max_y = max_y.max(bottom);
-    }
-
-    // Add parallel offset tracks around already-occupied segments so later lines can separate.
-    for seg in occupied {
-        if seg.horizontal {
-            raw_y.push(seg.a.y - TRACK_STEP);
-            raw_y.push(seg.a.y + TRACK_STEP);
-        } else {
-            raw_x.push(seg.a.x - TRACK_STEP);
-            raw_x.push(seg.a.x + TRACK_STEP);
-        }
-    }
-
-    // Outer escape borders around the entire diagram.
-    raw_x.push((min_x - OBSTACLE_CLEARANCE).max(BODY_MIN_X + 8.0));
-    raw_x.push(max_x + OBSTACLE_CLEARANCE);
-    raw_y.push((min_y - OBSTACLE_CLEARANCE).max(BODY_MIN_Y + 8.0));
-    raw_y.push(max_y + OBSTACLE_CLEARANCE);
-
-    let mut xs = dedup_coords(raw_x);
-    let mut ys = dedup_coords(raw_y);
-
-    // Add midpoints across wide corridors for natural centered routing.
-    xs = add_corridor_midpoints(xs);
-    ys = add_corridor_midpoints(ys);
-
-    (xs, ys)
-}
-
-fn dedup_coords(mut values: Vec<f64>) -> Vec<f64> {
-    values.retain(|v| v.is_finite());
-    values.sort_by(f64::total_cmp);
-    let mut out: Vec<f64> = Vec::with_capacity(values.len());
-    for v in values {
-        if out.last().is_none_or(|&prev| (v - prev).abs() >= 1.0) {
-            out.push(v);
-        }
-    }
-    out
-}
-
-fn add_corridor_midpoints(coords: Vec<f64>) -> Vec<f64> {
-    let mut out = Vec::with_capacity(coords.len() * 2);
-    for pair in coords.windows(2) {
-        out.push(pair[0]);
-        if pair[1] - pair[0] >= 24.0 {
-            out.push(f64::midpoint(pair[0], pair[1]));
-        }
-    }
-    if let Some(&last) = coords.last() {
-        out.push(last);
-    }
-    out
-}
-
-fn nearest_index(coords: &[f64], target: f64) -> Option<usize> {
-    coords
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (*a - target).abs().total_cmp(&(*b - target).abs()))
-        .map(|(idx, _)| idx)
-}
-
-const fn side_to_dir(side: Side) -> usize {
-    match side {
-        Side::Right => 0,
-        Side::Left => 1,
-        Side::Bottom => 2,
-        Side::Top => 3,
-    }
-}
-
-const fn opposite_dir(dir: usize) -> usize {
-    match dir {
-        0 => 1,
-        1 => 0,
-        2 => 3,
-        _ => 2,
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct HeapEntry {
-    f_score: f64,
-    g_score: f64,
-    state: usize,
-}
-
-impl PartialEq for HeapEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.f_score.to_bits() == other.f_score.to_bits() && self.state == other.state
-    }
-}
-
-impl Eq for HeapEntry {}
-
-impl Ord for HeapEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .f_score
-            .total_cmp(&self.f_score)
-            .then_with(|| other.g_score.total_cmp(&self.g_score))
-            .then_with(|| self.state.cmp(&other.state))
-    }
-}
-
-impl PartialOrd for HeapEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn astar_channel_search(
-    xs: &[f64],
-    ys: &[f64],
-    start: (usize, usize),
-    start_dir: usize,
-    goal: (usize, usize),
-    goal_dir: usize,
-    obstacles: &[Rect],
-    occupied: &[OccupiedSegment],
-) -> Option<Vec<Point>> {
-    let nx = xs.len();
-    let ny = ys.len();
-    let total_states = nx * ny * 4;
-    let encode = |ix: usize, iy: usize, dir: usize| -> usize { (iy * nx + ix) * 4 + dir };
-    let decode = |s: usize| -> (usize, usize, usize) {
-        let dir = s % 4;
-        let cell = s / 4;
-        (cell % nx, cell / nx, dir)
-    };
-
-    let goal_pt = Point::new(xs[goal.0], ys[goal.1]);
-    let mut dist = vec![f64::INFINITY; total_states];
-    let mut parent = vec![usize::MAX; total_states];
-    let mut heap = BinaryHeap::new();
-
-    let start_state = encode(start.0, start.1, start_dir);
-    let h0 = (xs[start.0] - goal_pt.x).abs() + (ys[start.1] - goal_pt.y).abs();
-    dist[start_state] = 0.0;
-    heap.push(HeapEntry {
-        f_score: h0,
-        g_score: 0.0,
-        state: start_state,
-    });
-
-    let mut best_goal_state: Option<(usize, f64)> = None;
-
-    while let Some(HeapEntry {
-        g_score,
-        state,
-        f_score,
-    }) = heap.pop()
-    {
-        if g_score > dist[state] {
-            continue;
-        }
-        if let Some((_, best_cost)) = best_goal_state
-            && f_score >= best_cost
-        {
-            break;
-        }
-
-        let (ix, iy, dir) = decode(state);
-        if ix == goal.0 && iy == goal.1 {
-            let align_penalty = if dir == goal_dir {
-                0.0
-            } else if dir == opposite_dir(goal_dir) {
-                BEND_PENALTY * 2.0
-            } else {
-                BEND_PENALTY
-            };
-            let total = g_score + align_penalty;
-            if best_goal_state.is_none_or(|(_, best)| total < best) {
-                best_goal_state = Some((state, total));
-            }
-            continue;
-        }
-
-        let p1 = Point::new(xs[ix], ys[iy]);
-        let neighbors: [(Option<usize>, Option<usize>, usize); 4] = [
-            ((ix + 1 < nx).then_some(ix + 1), Some(iy), 0), // Right
-            (ix.checked_sub(1), Some(iy), 1),               // Left
-            (Some(ix), (iy + 1 < ny).then_some(iy + 1), 2), // Down
-            (Some(ix), iy.checked_sub(1), 3),               // Up
-        ];
-
-        for (next_ix_opt, next_iy_opt, next_dir) in neighbors {
-            let (Some(nix), Some(niy)) = (next_ix_opt, next_iy_opt) else {
-                continue;
-            };
-            // Do not immediately reverse 180 degrees onto the same segment.
-            if next_dir == opposite_dir(dir) {
-                continue;
-            }
-            let p2 = Point::new(xs[nix], ys[niy]);
-            let step_len = (p2.x - p1.x).abs() + (p2.y - p1.y).abs();
-            let mut edge_cost = step_len;
-
-            if next_dir != dir {
-                edge_cost += BEND_PENALTY;
-            }
-            if segment_hits_any_obstacle(p1, p2, obstacles, false, false) {
-                edge_cost += OBSTACLE_PENALTY;
-            }
-            let overlap = segment_shared_overlap(p1, p2, occupied);
-            if overlap > 0.5 {
-                edge_cost += SHARED_TRACK_BASE + overlap * SHARED_TRACK_PER_PX;
-            }
-            let crossings = segment_crossing_count(p1, p2, occupied);
-            if crossings > 0 {
-                edge_cost += f64::from(crossings) * CROSSING_PENALTY;
-            }
-            if p2.x < BODY_MIN_X || p2.y < BODY_MIN_Y {
-                edge_cost += FRAME_MARGIN_PENALTY;
-            }
-
-            let next_g = g_score + edge_cost;
-            let next_state = encode(nix, niy, next_dir);
-            if next_g < dist[next_state] {
-                dist[next_state] = next_g;
-                parent[next_state] = state;
-                let h = (p2.x - goal_pt.x).abs() + (p2.y - goal_pt.y).abs();
-                heap.push(HeapEntry {
-                    f_score: next_g + h,
-                    g_score: next_g,
-                    state: next_state,
-                });
-            }
-        }
-    }
-
-    let (mut cur, _) = best_goal_state?;
-    let mut rev_points = Vec::new();
-    while cur != usize::MAX {
-        let (ix, iy, _) = decode(cur);
-        rev_points.push(Point::new(xs[ix], ys[iy]));
-        if cur == start_state {
-            break;
-        }
-        cur = parent[cur];
-    }
-    rev_points.reverse();
-    Some(rev_points)
 }
 
 pub(crate) fn segment_hits_any_obstacle(
@@ -625,38 +342,6 @@ fn segment_shared_overlap(a: Point, b: Point, occupied: &[OccupiedSegment]) -> f
         }
     }
     overlap
-}
-
-fn segment_crossing_count(a: Point, b: Point, occupied: &[OccupiedSegment]) -> u32 {
-    let horizontal = (a.y - b.y).abs() < 0.5;
-    let mut count = 0u32;
-    for seg in occupied {
-        if seg.horizontal == horizontal {
-            continue;
-        }
-        if horizontal {
-            let x = seg.a.x;
-            let y = a.y;
-            if x > a.x.min(b.x) + 1.0
-                && x < a.x.max(b.x) - 1.0
-                && y > seg.a.y.min(seg.b.y) + 1.0
-                && y < seg.a.y.max(seg.b.y) - 1.0
-            {
-                count += 1;
-            }
-        } else {
-            let x = a.x;
-            let y = seg.a.y;
-            if y > a.y.min(b.y) + 1.0
-                && y < a.y.max(b.y) - 1.0
-                && x > seg.a.x.min(seg.b.x) + 1.0
-                && x < seg.a.x.max(seg.b.x) - 1.0
-            {
-                count += 1;
-            }
-        }
-    }
-    count
 }
 
 /// Route a path through user-supplied bend points while strictly preserving orthogonality

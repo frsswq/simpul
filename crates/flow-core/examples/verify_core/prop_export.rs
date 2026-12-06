@@ -640,6 +640,7 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
         LayoutSpacing {
             horizontal: Some(48),
             vertical: Some(32),
+            ..LayoutSpacing::default()
         },
     );
     let spacious = set_layout_spacing(
@@ -647,6 +648,7 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
         LayoutSpacing {
             horizontal: Some(120),
             vertical: Some(88),
+            ..LayoutSpacing::default()
         },
     );
     compact.check_invariants()?;

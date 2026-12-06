@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    Rect, StepKind, layout_flow, line_label_point, set_line_via, step_at_slot, step_toward,
+    Rect, StepKind, document_box_rect, line_label_point, set_column_gap, set_line_via, set_row_gap,
+    step_at_slot, step_toward,
 };
 use gpui::{
     Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
@@ -13,9 +14,11 @@ use gpui_component::input::Textarea;
 
 use super::super::FlowchartEditor;
 use super::super::pointer::mode_cursor;
-use super::super::state::{EditorMode, InlineEditTarget, PageViewMode};
+use super::super::state::{
+    EditorMode, HeaderSelection, HoveredGap, InlineEditTarget, PageViewMode,
+};
 use crate::canvas_geom::GridDropTarget;
-use crate::paint::{CanvasPaintState, SlotDropPreview, paint_canvas};
+use crate::paint::{CanvasPaintState, GapIndicator, SlotDropPreview, paint_canvas};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, CARD, RADIUS_SM, RING, SPACE_1, SPACE_2, TYPE_LABEL,
     shadow_popover,
@@ -38,6 +41,7 @@ impl FlowchartEditor {
             page_break_cols.sort_unstable();
             page_break_cols.dedup();
         }
+        let mut is_live_preview = false;
         if let EditorMode::DraggingLineSegment {
             ref line_id,
             ref preview_via,
@@ -46,15 +50,88 @@ impl FlowchartEditor {
         } = self.mode
         {
             live = set_line_via(&live, line_id, preview_via.clone());
+            is_live_preview = true;
         }
-        let layout = layout_flow(&live);
+        if let EditorMode::ResizingColumnGap {
+            col, current_gap, ..
+        } = self.mode
+        {
+            live = set_column_gap(&live, col, Some(current_gap));
+            is_live_preview = true;
+        }
+        if let EditorMode::ResizingRowGap {
+            ref lane_id,
+            track,
+            current_gap,
+            ..
+        } = self.mode
+        {
+            live = set_row_gap(&live, lane_id, track, Some(current_gap));
+            is_live_preview = true;
+        }
+        let cached = self.cached_displayed_layout(&live, is_live_preview);
+        let layout = &*cached.layout;
         let is_page_preview = self.page_view_mode() != PageViewMode::All;
         let camera = self.camera;
         let selection = self.selection.clone();
         let selected_lane = self.selected_lane.clone();
         let editing_step = self.mode.editing_step_id().map(str::to_owned);
+        let editing_document = self.mode.editing_document_step_id().map(str::to_owned);
         let editing_lane = self.mode.editing_lane_id().map(str::to_owned);
         let editing_field = self.mode.editing_field().map(str::to_owned);
+        let selected_header_field = self.selected_header().map(|h| match h {
+            HeaderSelection::Title => "title",
+            HeaderSelection::Code => "code",
+        });
+        let doc_drop_target = match &self.mode {
+            EditorMode::DraggingPaletteDocument {
+                target_step: Some(id),
+                dragged: true,
+                ..
+            } => Some(id.clone()),
+            _ => None,
+        };
+        let gap_indicator = match &self.mode {
+            EditorMode::ResizingColumnGap {
+                col, current_gap, ..
+            } => Some(GapIndicator::Column {
+                col: *col,
+                gap_px: *current_gap,
+                active: true,
+            }),
+            EditorMode::ResizingRowGap {
+                lane_id,
+                track,
+                is_lane_bottom,
+                current_gap,
+                ..
+            } => Some(GapIndicator::Row {
+                lane_id: lane_id.clone(),
+                track: *track,
+                is_lane_bottom: *is_lane_bottom,
+                gap_px: *current_gap,
+                active: true,
+            }),
+            EditorMode::Idle => self.hovered_gap().map(|hg| match hg {
+                HoveredGap::Column { col } => GapIndicator::Column {
+                    col,
+                    gap_px: live.spacing.effective_col_gap_px(col),
+                    active: false,
+                },
+                HoveredGap::Row {
+                    lane_id,
+                    track,
+                    is_lane_bottom,
+                } => GapIndicator::Row {
+                    gap_px: live.spacing.effective_row_gap_px(&lane_id, track),
+                    lane_id,
+                    track,
+                    is_lane_bottom,
+                    active: false,
+                },
+            }),
+            _ => None,
+        };
         let hovered_step = self.hover.step_id().map(str::to_owned);
         let hovered_arrow = self.hover.arrow().map(|(id, side)| (id.to_owned(), side));
         let autoconnect_target = hovered_arrow
@@ -64,7 +141,7 @@ impl FlowchartEditor {
             EditorMode::ConnectingFromStep { from_step } => Some(from_step.clone()),
             _ => None,
         };
-        let connection_preview = self.build_connection_preview(&live);
+        let connection_preview = self.build_connection_preview(&live, layout);
 
         // Swimlane container highlight on the owning/target lane(s) of selected or dragged shapes.
         let mut active_container_lanes = HashSet::new();
@@ -186,6 +263,7 @@ impl FlowchartEditor {
 
         let show_minimap = self.show_minimap();
         let show_grid = self.show_grid();
+        let hovered_logo = self.hovered_logo();
         let view_entity = cx.entity().downgrade();
         let hover_cursor = self.hover_cursor();
         let drag_cursor = mode_cursor(&self.mode);
@@ -201,6 +279,17 @@ impl FlowchartEditor {
             InlineEditTarget::Step(step_id) => {
                 let rect = layout.step_rect(step_id)?;
                 Some(camera.world_rect_to_local(rect))
+            }
+            InlineEditTarget::StepDocument(step_id) => {
+                let rect = layout.step_rect(step_id)?;
+                let doc_rect = document_box_rect(rect);
+                let local = camera.world_rect_to_local(doc_rect);
+                Some(Rect::new(
+                    local.x.max(8.0),
+                    local.y.max(8.0),
+                    local.width.max(116.0),
+                    local.height.max(52.0),
+                ))
             }
             InlineEditTarget::Lane(lane_id) => {
                 let lane_box = layout.frame.lanes.iter().find(|l| l.id == *lane_id)?;
@@ -254,6 +343,7 @@ impl FlowchartEditor {
                     ))
                 }
             }
+            InlineEditTarget::SheetTab(_) => None,
         });
 
         div()
@@ -293,6 +383,8 @@ impl FlowchartEditor {
                         }
                         let paint_state = CanvasPaintState {
                             flow: &live,
+                            layout: &cached.layout,
+                            hops: &cached.hops,
                             camera,
                             selection: &selection,
                             selected_lane: selected_lane.as_deref(),
@@ -300,8 +392,13 @@ impl FlowchartEditor {
                             dragging_over_lane,
                             lane_insert_index,
                             editing_step: editing_step.as_deref(),
+                            editing_document: editing_document.as_deref(),
                             editing_lane: editing_lane.as_deref(),
                             editing_field: editing_field.as_deref(),
+                            selected_header_field,
+                            hovered_logo,
+                            doc_drop_target: doc_drop_target.as_deref(),
+                            gap_indicator: gap_indicator.clone(),
                             hovered_step: hovered_step.as_deref(),
                             hovered_arrow: hovered_arrow
                                 .as_ref()

@@ -14,8 +14,9 @@ use thiserror::Error;
 
 pub use self::svg::{write_svg, write_svg_page, write_svg_pages};
 use crate::model::Flow;
-use crate::pagination::{DEFAULT_MAX_COLS_PER_PAGE, split_flow_pages};
+use crate::pagination::{DEFAULT_MAX_COLS_PER_PAGE, FlowPage, split_flow_pages};
 use crate::style::PX_PER_INCH;
+use crate::workbook::Workbook;
 
 /// Export scale for PNG images (`2.0x` = 192 DPI).
 const PNG_SCALE: f32 = 2.0;
@@ -118,9 +119,22 @@ fn flate_compress(data: &[u8]) -> Result<Vec<u8>, RenderError> {
 /// outside `WinAnsiEncoding`.
 pub fn write_pdf_paginated(flow: &Flow, max_cols_per_page: u16) -> Result<Vec<u8>, RenderError> {
     let pages = split_flow_pages(flow, max_cols_per_page);
+    write_pdf_from_pages(&pages)
+}
+
+/// Export every sheet of a multi-sheet [`Workbook`] sequentially into one PDF 1.4 document.
+pub fn write_workbook_pdf(workbook: &Workbook) -> Result<Vec<u8>, RenderError> {
+    let mut all_pages: Vec<FlowPage> = Vec::new();
+    for sheet in &workbook.sheets {
+        all_pages.extend(split_flow_pages(&sheet.flow, DEFAULT_MAX_COLS_PER_PAGE));
+    }
+    write_pdf_from_pages(&all_pages)
+}
+
+fn write_pdf_from_pages(pages: &[FlowPage]) -> Result<Vec<u8>, RenderError> {
     let mut encoded_pages: Vec<EncodedPdfPage> = Vec::with_capacity(pages.len());
 
-    for page in &pages {
+    for page in pages {
         if let Some(vec_page) = pdf::try_render_vector_page(page)? {
             let compressed_stream = flate_compress(&vec_page.content_stream)?;
             encoded_pages.push(EncodedPdfPage::Vector {

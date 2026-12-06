@@ -41,6 +41,7 @@ Follow these engineering rules for every change in this workspace.
   - `specs/StepPolicy.tla` for step kind, number, and document callout rules in `crates/flow-core/src/edits/mod.rs`.
   - `specs/EditorStateMachine.tla` for `apps/desktop/src/editor/state/` and editor actions.
   - `specs/DocumentIo.tla` for async open and save fencing in `apps/desktop/src/editor/io.rs`.
+  - `specs/DraftAutosave.tla` for debounced background draft autosave in `apps/desktop/src/editor/drafts.rs`.
 - Update the matching TLA+ specification whenever you add or change a state transition or invariant.
 - Run `./scripts/guardrails.sh` before every commit.
 

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::Flow;
+use crate::workbook::Workbook;
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -33,11 +34,25 @@ pub struct DraftMeta {
     pub file_path: Option<String>,
 }
 
-/// Complete persisted draft snapshot combining metadata and a validated `Flow`.
+/// Complete persisted draft snapshot combining metadata, active `Flow`, and optional multi-sheet `Workbook`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftRecord {
     pub meta: DraftMeta,
     pub flow: Flow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbook: Option<Workbook>,
+}
+
+impl DraftRecord {
+    /// Return the full persisted [`Workbook`], wrapping single-flow legacy drafts automatically.
+    pub fn into_workbook(self) -> Workbook {
+        if let Some(wb) = self.workbook
+            && wb.check_invariants().is_ok()
+        {
+            return wb;
+        }
+        Workbook::from_single_flow(self.flow, None)
+    }
 }
 
 /// Maximum number of auto-saved local drafts retained by [`DraftStore::prune_excess`].
@@ -132,6 +147,45 @@ impl DraftStore {
         let record = DraftRecord {
             meta: meta.clone(),
             flow: flow.clone(),
+            workbook: None,
+        };
+
+        let payload = serde_json::to_vec_pretty(&record)?;
+        let target = self.draft_path(id);
+        write_file_atomic(&target, &payload)?;
+        Ok(meta)
+    }
+
+    /// Persist a multi-sheet [`Workbook`] draft atomically under `id`.
+    pub fn save_workbook_draft(
+        &self,
+        id: &str,
+        workbook: &Workbook,
+        file_path: Option<&Path>,
+        updated_secs: u64,
+    ) -> Result<DraftMeta, LibraryError> {
+        validate_draft_id(id)?;
+        workbook
+            .check_invariants()
+            .map_err(LibraryError::Validation)?;
+        let Some(active_flow) = workbook.active_flow() else {
+            return Err(LibraryError::Validation(
+                "workbook has no sheets".to_owned(),
+            ));
+        };
+        fs::create_dir_all(&self.root)?;
+
+        let title = derive_draft_title(active_flow, file_path);
+        let meta = DraftMeta {
+            id: id.to_owned(),
+            title,
+            updated_secs,
+            file_path: file_path.map(|p| p.to_string_lossy().into_owned()),
+        };
+        let record = DraftRecord {
+            meta: meta.clone(),
+            flow: active_flow.clone(),
+            workbook: Some(workbook.clone()),
         };
 
         let payload = serde_json::to_vec_pretty(&record)?;

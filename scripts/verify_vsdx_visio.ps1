@@ -6,7 +6,9 @@ param(
 
     [int]$MinShapes = 1,
 
-    [int]$MinConnects = 0
+    [int]$MinConnects = 0,
+
+    [int]$MinPages = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,8 +41,8 @@ try {
     $doc = $visio.Documents.OpenEx($VsdxPath, $openFlags)
 
     $pageCount = $doc.Pages.Count
-    if ($pageCount -lt 1) {
-        throw "Expected at least 1 page in Visio document, found $pageCount"
+    if ($pageCount -lt $MinPages) {
+        throw "Expected at least $MinPages page(s) in Visio document, found $pageCount"
     }
 
     $page = $doc.Pages.Item(1)
@@ -57,16 +59,16 @@ try {
     $tol = 0.05
     $layoutErrors = @()
 
-    function Check-PageGeometry($phase) {
-        $pw = $page.PageSheet.CellsU("PageWidth").ResultIU
-        $ph = $page.PageSheet.CellsU("PageHeight").ResultIU
+    function Check-PageGeometry($targetPage, $phase) {
+        $pw = $targetPage.PageSheet.CellsU("PageWidth").ResultIU
+        $ph = $targetPage.PageSheet.CellsU("PageHeight").ResultIU
 
         $laneCount = 0
         $dividerCount = 0
         $topLaneTop = -1.0
         $titleBorderBottom = -1.0
 
-        foreach ($s in $page.Shapes) {
+        foreach ($s in $targetPage.Shapes) {
             $m = if ($s.Master) { $s.Master.NameU } else { "" }
             $w = $s.CellsU("Width").ResultIU
             $h = $s.CellsU("Height").ResultIU
@@ -155,44 +157,58 @@ try {
         }
     }
 
-    Check-PageGeometry "on-open"
+    for ($pi = 1; $pi -le $pageCount; $pi++) {
+        $p = $doc.Pages.Item($pi)
+        Check-PageGeometry $p "page${pi}-on-open"
+    }
 
     if ($ExportPngPath -ne "") {
         $destDir = Split-Path -Parent $ExportPngPath
         if ($destDir -and -not (Test-Path -LiteralPath $destDir)) {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         }
-        if (Test-Path -LiteralPath $ExportPngPath) {
-            Remove-Item -LiteralPath $ExportPngPath -Force
+        for ($pi = 1; $pi -le $pageCount; $pi++) {
+            $p = $doc.Pages.Item($pi)
+            $outPng = if ($pi -eq 1) {
+                $ExportPngPath
+            } else {
+                $ExportPngPath -replace '\.png$', "_p${pi}.png"
+            }
+            if (Test-Path -LiteralPath $outPng) {
+                Remove-Item -LiteralPath $outPng -Force
+            }
+            $p.Export($outPng)
         }
-        $page.Export($ExportPngPath)
     }
 
     # Verify master shapes and containers keep their exact sizes after Visio recalculation.
-    $origSizes = @{}
-    foreach ($s in $page.Shapes) {
-        $m = if ($s.Master) { $s.Master.NameU } else { "" }
-        if ($m -in @("CFF Container", "Swimlane", "Process", "Decision", "Subprocess", "Start/End", "Document")) {
-            $origSizes[$s.ID] = @($s.CellsU("Width").ResultIU, $s.CellsU("Height").ResultIU, $m)
+    for ($pi = 1; $pi -le $pageCount; $pi++) {
+        $p = $doc.Pages.Item($pi)
+        $origSizes = @{}
+        foreach ($s in $p.Shapes) {
+            $m = if ($s.Master) { $s.Master.NameU } else { "" }
+            if ($m -in @("CFF Container", "Swimlane", "Process", "Decision", "Subprocess", "Start/End", "Document")) {
+                $origSizes[$s.ID] = @($s.CellsU("Width").ResultIU, $s.CellsU("Height").ResultIU, $m)
+            }
         }
-    }
-    foreach ($s in $page.Shapes) {
-        $s.CellsU("Width").Trigger()
-        $s.CellsU("Height").Trigger()
-        foreach ($sub in $s.Shapes) {
-            $sub.CellsU("Width").Trigger()
-            $sub.CellsU("Height").Trigger()
+        foreach ($s in $p.Shapes) {
+            $s.CellsU("Width").Trigger()
+            $s.CellsU("Height").Trigger()
+            foreach ($sub in $s.Shapes) {
+                $sub.CellsU("Width").Trigger()
+                $sub.CellsU("Height").Trigger()
+            }
         }
-    }
-    foreach ($id in $origSizes.Keys) {
-        $s = $page.Shapes.ItemFromID($id)
-        $ow = $origSizes[$id][0]; $oh = $origSizes[$id][1]; $m = $origSizes[$id][2]
-        $nw = $s.CellsU("Width").ResultIU; $nh = $s.CellsU("Height").ResultIU
-        if ([Math]::Abs($nw - $ow) -gt $tol -or [Math]::Abs($nh - $oh) -gt $tol) {
-            $layoutErrors += "[post-recalc] Shape $id ($m) resized from ($ow x $oh) to ($nw x $nh)"
+        foreach ($id in $origSizes.Keys) {
+            $s = $p.Shapes.ItemFromID($id)
+            $ow = $origSizes[$id][0]; $oh = $origSizes[$id][1]; $m = $origSizes[$id][2]
+            $nw = $s.CellsU("Width").ResultIU; $nh = $s.CellsU("Height").ResultIU
+            if ([Math]::Abs($nw - $ow) -gt $tol -or [Math]::Abs($nh - $oh) -gt $tol) {
+                $layoutErrors += "[page${pi}-post-recalc] Shape $id ($m) resized from ($ow x $oh) to ($nw x $nh)"
+            }
         }
+        Check-PageGeometry $p "page${pi}-post-recalc"
     }
-    Check-PageGeometry "post-recalc"
 
     if ($layoutErrors.Count -gt 0) {
         throw "Visio layout check failed ($($layoutErrors.Count) errors):`n$($layoutErrors -join "`n")"

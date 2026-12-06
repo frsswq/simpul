@@ -1,10 +1,9 @@
 //! Floating anchored popovers for the top ribbon: Export, Figma-style Font Family & Size
-//! pickers, Spacing Presets, Document Callout, and Connector Port Sides.
+//! pickers, Document Callout, and Connector Port Sides.
 
 use flow_core::{
-    DocumentStyle, FONT_PRESETS, FONT_SIZE_PRESETS, LayoutSpacing, SPACING_PRESETS, Side,
-    TextStylePatch, has_manual_routing, reset_layout_spacing, reset_line_routing, set_document,
-    set_document_style, set_layout_spacing, set_line_sides, shows_number,
+    DocumentStyle, FONT_PRESETS, FONT_SIZE_PRESETS, Side, TextStylePatch, has_manual_routing,
+    reset_line_routing, set_document, set_document_style, set_line_sides, shows_number,
 };
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -34,11 +33,10 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let menu = match self.toolbar_menu() {
-            ToolbarMenu::Closed | ToolbarMenu::Library => return None,
+            ToolbarMenu::Closed => return None,
             ToolbarMenu::Export => Self::build_export_popover(cx),
             ToolbarMenu::FontFamily => self.build_font_family_popover(cx)?,
             ToolbarMenu::FontSize => self.build_font_size_popover(cx)?,
-            ToolbarMenu::SpacingPresets => self.build_spacing_presets_popover(cx),
             ToolbarMenu::DocumentCallout => self.build_document_popover(cx)?,
             ToolbarMenu::ConnectorPorts => self.build_connector_ports_popover(cx)?,
         };
@@ -189,7 +187,7 @@ impl FlowchartEditor {
         let summary = self.current_text_summary()?;
         let left_x = SPACE_3 + FONT_TRIGGER_W + SPACE_1 + BOLD_BTN_W + SPACE_1;
 
-        let mut panel = popover_shell("font-size-popover", 88.0)
+        let mut panel = popover_shell("font-size-popover", 70.0)
             .top(px(RIBBON_POPOVER_TOP))
             .left(px(left_x));
 
@@ -234,110 +232,6 @@ impl FlowchartEditor {
         Some(panel.into_any_element())
     }
 
-    fn build_spacing_presets_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        let spacing = self.flow().spacing;
-        let cur_h = spacing.effective_horizontal();
-        let cur_v = spacing.effective_vertical();
-        let left_x =
-            SPACE_3 + FONT_TRIGGER_W + SPACE_1 + BOLD_BTN_W + SPACE_1 + SIZE_BOX_W + SPACE_1 + 13.0;
-
-        let mut panel = popover_shell("spacing-presets-popover", 196.0)
-            .top(px(RIBBON_POPOVER_TOP))
-            .left(px(left_x))
-            .child(
-                div()
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_0_5))
-                    .child(field_label("Margin & Gap Spacing")),
-            );
-
-        for &(name, h, v) in &SPACING_PRESETS {
-            let active = cur_h == h && cur_v == v;
-            panel = panel.child(
-                h_flex()
-                    .id(SharedString::from(format!("pop-sp-{name}")))
-                    .w_full()
-                    .h(px(28.0))
-                    .px(px(SPACE_2))
-                    .rounded(px(RADIUS_SM))
-                    .items_center()
-                    .justify_between()
-                    .bg(rgb(if active { ACCENT } else { CARD }))
-                    .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                        this.apply_edit_and_sync(
-                            |f| {
-                                set_layout_spacing(
-                                    f,
-                                    LayoutSpacing {
-                                        horizontal: Some(h),
-                                        vertical: Some(v),
-                                    },
-                                )
-                            },
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(SPACE_2))
-                            .child(div().w(px(ICON_SM)).flex().items_center().children(
-                                active.then(|| svg_icon(ICON_CHECK, ICON_SM, ACCENT_FOREGROUND)),
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .text_color(rgb(if active {
-                                        ACCENT_FOREGROUND
-                                    } else {
-                                        FOREGROUND
-                                    }))
-                                    .child(name),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_features(font_features_tabular())
-                            .text_size(px(TYPE_LABEL.size))
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child(format!("{h} x {v}")),
-                    ),
-            );
-        }
-
-        if !spacing.is_default() {
-            panel = panel.child(popover_divider()).child(
-                h_flex()
-                    .id("pop-sp-reset")
-                    .w_full()
-                    .h(px(28.0))
-                    .px(px(SPACE_2))
-                    .rounded(px(RADIUS_SM))
-                    .items_center()
-                    .gap(px(SPACE_2))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                        this.apply_edit_and_sync(reset_layout_spacing, window, cx);
-                    }))
-                    .child(svg_icon(ICON_ROTATE_CCW, ICON_SM, MUTED_FOREGROUND))
-                    .child(
-                        div()
-                            .text_size(px(TYPE_CONTROL.size))
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child("Reset Spacing"),
-                    ),
-            );
-        }
-
-        panel.into_any_element()
-    }
-
     fn build_document_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let step_id = self.single_selected_step_id()?;
         let step = self.flow().steps.iter().find(|s| s.id == step_id)?.clone();
@@ -345,6 +239,7 @@ impl FlowchartEditor {
             return None;
         }
         let has_number = shows_number(&step);
+        let spacing_reset_w = self.spacing_reset_btn_width();
         let left_x = SPACE_3
             + FONT_TRIGGER_W
             + SPACE_1
@@ -353,7 +248,8 @@ impl FlowchartEditor {
             + SIZE_BOX_W
             + 18.0
             + SPACING_BOX_W * 2.0
-            + 30.0
+            + SPACE_1
+            + spacing_reset_w
             + 18.0
             + 112.0
             + 42.0
@@ -428,6 +324,7 @@ impl FlowchartEditor {
             (Some(Side::Bottom), "B"),
             (Some(Side::Left), "L"),
         ];
+        let spacing_reset_w = self.spacing_reset_btn_width();
         let left_x = SPACE_3
             + FONT_TRIGGER_W
             + SPACE_1
@@ -436,7 +333,8 @@ impl FlowchartEditor {
             + SIZE_BOX_W
             + 18.0
             + SPACING_BOX_W * 2.0
-            + 30.0
+            + SPACE_1
+            + spacing_reset_w
             + 18.0
             + 138.0;
 
@@ -502,6 +400,20 @@ impl FlowchartEditor {
         }
 
         Some(panel.into_any_element())
+    }
+
+    fn spacing_reset_btn_width(&self) -> f32 {
+        let col_override = self
+            .selected_spacing_column()
+            .is_some_and(|c| self.flow().spacing.has_col_gap_override(c));
+        let row_override = self
+            .selected_spacing_row()
+            .is_some_and(|(lid, t)| self.flow().spacing.has_row_gap_override(&lid, t));
+        if col_override || row_override {
+            24.0 + SPACE_1
+        } else {
+            0.0
+        }
     }
 }
 

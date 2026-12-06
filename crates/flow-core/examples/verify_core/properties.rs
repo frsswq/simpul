@@ -87,6 +87,9 @@ pub(crate) fn gen_valid_flow(rng: &mut Rng, max_lanes: usize, max_steps: usize) 
             ("version".to_owned(), format!("{}.0", 1 + rng.usize(5))),
         ]),
         logo: None,
+        logo_scale_pct: None,
+        title_style: TextStyle::default(),
+        code_style: TextStyle::default(),
         page_breaks: None,
         spacing: LayoutSpacing::default(),
         lanes: (0..lane_count)

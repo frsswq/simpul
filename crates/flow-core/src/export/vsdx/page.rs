@@ -8,10 +8,7 @@ use quick_xml::events::{BytesDecl, Event};
 
 use crate::logo::Logo;
 use crate::model::{Point, Rect};
-use crate::style::{
-    FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, PAPER, PX_PER_INCH, STROKE, TITLE_FONT,
-    TITLE_FONT_SIZE,
-};
+use crate::style::{FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, PAPER, PX_PER_INCH, STROKE};
 use crate::svg_path::path_polygons;
 
 use super::VsdxError;
@@ -63,6 +60,9 @@ impl PageWriter {
         rect: Rect,
         title_height_px: f64,
         title: &str,
+        title_font: &str,
+        title_size: f64,
+        title_bold: bool,
         num_lanes: usize,
         margins: Margins,
         relationships: &str,
@@ -142,9 +142,9 @@ impl PageWriter {
                         line: Some(FRAME_LINE),
                         weight: FRAME_STROKE,
                         text: Some(title),
-                        font: TITLE_FONT,
-                        size: TITLE_FONT_SIZE,
-                        bold: true,
+                        font: title_font,
+                        size: title_size,
+                        bold: title_bold,
                         margins,
                         ..ShapeStyle::default()
                     };
@@ -168,7 +168,7 @@ impl PageWriter {
                             write_cell_num(w, "LinePattern", 0.0, None)?;
                             write_text_block(w, &title_style)?;
                             write_inh_text_box(w, width / 2.0, title_h / 2.0, width, title_h)?;
-                            write_text_style(w, TITLE_FONT, TITLE_FONT_SIZE, true, INK)?;
+                            write_text_style(w, title_font, title_size, title_bold, INK)?;
                             write_paragraph(w, Align::Center)?;
                             write_inh_box_geometry(w, width, title_h)?;
                             write_text_elem(w, Some(title))?;

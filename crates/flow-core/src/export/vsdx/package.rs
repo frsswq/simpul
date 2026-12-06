@@ -194,20 +194,52 @@ fn count_first_geometry_rows(master_xml: &str) -> Result<usize, VsdxError> {
     Ok(count)
 }
 
-/// Structurally transform `visio/pages/pages.xml` with `quick-xml`: update `PageWidth`,
-/// `PageHeight`, `DrawingResizeType`, `Page` name attributes, and inject line jump rules.
-pub fn update_pages_xml(
-    xml: &str,
-    page_width: f64,
-    page_height: f64,
-) -> Result<Vec<u8>, VsdxError> {
-    let mut reader = Reader::from_str(xml);
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    let pw_s = num(page_width);
-    let ph_s = num(page_height);
-    let cx_s = num(page_width / 2.0);
-    let cy_s = num(page_height / 2.0);
+/// Descriptor for one exported Visio page entry in `visio/pages/pages.xml`.
+pub struct PageMeta<'a> {
+    pub name: &'a str,
+    pub width_in: f64,
+    pub height_in: f64,
+}
 
+/// Structurally build `visio/pages/pages.xml` for 1..N sheets by cloning the starter's first
+/// `<Page>` template with each sheet's ID, name, dimensions, and `rId{n}` relationship.
+pub fn build_multi_pages_xml(
+    starter_xml: &str,
+    pages: &[PageMeta<'_>],
+) -> Result<Vec<u8>, VsdxError> {
+    let mut page_template_events: Vec<Event<'static>> = Vec::new();
+    let mut prefix_events: Vec<Event<'static>> = Vec::new();
+    let mut suffix_events: Vec<Event<'static>> = Vec::new();
+    let mut reader = Reader::from_str(starter_xml);
+    let mut state = 0u8; // 0 = before first Page, 1 = inside first Page, 2 = after first Page
+    let mut depth = 0usize;
+
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::Start(e) if state == 0 && e.name().as_ref() == b"Page" => {
+                state = 1;
+                depth = 1;
+                page_template_events.push(Event::Start(e.into_owned()));
+            }
+            ev if state == 1 => {
+                match &ev {
+                    Event::Start(_) => depth += 1,
+                    Event::End(_) => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                page_template_events.push(ev.into_owned());
+                if depth == 0 {
+                    state = 2;
+                }
+            }
+            ev if state == 0 => prefix_events.push(ev.into_owned()),
+            ev => suffix_events.push(ev.into_owned()),
+        }
+    }
+
+    let has_jump_code = xml_has_cell(starter_xml, "LineJumpCode")?;
+    let has_print_fit = xml_has_cell(starter_xml, "PrintFitOnPages")?;
     let jump_cells = [
         ("LineJumpCode", "4"),
         ("LineJumpStyle", "1"),
@@ -219,60 +251,161 @@ pub fn update_pages_xml(
         ("PrintPagesAcross", "1"),
         ("PrintPagesDown", "1"),
     ];
-    let has_jump_code = xml_has_cell(xml, "LineJumpCode")?;
-    let has_print_fit = xml_has_cell(xml, "PrintFitOnPages")?;
 
-    loop {
-        match reader.read_event()? {
-            Event::Eof => break,
-            Event::Start(e) if e.name().as_ref() == b"Page" => {
-                let mut rebuilt = BytesStart::new("Page");
-                for attr in e.attributes().flatten() {
-                    let key = attr.key.as_ref();
-                    if key == b"NameU" || key == b"Name" {
-                        let k = std::str::from_utf8(key).unwrap_or("Name");
-                        rebuilt.push_attribute((k, "Flowchart"));
-                    } else if key == b"ViewCenterX" {
-                        rebuilt.push_attribute(("ViewCenterX", cx_s.as_str()));
-                    } else if key == b"ViewCenterY" {
-                        rebuilt.push_attribute(("ViewCenterY", cy_s.as_str()));
-                    } else {
-                        rebuilt.push_attribute(attr);
-                    }
-                }
-                writer.write_event(Event::Start(rebuilt))?;
-            }
-            Event::Empty(e) if e.name().as_ref() == b"Cell" => {
-                let cell_name = attr_string(&e, b"N");
-                if cell_name.as_deref() == Some("RouteStyle") && !has_jump_code {
-                    for (name, val) in jump_cells {
-                        write_cell_str(&mut writer, name, val, None)?;
-                    }
-                }
-                if cell_name.as_deref() == Some("PrintPageOrientation") && !has_print_fit {
-                    for (name, val) in print_fit_cells {
-                        write_cell_str(&mut writer, name, val, None)?;
-                    }
-                }
-                let replacement = match cell_name.as_deref() {
-                    Some("PageWidth") => Some(pw_s.as_str()),
-                    Some("PageHeight") => Some(ph_s.as_str()),
-                    Some("DrawingResizeType") => Some("2"),
-                    _ => None,
-                };
-                if let Some(new_val) = replacement {
-                    let mut rebuilt = BytesStart::new("Cell");
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    for ev in prefix_events {
+        writer.write_event(ev)?;
+    }
+
+    for (idx, meta) in pages.iter().enumerate() {
+        let id_s = idx.to_string();
+        let rel_id = format!("rId{}", idx + 1);
+        let pw_s = num(meta.width_in);
+        let ph_s = num(meta.height_in);
+        let cx_s = num(meta.width_in / 2.0);
+        let cy_s = num(meta.height_in / 2.0);
+
+        for ev in &page_template_events {
+            match ev {
+                Event::Start(e) if e.name().as_ref() == b"Page" => {
+                    let mut rebuilt = BytesStart::new("Page");
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"V" {
-                            rebuilt.push_attribute(("V", new_val));
+                        let key = attr.key.as_ref();
+                        if key == b"ID" {
+                            rebuilt.push_attribute(("ID", id_s.as_str()));
+                        } else if key == b"NameU" || key == b"Name" {
+                            let k = std::str::from_utf8(key).unwrap_or("Name");
+                            rebuilt.push_attribute((k, meta.name));
+                        } else if key == b"ViewCenterX" {
+                            rebuilt.push_attribute(("ViewCenterX", cx_s.as_str()));
+                        } else if key == b"ViewCenterY" {
+                            rebuilt.push_attribute(("ViewCenterY", cy_s.as_str()));
                         } else {
                             rebuilt.push_attribute(attr);
                         }
                     }
-                    writer.write_event(Event::Empty(rebuilt))?;
-                } else {
-                    writer.write_event(Event::Empty(e))?;
+                    writer.write_event(Event::Start(rebuilt))?;
                 }
+                Event::Empty(e) if e.name().as_ref() == b"Rel" => {
+                    let mut rebuilt = BytesStart::new("Rel");
+                    rebuilt.push_attribute(("r:id", rel_id.as_str()));
+                    writer.write_event(Event::Empty(rebuilt))?;
+                }
+                Event::Empty(e) if e.name().as_ref() == b"Cell" => {
+                    let cell_name = attr_string(e, b"N");
+                    if cell_name.as_deref() == Some("RouteStyle") && !has_jump_code {
+                        for (name, val) in jump_cells {
+                            write_cell_str(&mut writer, name, val, None)?;
+                        }
+                    }
+                    if cell_name.as_deref() == Some("PrintPageOrientation") && !has_print_fit {
+                        for (name, val) in print_fit_cells {
+                            write_cell_str(&mut writer, name, val, None)?;
+                        }
+                    }
+                    let replacement = match cell_name.as_deref() {
+                        Some("PageWidth") => Some(pw_s.as_str()),
+                        Some("PageHeight") => Some(ph_s.as_str()),
+                        Some("DrawingResizeType") => Some("2"),
+                        _ => None,
+                    };
+                    if let Some(new_val) = replacement {
+                        let mut rebuilt = BytesStart::new("Cell");
+                        for attr in e.attributes().flatten() {
+                            if attr.key.as_ref() == b"V" {
+                                rebuilt.push_attribute(("V", new_val));
+                            } else {
+                                rebuilt.push_attribute(attr);
+                            }
+                        }
+                        writer.write_event(Event::Empty(rebuilt))?;
+                    } else {
+                        writer.write_event(Event::Empty(e.clone()))?;
+                    }
+                }
+                other => writer.write_event(other.clone())?,
+            }
+        }
+    }
+
+    for ev in suffix_events {
+        writer.write_event(ev)?;
+    }
+    Ok(writer.into_inner().into_inner())
+}
+
+/// Build `visio/pages/_rels/pages.xml.rels` referencing `page1.xml`..`page{count}.xml`.
+pub fn build_pages_rels_xml(page_count: usize) -> Result<Vec<u8>, VsdxError> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("yes"),
+    )))?;
+    writer
+        .create_element("Relationships")
+        .with_attribute((
+            "xmlns",
+            "http://schemas.openxmlformats.org/package/2006/relationships",
+        ))
+        .write_inner_content(|w| {
+            for idx in 1..=page_count {
+                let id = format!("rId{idx}");
+                let target = format!("page{idx}.xml");
+                w.create_element("Relationship")
+                    .with_attributes([
+                        ("Id", id.as_str()),
+                        (
+                            "Type",
+                            "http://schemas.microsoft.com/visio/2010/relationships/page",
+                        ),
+                        ("Target", target.as_str()),
+                    ])
+                    .write_empty()?;
+            }
+            Ok(())
+        })?;
+    Ok(writer.into_inner().into_inner())
+}
+
+/// Ensure `[Content_Types].xml` declares every `/visio/pages/page{n}.xml` part for `1..=page_count`.
+pub fn ensure_page_content_types(xml: &str, page_count: usize) -> Result<Vec<u8>, VsdxError> {
+    if page_count <= 1 {
+        return Ok(xml.as_bytes().to_vec());
+    }
+    let mut existing = std::collections::HashSet::new();
+    let mut check = Reader::from_str(xml);
+    loop {
+        match check.read_event()? {
+            Event::Eof => break,
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"Override" => {
+                if let Some(p) = attr_string(&e, b"PartName") {
+                    existing.insert(p);
+                }
+            }
+            _ => {}
+        }
+    }
+    let missing: Vec<String> = (1..=page_count)
+        .map(|n| format!("/visio/pages/page{n}.xml"))
+        .filter(|p| !existing.contains(p))
+        .collect();
+    if missing.is_empty() {
+        return Ok(xml.as_bytes().to_vec());
+    }
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::End(e) if e.name().as_ref() == b"Types" => {
+                for part_name in &missing {
+                    let mut ov = BytesStart::new("Override");
+                    ov.push_attribute(("PartName", part_name.as_str()));
+                    ov.push_attribute(("ContentType", "application/vnd.ms-visio.page+xml"));
+                    writer.write_event(Event::Empty(ov))?;
+                }
+                writer.write_event(Event::End(e))?;
             }
             other => writer.write_event(other)?,
         }

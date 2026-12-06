@@ -17,9 +17,9 @@ pub(super) use self::draft_machine::{DraftAutosaveEffect, DraftAutosaveEvent, Dr
 pub(super) use self::io_machine::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DiscardEffect,
-    DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, OpenEffect, OpenEvent,
-    OpenFileState, PageViewMode, PaneVisibility, SaveEffect, SaveEvent, SaveFileState,
-    StatusMessage, ToolbarMenu,
+    DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, HeaderSelection,
+    HoveredGap, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect, SaveEvent,
+    SaveFileState, StatusMessage, ToolbarMenu,
 };
 pub use self::verify::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::canvas_geom::GridDropTarget;
@@ -28,9 +28,11 @@ use crate::canvas_geom::GridDropTarget;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum InlineEditTarget {
     Step(String),
+    StepDocument(String),
     Lane(String),
     Line(String),
     HeaderField(String),
+    SheetTab(usize),
 }
 
 /// Mutually exclusive strict-grid editor interaction mode.
@@ -106,6 +108,31 @@ pub(super) enum EditorMode {
         insert_index: Option<usize>,
         dragged: bool,
     },
+    /// Dragging a Document callout from the left stencil rail onto a Process/Decision/Subprocess step.
+    DraggingPaletteDocument {
+        start_screen: Point,
+        target_step: Option<String>,
+        cursor_world: Option<Point>,
+        dragged: bool,
+    },
+    /// Dragging the horizontal gap corridor after column `col` to adjust per-column spacing.
+    ResizingColumnGap {
+        col: u16,
+        start_world_x: f64,
+        initial_gap: u16,
+        current_gap: u16,
+        moved: bool,
+    },
+    /// Dragging a vertical row corridor or swimlane bottom edge to adjust per-row/lane spacing.
+    ResizingRowGap {
+        lane_id: String,
+        track: u16,
+        start_world_y: f64,
+        initial_gap: u16,
+        current_gap: u16,
+        is_lane_bottom: bool,
+        moved: bool,
+    },
     DraggingMinimap,
     /// Dragging the status-bar zoom slider thumb to set viewport zoom smoothly.
     DraggingZoomSlider {
@@ -140,6 +167,24 @@ impl EditorMode {
             Self::InlineEditing {
                 target: InlineEditTarget::Step(step_id),
             } => Some(step_id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn editing_document_step_id(&self) -> Option<&str> {
+        match self {
+            Self::InlineEditing {
+                target: InlineEditTarget::StepDocument(step_id),
+            } => Some(step_id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn editing_sheet_tab(&self) -> Option<usize> {
+        match self {
+            Self::InlineEditing {
+                target: InlineEditTarget::SheetTab(idx),
+            } => Some(*idx),
             _ => None,
         }
     }
@@ -191,7 +236,20 @@ impl EditorMode {
             | Self::DraggingPaletteLane { .. }
             | Self::DraggingMinimap
             | Self::DraggingZoomSlider { .. }
-            | Self::DraggingPageBreak { .. } => true,
+            | Self::DraggingPageBreak { .. }
+            | Self::ResizingColumnGap { .. } => true,
+            Self::DraggingPaletteDocument { target_step, .. } => {
+                if target_step
+                    .as_deref()
+                    .is_some_and(|id| !valid_steps.contains(id))
+                {
+                    *target_step = None;
+                }
+                true
+            }
+            Self::ResizingRowGap { lane_id, .. } | Self::ReorderingLane { lane_id, .. } => {
+                valid_lanes.contains(lane_id.as_str())
+            }
             Self::DraggingPaletteShape { target, .. } => {
                 if target
                     .as_ref()
@@ -203,11 +261,14 @@ impl EditorMode {
             }
             Self::InlineEditing { target } => match target {
                 InlineEditTarget::Step(step_id) => valid_steps.contains(step_id.as_str()),
+                InlineEditTarget::StepDocument(step_id) => flow
+                    .steps
+                    .iter()
+                    .any(|s| s.id == *step_id && s.kind.allows_document()),
                 InlineEditTarget::Lane(lane_id) => valid_lanes.contains(lane_id.as_str()),
                 InlineEditTarget::Line(line_id) => valid_lines.contains(line_id.as_str()),
-                InlineEditTarget::HeaderField(_) => true,
+                InlineEditTarget::HeaderField(_) | InlineEditTarget::SheetTab(_) => true,
             },
-            Self::ReorderingLane { lane_id, .. } => valid_lanes.contains(lane_id.as_str()),
             Self::MovingSteps {
                 anchor_id,
                 step_ids,
@@ -432,7 +493,24 @@ pub(super) fn check_editor_invariants(
         | EditorMode::DraggingPaletteLane { .. }
         | EditorMode::DraggingMinimap
         | EditorMode::DraggingZoomSlider { .. }
-        | EditorMode::DraggingPageBreak { .. } => {}
+        | EditorMode::DraggingPageBreak { .. }
+        | EditorMode::ResizingColumnGap { .. } => {}
+        EditorMode::DraggingPaletteDocument { target_step, .. } => {
+            if let Some(id) = target_step.as_deref()
+                && !valid_steps.contains(id)
+            {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: palette document target step \"{id}\" missing from flow"
+                ));
+            }
+        }
+        EditorMode::ResizingRowGap { lane_id, .. } => {
+            if !valid_lanes.contains(lane_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: resized row gap lane \"{lane_id}\" missing from flow"
+                ));
+            }
+        }
         EditorMode::DraggingPaletteShape { target, .. } => {
             if let Some(drop_target) = target
                 && !valid_lanes.contains(drop_target.lane_id())
@@ -451,6 +529,17 @@ pub(super) fn check_editor_invariants(
                     ));
                 }
             }
+            InlineEditTarget::StepDocument(step_id) => {
+                if !flow
+                    .steps
+                    .iter()
+                    .any(|s| s.id == *step_id && s.kind.allows_document())
+                {
+                    return Err(format!(
+                        "ModeTargetExistsInFlow violated: document step \"{step_id}\" missing or terminal in flow"
+                    ));
+                }
+            }
             InlineEditTarget::Lane(lane_id) => {
                 if !valid_lanes.contains(lane_id.as_str()) {
                     return Err(format!(
@@ -465,7 +554,7 @@ pub(super) fn check_editor_invariants(
                     ));
                 }
             }
-            InlineEditTarget::HeaderField(_) => {}
+            InlineEditTarget::HeaderField(_) | InlineEditTarget::SheetTab(_) => {}
         },
         EditorMode::ReorderingLane { lane_id, .. } => {
             if !valid_lanes.contains(lane_id.as_str()) {

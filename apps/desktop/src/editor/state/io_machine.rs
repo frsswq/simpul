@@ -45,14 +45,36 @@ impl PageViewMode {
     }
 }
 
+/// Selected header element when editing Title or Code formatting in the top ribbon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum HeaderSelection {
+    Title,
+    Code,
+}
+
+/// Highlighted gap corridor hovered on the canvas for direct drag-to-resize spacing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::editor) enum HoveredGap {
+    Column {
+        col: u16,
+    },
+    Row {
+        lane_id: String,
+        track: u16,
+        is_lane_bottom: bool,
+    },
+}
+
 /// Entity targeted by the canvas right-click context menu.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::editor) enum ContextMenuTarget {
     Step(String),
+    StepDocument(String),
     Line(String),
     Lane { lane_id: String, index: usize },
     Logo,
     PageBreak { col: u16 },
+    SheetTab { index: usize },
     Empty { world_pt: Point },
 }
 
@@ -89,11 +111,12 @@ impl ContextMenuState {
                 target:
                     ContextMenuTarget::Empty { .. }
                     | ContextMenuTarget::Logo
-                    | ContextMenuTarget::PageBreak { .. },
+                    | ContextMenuTarget::PageBreak { .. }
+                    | ContextMenuTarget::SheetTab { .. },
                 ..
             } => true,
             Self::Open {
-                target: ContextMenuTarget::Step(id),
+                target: ContextMenuTarget::Step(id) | ContextMenuTarget::StepDocument(id),
                 ..
             } => valid_steps.contains(id.as_str()),
             Self::Open {
@@ -135,27 +158,16 @@ pub(in crate::editor) struct DraftLibraryState {
 }
 
 /// Decoupled UI chrome state stored in `FlowchartEditor`'s [`simpul_kernel::StateSlots`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(in crate::editor) struct ChromeState {
     pub show_minimap: bool,
     pub show_grid: bool,
     pub toolbar_menu: ToolbarMenu,
     pub page_view: PageViewMode,
-    pub shapes_pane: PaneVisibility,
+    pub selected_header: Option<HeaderSelection>,
+    pub hovered_gap: Option<HoveredGap>,
+    pub hovered_logo: bool,
     pub status: Option<StatusMessage>,
-}
-
-impl Default for ChromeState {
-    fn default() -> Self {
-        Self {
-            show_minimap: false,
-            show_grid: false,
-            toolbar_menu: ToolbarMenu::Closed,
-            page_view: PageViewMode::All,
-            shapes_pane: PaneVisibility::Collapsed,
-            status: None,
-        }
-    }
 }
 
 /// Async file-open state machine that guards against stale completions overwriting newer edits.
@@ -505,10 +517,8 @@ pub(in crate::editor) enum ToolbarMenu {
     #[default]
     Closed,
     Export,
-    Library,
     FontFamily,
     FontSize,
-    SpacingPresets,
     DocumentCallout,
     ConnectorPorts,
 }
@@ -524,29 +534,5 @@ impl ToolbarMenu {
 
     pub(in crate::editor) fn toggle_export(&mut self) {
         self.toggle(Self::Export);
-    }
-
-    pub(in crate::editor) fn toggle_library(&mut self) {
-        self.toggle(Self::Library);
-    }
-}
-
-/// Explicit visibility state for collapsible Visio side panes (Shapes / Properties).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::editor) enum PaneVisibility {
-    Expanded,
-    Collapsed,
-}
-
-impl PaneVisibility {
-    pub(in crate::editor) const fn is_expanded(self) -> bool {
-        matches!(self, Self::Expanded)
-    }
-
-    pub(in crate::editor) fn toggle(&mut self) {
-        *self = match *self {
-            Self::Expanded => Self::Collapsed,
-            Self::Collapsed => Self::Expanded,
-        };
     }
 }

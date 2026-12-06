@@ -2,19 +2,20 @@
 
 mod drag;
 mod hit;
+mod scroll;
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use flow_core::{
-    End, Point, Side, add_line, frame_of, layout_flow, place_step, place_step_in_new_column,
-    place_step_in_new_track, step_at_slot,
+    End, Point, Side, add_line, frame_of, place_step, place_step_in_new_column,
+    place_step_in_new_track, set_column_gap, set_row_gap, step_at_slot,
 };
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
 pub(super) use self::hit::{CanvasHit, mode_cursor, nearest_page_break_column};
 use super::FlowchartEditor;
-use super::state::{EditorMode, HoverEffect, HoverEvent, PageViewMode};
+use super::state::{EditorMode, HeaderSelection, HoverEffect, HoverEvent, PageViewMode};
 use crate::canvas_geom::{
     GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
     is_side_occupied,
@@ -50,14 +51,15 @@ impl FlowchartEditor {
             return;
         }
         let flow = self.flow();
-        let layout = layout_flow(flow);
+        let cached = self.cached_full_layout();
+        let layout = &*cached.layout;
 
         // If hovering an available arrow or its mini menu of the currently hovered step, keep alive.
         if let Some(hovered_id) = self.hover.step_id().map(str::to_owned)
             && let Some(step_rect) = layout.step_rect(&hovered_id)
         {
             for side in Side::ALL {
-                if is_side_occupied(flow, &layout, &hovered_id, side) {
+                if is_side_occupied(flow, layout, &hovered_id, side) {
                     continue;
                 }
                 let has_same_lane = has_adjacent_lane(flow, &hovered_id, side);
@@ -78,7 +80,7 @@ impl FlowchartEditor {
         }
 
         // Otherwise check if pointer is over a step.
-        if let Some(step) = hit_step(flow, &layout, world_pt) {
+        if let Some(step) = hit_step(flow, layout, world_pt) {
             let id = step.id.clone();
             self.dispatch_hover(HoverEvent::EnterStep(id), cx);
             return;
@@ -159,15 +161,20 @@ impl FlowchartEditor {
         // Handle keyboard connect mode (`C`): click any target step to connect, else cancel.
         if let EditorMode::ConnectingFromStep { from_step } = self.mode.clone() {
             self.mode = EditorMode::Idle;
-            if let CanvasHit::Step(target_id) = self.hit_canvas(event.position)
+            let hit_target = match self.hit_canvas(event.position) {
+                CanvasHit::Step(id) | CanvasHit::StepDocument(id) => Some(id),
+                _ => None,
+            };
+            if let Some(target_id) = hit_target
                 && target_id != from_step
             {
                 let (next, added_id) =
                     add_line(self.flow(), End::auto(&from_step), End::auto(&target_id));
                 if let Some(line_id) = added_id
-                    && self.history.push(next)
+                    && self.history_mut().push(next)
                 {
                     self.selected_lane = None;
+                    self.update_chrome(|chrome| chrome.selected_header = None);
                     self.selection = HashSet::from([line_id]);
                     self.reconcile_after_flow_change(Some(window), cx);
                     self.sync_inspector_inputs(window, cx);
@@ -224,7 +231,8 @@ impl FlowchartEditor {
                 horizontal,
             } => {
                 let flow = self.flow();
-                let layout = layout_flow(flow);
+                let cached = self.cached_full_layout();
+                let layout = &*cached.layout;
                 if let Some((line_idx, line)) =
                     flow.lines.iter().enumerate().find(|(_, l)| l.id == line_id)
                     && let Some(path) = layout.line_paths.get(line_idx)
@@ -254,24 +262,46 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
+            CanvasHit::StepDocument(step_id) => {
+                self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.selection = HashSet::from([step_id.clone()]);
+                self.sync_inspector_inputs(window, cx);
+                self.begin_inline_document_edit(&step_id, window, cx);
+                return;
+            }
             CanvasHit::Step(id) => id,
             CanvasHit::Line(line_id) => {
+                self.update_chrome(|chrome| chrome.selected_header = None);
                 self.press_line(line_id, event, window, cx);
                 return;
             }
             CanvasHit::LaneHeader { lane_id, index } => {
+                self.update_chrome(|chrome| chrome.selected_header = None);
                 self.press_lane_header(lane_id, index, event, world_pt, window, cx);
                 return;
             }
             CanvasHit::HeaderLogo => {
-                self.open_logo_menu(window, cx);
+                if matches!(self.flow().logo, Some(flow_core::FlowLogo::Png { .. })) {
+                    self.open_logo_menu(window, cx);
+                } else {
+                    self.action_replace_logo(cx);
+                }
                 return;
             }
             CanvasHit::HeaderTitle => {
+                self.selection.clear();
+                self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Title));
+                self.sync_inspector_inputs(window, cx);
                 self.begin_inline_header_edit("title", window, cx);
                 return;
             }
             CanvasHit::HeaderCode => {
+                self.selection.clear();
+                self.selected_lane = None;
+                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Code));
+                self.sync_inspector_inputs(window, cx);
                 self.begin_inline_header_edit("code", window, cx);
                 return;
             }
@@ -283,13 +313,59 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
+            CanvasHit::ColumnGap { col } => {
+                if event.click_count >= 2 {
+                    self.apply_edit_and_sync(|f| set_column_gap(f, col, None), window, cx);
+                    self.set_status(
+                        format!("Reset column {} gap to global spacing.", col + 1),
+                        false,
+                        cx,
+                    );
+                    return;
+                }
+                let initial_gap = self.flow().spacing.effective_col_gap_px(col);
+                self.mode = EditorMode::ResizingColumnGap {
+                    col,
+                    start_world_x: world_pt.x,
+                    initial_gap,
+                    current_gap: initial_gap,
+                    moved: false,
+                };
+                cx.notify();
+                return;
+            }
+            CanvasHit::RowGap {
+                lane_id,
+                track,
+                is_lane_bottom,
+            } => {
+                if event.click_count >= 2 {
+                    let lid = lane_id.clone();
+                    self.apply_edit_and_sync(|f| set_row_gap(f, &lid, track, None), window, cx);
+                    self.set_status("Reset row spacing to global spacing.", false, cx);
+                    return;
+                }
+                let initial_gap = self.flow().spacing.effective_row_gap_px(&lane_id, track);
+                self.mode = EditorMode::ResizingRowGap {
+                    lane_id,
+                    track,
+                    start_world_y: world_pt.y,
+                    initial_gap,
+                    current_gap: initial_gap,
+                    is_lane_bottom,
+                    moved: false,
+                };
+                cx.notify();
+                return;
+            }
             CanvasHit::Empty => {
                 // Double-clicking empty canvas space inside a swimlane drops the active shape
                 // directly (snapping to the cell, inserting a column, or opening a new row).
                 if event.click_count >= 2 {
                     let flow = self.flow().clone();
-                    let layout = layout_flow(&flow);
-                    if let Some(target) = hit_drop_target(&flow, &layout, world_pt) {
+                    let cached = self.cached_full_layout();
+                    let layout = &*cached.layout;
+                    if let Some(target) = hit_drop_target(&flow, layout, world_pt) {
                         let kind = self.quick_kind;
                         let (next, added) = match target {
                             GridDropTarget::Cell(slot) => {
@@ -311,9 +387,10 @@ impl FlowchartEditor {
                             } => place_step_in_new_track(&flow, kind, &lane, insert_track, col),
                         };
                         if let Some(new_id) = added
-                            && self.history.push(next)
+                            && self.history_mut().push(next)
                         {
                             self.selected_lane = None;
+                            self.update_chrome(|chrome| chrome.selected_header = None);
                             self.selection = HashSet::from([new_id.clone()]);
                             self.reconcile_after_flow_change(Some(window), cx);
                             self.sync_inspector_inputs(window, cx);
@@ -325,6 +402,7 @@ impl FlowchartEditor {
                 if !event.modifiers.shift {
                     self.selection.clear();
                     self.selected_lane = None;
+                    self.update_chrome(|chrome| chrome.selected_header = None);
                     self.sync_inspector_inputs(window, cx);
                 }
                 self.mode = EditorMode::MarqueeSelect {
@@ -339,6 +417,7 @@ impl FlowchartEditor {
 
         // Step hit: select, double-click to edit, or drag to a spatial grid drop target.
         self.selected_lane = None;
+        self.update_chrome(|chrome| chrome.selected_header = None);
         let anchor_slot = self
             .flow()
             .steps

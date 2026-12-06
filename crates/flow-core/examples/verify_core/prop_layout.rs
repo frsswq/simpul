@@ -624,6 +624,7 @@ pub(crate) fn prop_connector_priority_vias_and_ports() -> Result<(), String> {
         LayoutSpacing {
             horizontal: Some(48),
             vertical: Some(36),
+            ..LayoutSpacing::default()
         },
     );
     check(

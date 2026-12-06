@@ -446,12 +446,32 @@ fn verify_svg_opc_clearance(
                 && layout
                     .step_rect(&opc.local_step_id)
                     .is_some_and(|r| r.height >= 60.0));
-        if can_straight {
+        check(
+            crate::is_orthogonal(&badge.connector_path),
+            format!(
+                "{label}: OPC '{}' connector is not orthogonal: {:?}",
+                badge.tag, badge.connector_path
+            ),
+        )?;
+        let start = badge.connector_path[0];
+        let end = badge.connector_path[badge.connector_path.len() - 1];
+        let straight_blocked = page.flow.steps.iter().any(|other| {
+            other.id != opc.local_step_id
+                && layout.step_rect(&other.id).is_some_and(|raw| {
+                    let r = Rect::new(raw.x + lg, raw.y, raw.width, raw.height);
+                    let lo_x = start.x.min(end.x);
+                    let hi_x = start.x.max(end.x);
+                    start.y > r.y - 4.0
+                        && start.y < r.bottom() + 4.0
+                        && hi_x > r.x - 4.0
+                        && lo_x < r.right() + 4.0
+                })
+        });
+        if can_straight && !straight_blocked {
             check(
-                badge.connector_path.len() == 2
-                    && (badge.connector_path[0].y - badge.connector_path[1].y).abs() < 0.5,
+                badge.connector_path.len() == 2 && (start.y - end.y).abs() < 0.5,
                 format!(
-                    "{label}: OPC '{}' expected straight horizontal connector, got {:?}",
+                    "{label}: OPC '{}' expected straight horizontal connector when unobstructed, got {:?}",
                     badge.tag, badge.connector_path
                 ),
             )?;
@@ -598,10 +618,7 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
     )?;
 
     let sample = sample_flow();
-    for (label, logo_opt) in [
-        ("custom-png", Some(imported)),
-        ("hidden", Some(FlowLogo::Hidden)),
-    ] {
+    for (label, logo_opt) in [("empty-default", None), ("custom-png", Some(imported))] {
         let with_logo = set_logo(&sample, logo_opt);
         with_logo.check_invariants()?;
 
@@ -611,6 +628,12 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
 
         let drawio = write_drawio(&with_logo);
         parse_xml_strict(&format!("{label}.drawio"), &drawio)?;
+        if with_logo.logo.is_none() {
+            check(
+                !drawio.contains("simpulRole=logo-image"),
+                "empty-default draw.io unexpectedly emitted a logo-image",
+            )?;
+        }
         let from_drawio =
             load_flow_bytes(drawio.as_bytes()).map_err(|e| format!("{label} load drawio: {e}"))?;
         check(
@@ -632,6 +655,11 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
                 svg.contains("data:image/png;base64,"),
                 "SVG missing embedded custom PNG logo",
             )?;
+        } else {
+            check(
+                !svg.contains("data:image/png;base64,") && !svg.contains("#1D3863"),
+                "empty-default SVG unexpectedly rendered a default logo",
+            )?;
         }
         let png = write_png(&with_logo).map_err(|e| format!("{label} write_png: {e}"))?;
         check(
@@ -639,6 +667,22 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
             format!("{label}: invalid PNG output"),
         )?;
     }
+
+    // Legacy JSON files using `"logo": "hidden"` must still parse and export cleanly as empty.
+    let legacy_hidden = set_logo(&sample, Some(FlowLogo::Hidden));
+    let legacy_json =
+        write_flow_json(&legacy_hidden).map_err(|e| format!("legacy hidden json: {e}"))?;
+    let reparsed_hidden =
+        parse_flow_json(&legacy_json).map_err(|e| format!("legacy hidden parse: {e}"))?;
+    check(
+        reparsed_hidden == legacy_hidden,
+        "legacy hidden logo JSON did not round-trip",
+    )?;
+    let hidden_svg = write_svg(&legacy_hidden);
+    check(
+        !hidden_svg.contains("data:image/png;base64,") && !hidden_svg.contains("#1D3863"),
+        "legacy hidden logo SVG unexpectedly rendered a logo",
+    )?;
     Ok(())
 }
 

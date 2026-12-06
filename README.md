@@ -12,10 +12,10 @@ It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `
 The Cargo workspace contains three crates:
 
 - `crates/flow-core`: Pure Rust domain crate with zero UI dependencies.
-  It defines the flowchart data model (`Flow`, `Lane`, `Step`, `StepKind`, `Line`, `End`, `Side`, `Point`, `Rect`, `Template`, `Logo`), layout frame calculations, orthogonal connector routing, line crossing jump arcs (`hops`), flow-order auto-numbering, undo/redo history, JSON schema validation, `.drawio` XML export, and `.vsdx` Visio archive export with an embedded clean `starter.vsdx` template.
+  It defines the flowchart and multi-sheet workbook data model (`Workbook`, `Sheet`, `Flow`, `Lane`, `Step`, `StepKind`, `Line`, `End`, `Side`, `Point`, `Rect`, `Template`, `Logo`), layout frame calculations, per-column and per-row spacing overrides, orthogonal connector routing, line crossing jump arcs (`hops`), flow-order auto-numbering, undo/redo history, JSON schema validation, multi-page `.drawio` XML export, vector `.svg` / `.png` / multi-page `.pdf` rendering, and multi-page `.vsdx` Visio archive export with an embedded clean `starter.vsdx` template.
 - `crates/simpul-kernel`: Zero-dependency shell kernel crate providing explicit state-machine fencing tokens (`Seq`, `Token`), stack-inline effect lists (`Effects`), typed per-window `StateSlots`, and `CommandRegistry`.
 - `apps/desktop` (`simpul-desktop`, binary `simpul`): Native desktop GUI built on GPUI and `gpui-component`, structured as a shared library (`src/lib.rs`) with a thin native entrypoint (`src/main.rs`).
-  It renders the toolbar, left stencil palette, custom `canvas()` viewport with explicit world-to-screen camera, right inspector panel, and status bar.
+  It renders the two-row top ribbon, slim left stencil rail, custom `canvas()` viewport with explicit world-to-screen camera, Visio-style bottom sheet tabs, and status bar.
 
 ### Rendering and Core Details
 
@@ -25,7 +25,7 @@ The Cargo workspace contains three crates:
 - Legacy freeform `.drawio`, `.vsdx`, and `.json` files automatically quantize onto the strict swimlane-column grid on load.
 - Shapes (`Process`, `Decision`, `Subprocess`, `Start`, `End`, and `Document` overlays) are drawn with GPUI `PathBuilder`.
 - Dashed grey lane dividers use `PathBuilder::dash_array`.
-- Bottom-to-top vertical lane headers and the vector template logo render through `Window::paint_svg` with `TransformationMatrix::rotate`.
+- Bottom-to-top vertical lane headers render through `Window::paint_svg` with `TransformationMatrix::rotate`.
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
 - Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, `OpenFileState`, and `SaveFileState`) in `apps/desktop/src/editor/state/`.
@@ -106,10 +106,13 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Select all shapes and connectors | `Ctrl+A` / `Cmd+A` |
 | Copy / Cut / Paste / Duplicate shapes | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` (`Cmd+...` on macOS) |
 | Delete selected items or swimlane | `Delete` / `Backspace` |
-| Open canvas context menu | Right-click a shape, connector, swimlane header, or empty canvas |
+| Open canvas context menu | Right-click a shape, document callout, connector, swimlane header, sheet tab, or empty canvas |
 | Edit selected step, swimlane, or connector text in place | Double-click item or `F2` |
-| Edit flowchart title or code | Click title or code directly in the top header bar |
-| Replace, reset, or hide top-left flowchart logo | Click the top-left logo box (supports PNG, JPG, WebP, or SVG) |
+| Edit a document callout directly | Click the document shape on the canvas (or drag `Document` from the left rail onto a step) |
+| Edit flowchart title or code (and format their font) | Click title or code in the top header bar, then edit text or use the top Font Family / Bold / Size controls |
+| Add, resize, replace, or remove top-left flowchart logo | Click the top-left logo box (empty by default; supports PNG, JPG, WebP, or SVG) |
+| Resize per-column or per-row spacing | Drag a column or row gap corridor on the canvas (double-click to reset), or edit the H/V spacing inputs while a shape or lane is selected |
+| Manage multi-sheet pages | Use the bottom sheet tabs (`+` to add, double-click to rename, right-click for Duplicate / Move / Delete) |
 | Save inline text | `Enter` or click outside |
 | Insert newline in inline text | `Shift+Enter` |
 | Move selection to nearest shape in direction | `Arrow` keys |
@@ -122,9 +125,10 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Cancel edit, connect mode, or clear selection | `Escape` |
 | Drag shape to move, swap, insert column, or insert row | Drag onto an empty cell to move, an occupied cell to swap, a column gap/edge to insert a column, or a lane's top/bottom/between-row strip to open a new row in that same lane |
 | Compact empty columns and rows | `Compact Grid` toolbar button |
-| Zoom around cursor | Mouse wheel or `Ctrl`/`Cmd` + trackpad pinch/scroll |
+| Scroll viewport vertically / horizontally | Mouse wheel (vertical), `Shift` + mouse wheel (horizontal), or two-finger trackpad scroll |
+| Zoom around cursor | `Ctrl`/`Cmd` + mouse wheel or `Ctrl`/`Cmd` + trackpad pinch/scroll |
 | Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (`Cmd+=` / `Cmd+-` / `Cmd+0` on macOS, or `Ctrl+Shift+W` / `Cmd+Shift+W` for Fit) |
-| Pan viewport | Two-finger trackpad scroll, middle-drag, or `Space` + left-drag |
+| Pan viewport | Middle-drag, `Space` + left-drag, or two-finger trackpad scroll |
 | Open file by drag-and-drop | Drag a `.vsdx`, `.drawio`, or `.json` file onto the window |
 | Quit Simpul | `Ctrl+Q` / `Cmd+Q` |
 | Multi-select steps | `Shift` + click or drag marquee box |
@@ -133,9 +137,10 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 
 ## Additional Capabilities
 
-- Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during vector PDF/SVG export and in the bottom page tab strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
-- Local draft persistence automatically saves edits in the background into a deduplicated, auto-pruned Draft Library (`DraftStore`) accessible from the top toolbar or Command Palette, and restores the most recent draft on launch (pass `--sample` to start with the built-in sample).
+- Visio-style multi-sheet workbooks keep multiple flowcharts in one `.vsdx`, `.drawio`, `.pdf`, or `.json` file with per-sheet undo history.
+- Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during vector PDF/SVG export and in the bottom strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
+- Background local autosave persists the active workbook into `DraftStore` for crash recovery and restores the most recent workbook on launch (pass `--sample` to start with the built-in sample).
 
 ## Planned Follow-Ups
 
-- Additional templates beyond the SOP swimlane template and exposure of the header `version` field in `Properties`.
+- Additional templates beyond the SOP swimlane template and exposure of the header `version` field in the top header.

@@ -412,3 +412,137 @@ pub(super) fn paint_connect_source_ring(
         BorderStyle::Dashed,
     ));
 }
+
+/// Active or hovered spacing corridor indicator drawn during column/row gap hover or drag.
+#[derive(Debug, Clone)]
+pub enum GapIndicator {
+    Column {
+        col: u16,
+        gap_px: u16,
+        active: bool,
+    },
+    Row {
+        lane_id: String,
+        track: u16,
+        is_lane_bottom: bool,
+        gap_px: u16,
+        active: bool,
+    },
+}
+
+/// Paint a subtle Figma-style spacing corridor highlight and numeric badge when hovering or
+/// dragging an individual column or row gap directly on the canvas.
+pub(super) fn paint_gap_indicator(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    layout: &ComputedLayout,
+    indicator: &GapIndicator,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match indicator {
+        GapIndicator::Column {
+            col,
+            gap_px,
+            active,
+        } => {
+            let col_idx = usize::from(*col);
+            let (Some(left_col), Some(right_col)) =
+                (layout.columns.get(col_idx), layout.columns.get(col_idx + 1))
+            else {
+                return;
+            };
+            let (Some(first_lane), Some(last_lane)) = (layout.lanes.first(), layout.lanes.last())
+            else {
+                return;
+            };
+            let top_y = first_lane.rect.y;
+            let bot_y = last_lane.rect.bottom();
+            let band_rect = Rect::new(
+                left_col.right(),
+                top_y,
+                (right_col.x - left_col.right()).max(2.0),
+                bot_y - top_y,
+            );
+            let alpha = if *active { 0x1E } else { 0x0F };
+            window.paint_quad(fill(
+                rect_to_screen(viewport, camera, band_rect),
+                rgba((PRIMARY << 8) | alpha),
+            ));
+            let mid_x = f64::midpoint(left_col.right(), right_col.x);
+            let top_sp = to_screen(viewport, camera, Point::new(mid_x, top_y));
+            let bot_sp = to_screen(viewport, camera, Point::new(mid_x, bot_y));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(top_sp.x - px(0.75), top_sp.y),
+                    size(px(1.5), (bot_sp.y - top_sp.y).max(px(2.0))),
+                ),
+                rgb(PRIMARY),
+            ));
+            let label = format!("{gap_px} px");
+            paint_pill_badge(
+                viewport,
+                camera,
+                Point::new(mid_x, top_y + 18.0),
+                &label,
+                PRIMARY,
+                window,
+                cx,
+            );
+        }
+        GapIndicator::Row {
+            lane_id,
+            track,
+            is_lane_bottom,
+            gap_px,
+            active,
+        } => {
+            let Some(lane) = layout.lanes.iter().find(|l| l.id == *lane_id) else {
+                return;
+            };
+            let left_x = lane.header.right();
+            let right_x = lane.rect.right();
+            let mid_x = f64::midpoint(left_x, right_x);
+            let alpha = if *active { 0x1E } else { 0x0F };
+            let (band_y, band_h, line_y) = if *is_lane_bottom {
+                let y = lane.rect.bottom();
+                (y - 4.0, 8.0, y)
+            } else {
+                let t = usize::from(*track);
+                let (Some(&ty0), Some(&ty1)) = (lane.track_ys.get(t), lane.track_ys.get(t + 1))
+                else {
+                    return;
+                };
+                let top = ty0 + CELL_HEIGHT;
+                (top, (ty1 - top).max(2.0), f64::midpoint(top, ty1))
+            };
+            window.paint_quad(fill(
+                rect_to_screen(
+                    viewport,
+                    camera,
+                    Rect::new(left_x, band_y, right_x - left_x, band_h),
+                ),
+                rgba((PRIMARY << 8) | alpha),
+            ));
+            let left_sp = to_screen(viewport, camera, Point::new(left_x, line_y));
+            let right_sp = to_screen(viewport, camera, Point::new(right_x, line_y));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(left_sp.x, left_sp.y - px(0.75)),
+                    size((right_sp.x - left_sp.x).max(px(2.0)), px(1.5)),
+                ),
+                rgb(PRIMARY),
+            ));
+            let label = format!("{gap_px} px");
+            paint_pill_badge(
+                viewport,
+                camera,
+                Point::new(mid_x, line_y),
+                &label,
+                PRIMARY,
+                window,
+                cx,
+            );
+        }
+    }
+}

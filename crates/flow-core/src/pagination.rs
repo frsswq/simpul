@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::edits::compact_lane_tracks;
 use crate::geometry::ComputedLayout;
 use crate::model::{Flow, Line, Point, Rect, Side, Step, StepKind};
-use crate::route::orthogonal_path;
+use crate::route::{orthogonal_path, route_orthogonal_avoiding, segment_hits_any_obstacle};
 
 /// Default maximum number of grid columns placed on a single printed/exported page.
 ///
@@ -291,6 +291,15 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
             })
             .collect();
 
+        let mut page_spacing = flow.spacing.clone();
+        page_spacing.col_gaps = flow
+            .spacing
+            .col_gaps
+            .iter()
+            .filter(|&(&c, _)| c >= col_start && c < col_end)
+            .map(|(&c, &gap)| (c - col_start, gap))
+            .collect();
+
         pages.push(FlowPage {
             page_number: p_idx + 1,
             total_pages,
@@ -301,8 +310,11 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
                 template: flow.template.clone(),
                 fields: flow.fields.clone(),
                 logo: flow.logo.clone(),
+                logo_scale_pct: flow.logo_scale_pct,
+                title_style: flow.title_style.clone(),
+                code_style: flow.code_style.clone(),
                 page_breaks: None,
-                spacing: flow.spacing,
+                spacing: page_spacing,
                 lanes: flow.lanes.clone(),
                 steps,
                 lines: valid_lines,
@@ -470,10 +482,25 @@ pub fn compute_opc_layouts(
             (OffPageDirection::Incoming, false) => (badge_port, Side::Right, step_port, Side::Left),
             (OffPageDirection::Incoming, true) => (badge_port, Side::Left, step_port, Side::Right),
         };
-        let connector_path = if (start_pt.y - end_pt.y).abs() < 0.5 {
+        let other_obstacles: Vec<Rect> = flow
+            .steps
+            .iter()
+            .filter(|s| s.id != opc.local_step_id)
+            .filter_map(|s| layout.step_rect(&s.id))
+            .map(|r| Rect::new(r.x + left_gutter, r.y, r.width, r.height))
+            .collect();
+        let direct_path = if (start_pt.y - end_pt.y).abs() < 0.5 {
             vec![start_pt, end_pt]
         } else {
             orthogonal_path(start_pt, from_side, end_pt, to_side, None)
+        };
+        let blocked = direct_path.windows(2).any(|pair| {
+            segment_hits_any_obstacle(pair[0], pair[1], &other_obstacles, false, false)
+        });
+        let connector_path = if blocked {
+            route_orthogonal_avoiding(start_pt, from_side, end_pt, to_side, &other_obstacles, &[])
+        } else {
+            direct_path
         };
 
         let x0 = badge_rect.x;

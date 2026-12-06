@@ -7,6 +7,7 @@ mod prop_export;
 mod prop_features;
 mod prop_layout;
 mod properties;
+mod workbook;
 
 use std::collections::HashSet;
 use std::env;
@@ -672,6 +673,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     artifacts::verify_exports_and_parse(out_dir.as_deref())?;
     verify_routing_and_hops()?;
     verify_edits_and_history()?;
+    workbook::verify_workbook_header_and_spacing()?;
     properties::run_all_properties()?;
     if let Some(dir) = traces_dir.as_deref() {
         conformance::write_core_traces(dir)?;

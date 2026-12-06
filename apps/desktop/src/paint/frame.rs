@@ -5,11 +5,10 @@ use std::f32::consts::FRAC_PI_2;
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use flow_core::style::{
-    CODE_FONT_SIZE, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE, TITLE_FONT, TITLE_FONT_SIZE,
-};
+use flow_core::style::{FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE};
 use flow_core::{
-    Flow, FlowLogo, Frame, Point, decode_logo_png_base64, logo_fit_rect, logo_place, logo_svg,
+    Flow, FlowLogo, Frame, Point, compute_header_metrics, decode_logo_png_base64,
+    logo_fit_rect_scaled, logo_place_scaled, logo_svg,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Image, ImageFormat, PathBuilder, Pixels,
@@ -22,7 +21,10 @@ use super::{
     rect_to_screen, to_screen, xml_escape,
 };
 use crate::camera::Camera;
-use crate::theme::{CONTAINER_ACTIVE, DISABLED_FOREGROUND, LANE_INSERT, LANE_SELECTED};
+use crate::theme::{
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, CONTAINER_ACTIVE, DISABLED_FOREGROUND,
+    LANE_INSERT, LANE_SELECTED, PRIMARY, RADIUS_SM, SLIDER_TRACK, UI_FONT_FAMILY,
+};
 
 fn cached_custom_logo(data_base64: &str, cx: &App) -> Option<Arc<RenderImage>> {
     static CACHE: OnceLock<Mutex<Option<(u64, Arc<RenderImage>)>>> = OnceLock::new();
@@ -56,6 +58,8 @@ pub(super) fn paint_frame(
     template: &flow_core::Template,
     editing_lane: Option<&str>,
     editing_field: Option<&str>,
+    selected_header_field: Option<&str>,
+    hovered_logo: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -83,29 +87,47 @@ pub(super) fn paint_frame(
         BorderStyle::Solid,
     ));
 
-    // Brand logo (default vector, custom raster PNG, or hidden)
+    // Brand logo (optional template vector, custom raster PNG, or subtle click-to-add placeholder)
+    let logo_scale = flow.effective_logo_scale();
     match &flow.logo {
         None => {
-            let mark = logo_place(frame.logo, &template.logo);
-            let mark_bounds = rect_to_screen(viewport, camera, mark);
-            let logo_xml = logo_svg(&template.logo);
-            let _ = window.paint_svg(
-                mark_bounds,
-                SharedString::from("brand-template-logo"),
-                Some(logo_xml.as_bytes()),
-                TransformationMatrix::unit(),
-                color_logo(),
-                cx,
-            );
+            if let Some(logo) = template.logo {
+                let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
+                let mark_bounds = rect_to_screen(viewport, camera, mark);
+                let logo_xml = logo_svg(&logo);
+                let _ = window.paint_svg(
+                    mark_bounds,
+                    SharedString::from("template-logo"),
+                    Some(logo_xml.as_bytes()),
+                    TransformationMatrix::unit(),
+                    color_logo(),
+                    cx,
+                );
+            } else {
+                paint_empty_logo_placeholder(
+                    logo_box_bounds,
+                    camera.zoom,
+                    hovered_logo,
+                    window,
+                    cx,
+                );
+            }
         }
-        Some(FlowLogo::Hidden) => {}
+        Some(FlowLogo::Hidden) => {
+            paint_empty_logo_placeholder(logo_box_bounds, camera.zoom, hovered_logo, window, cx);
+        }
         Some(FlowLogo::Png {
             width,
             height,
             data_base64,
         }) => {
             if let Some(render_img) = cached_custom_logo(data_base64, cx) {
-                let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+                let mark = logo_fit_rect_scaled(
+                    frame.logo,
+                    f64::from(*width),
+                    f64::from(*height),
+                    logo_scale,
+                );
                 let mark_bounds = rect_to_screen(viewport, camera, mark);
                 let _ = window.paint_image(
                     mark_bounds,
@@ -116,22 +138,36 @@ pub(super) fn paint_frame(
                     false,
                 );
             }
+            if hovered_logo {
+                window.paint_quad(quad(
+                    logo_box_bounds,
+                    Corners::all(px(0.0)),
+                    gpui::transparent_black(),
+                    Edges::all(px(1.5)),
+                    rgb(ACCENT_BORDER),
+                    BorderStyle::Solid,
+                ));
+            }
         }
     }
 
-    // Title text (Georgia 18 px bold centered; hidden while editing inline)
+    let header_metrics = compute_header_metrics(flow, frame.width, None);
+
+    // Title text (editable font/size/bold, wrapped cleanly; hidden while editing inline)
     if editing_field != Some(template.title_field) {
-        let title = flow
-            .fields
-            .get(template.title_field)
-            .map_or("", String::as_str);
-        let (display_title, title_color) = if title.is_empty() {
-            ("Click to add title", rgb(DISABLED_FOREGROUND).into())
+        let title_empty = header_metrics.title_lines.is_empty();
+        let display_title = if title_empty {
+            "Click to add title".to_owned()
         } else {
-            (title, color_ink())
+            header_metrics.title_lines.join("\n")
         };
-        let pad_left = (frame.logo.width + 40.0) * camera.zoom;
-        let pad_right = (frame.code.width + 40.0) * camera.zoom;
+        let title_color = if title_empty {
+            rgb(DISABLED_FOREGROUND).into()
+        } else {
+            color_ink()
+        };
+        let pad_left = (frame.logo.width + 28.0) * camera.zoom;
+        let pad_right = (frame.code.width + 28.0) * camera.zoom;
         let text_bounds = Bounds::new(
             point(
                 title_bounds.origin.x + px(pad_left as f32),
@@ -142,12 +178,35 @@ pub(super) fn paint_frame(
                 title_bounds.size.height,
             ),
         );
+        if selected_header_field == Some(template.title_field) {
+            window.paint_quad(quad(
+                Bounds::new(
+                    point(
+                        text_bounds.origin.x - px(4.0),
+                        text_bounds.origin.y + px(4.0),
+                    ),
+                    size(
+                        text_bounds.size.width + px(8.0),
+                        (text_bounds.size.height - px(8.0)).max(px(12.0)),
+                    ),
+                ),
+                Corners::all(px(4.0)),
+                rgba((PRIMARY << 8) | 0x10),
+                Edges::all(px(1.5)),
+                rgb(PRIMARY),
+                BorderStyle::Solid,
+            ));
+        }
         paint_wrapped_text(
             text_bounds,
-            display_title,
-            TITLE_FONT,
-            (TITLE_FONT_SIZE * camera.zoom) as f32,
-            FontWeight::BOLD,
+            &display_title,
+            flow.effective_title_font(),
+            (flow.effective_title_font_size() * camera.zoom) as f32,
+            if flow.effective_title_bold() {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            },
             title_color,
             TextAlign::Center,
             window,
@@ -155,19 +214,21 @@ pub(super) fn paint_frame(
         );
     }
 
-    // Code text (Georgia 17 px bold right-aligned, no border; hidden while editing inline)
+    // Code text (editable font/size/bold, right-aligned & wrapped; hidden while editing inline)
     if editing_field != Some(template.code_field) {
-        let code = flow
-            .fields
-            .get(template.code_field)
-            .map_or("", String::as_str);
-        let (display_code, code_color) = if code.is_empty() {
-            ("Code", rgb(DISABLED_FOREGROUND).into())
+        let code_empty = header_metrics.code_lines.is_empty();
+        let display_code = if code_empty {
+            "Code".to_owned()
         } else {
-            (code, color_ink())
+            header_metrics.code_lines.join("\n")
+        };
+        let code_color = if code_empty {
+            rgb(DISABLED_FOREGROUND).into()
+        } else {
+            color_ink()
         };
         let code_bounds = rect_to_screen(viewport, camera, frame.code);
-        let pad_right = px((20.0 * camera.zoom) as f32);
+        let pad_right = px((16.0 * camera.zoom) as f32);
         let text_bounds = Bounds::new(
             code_bounds.origin,
             size(
@@ -175,12 +236,35 @@ pub(super) fn paint_frame(
                 code_bounds.size.height,
             ),
         );
+        if selected_header_field == Some(template.code_field) {
+            window.paint_quad(quad(
+                Bounds::new(
+                    point(
+                        code_bounds.origin.x + px(4.0),
+                        code_bounds.origin.y + px(4.0),
+                    ),
+                    size(
+                        (code_bounds.size.width - px(8.0)).max(px(12.0)),
+                        (code_bounds.size.height - px(8.0)).max(px(12.0)),
+                    ),
+                ),
+                Corners::all(px(4.0)),
+                rgba((PRIMARY << 8) | 0x10),
+                Edges::all(px(1.5)),
+                rgb(PRIMARY),
+                BorderStyle::Solid,
+            ));
+        }
         paint_wrapped_text(
             text_bounds,
-            display_code,
-            TITLE_FONT,
-            (CODE_FONT_SIZE * camera.zoom) as f32,
-            FontWeight::BOLD,
+            &display_code,
+            flow.effective_code_font(),
+            (flow.effective_code_font_size() * camera.zoom) as f32,
+            if flow.effective_code_bold() {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            },
             code_color,
             TextAlign::Right,
             window,
@@ -235,7 +319,7 @@ pub(super) fn paint_frame(
             );
         }
 
-        // 1 px dashed grey divider at the top of the lane body (Rule A6)
+        // Dashed grey divider at the top of the lane body (matching Visio/draw.io FRAME_STROKE)
         let div_start = to_screen(
             viewport,
             camera,
@@ -244,7 +328,7 @@ pub(super) fn paint_frame(
         let div_end = to_screen(viewport, camera, Point::new(lane.rect.right(), lane.rect.y));
         let dash_on = px((5.0 * camera.zoom).max(2.0) as f32);
         let dash_off = px((3.5 * camera.zoom).max(2.0) as f32);
-        let mut pb = PathBuilder::stroke(px((1.0 * camera.zoom).max(1.0) as f32))
+        let mut pb = PathBuilder::stroke(px((FRAME_STROKE * camera.zoom).max(1.25) as f32))
             .dash_array(&[dash_on, dash_off]);
         pb.move_to(div_start);
         pb.line_to(div_end);
@@ -390,6 +474,67 @@ fn paint_vertical_lane_header(
         Some(svg.as_bytes()),
         transform,
         color_ink(),
+        cx,
+    );
+}
+
+/// Paint a subtle interactive canvas-only cue inside the empty top-left logo box so users know
+/// they can click to add a custom logo (exports leave the logo box completely blank).
+fn paint_empty_logo_placeholder(
+    logo_box_bounds: Bounds<Pixels>,
+    zoom: f64,
+    hovered: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let inset = (6.0 * zoom).clamp(3.0, 10.0) as f32;
+    let inner_w = f32::from(logo_box_bounds.size.width) - inset * 2.0;
+    let inner_h = f32::from(logo_box_bounds.size.height) - inset * 2.0;
+    if inner_w < 24.0 || inner_h < 14.0 {
+        return;
+    }
+
+    let inner = Bounds::new(
+        point(
+            logo_box_bounds.origin.x + px(inset),
+            logo_box_bounds.origin.y + px(inset),
+        ),
+        size(px(inner_w), px(inner_h)),
+    );
+    let bg = if hovered {
+        rgb(ACCENT).into()
+    } else {
+        gpui::transparent_black()
+    };
+    let border = if hovered {
+        rgb(ACCENT_BORDER)
+    } else {
+        rgb(BORDER)
+    };
+    window.paint_quad(quad(
+        inner,
+        Corners::all(px((RADIUS_SM * zoom as f32).clamp(2.0, 6.0))),
+        bg,
+        Edges::all(px(1.0)),
+        border,
+        BorderStyle::Dashed,
+    ));
+
+    let text_color = if hovered {
+        rgb(ACCENT_FOREGROUND).into()
+    } else {
+        rgb(SLIDER_TRACK).into()
+    };
+    let font_size = (11.0 * zoom as f32).clamp(8.5, 13.5);
+    paint_wrapped_text(
+        inner,
+        "Add logo",
+        UI_FONT_FAMILY,
+        font_size,
+        FontWeight::MEDIUM,
+        text_color,
+        TextAlign::Center,
+        window,
         cx,
     );
 }

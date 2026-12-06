@@ -13,23 +13,25 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::geometry::{
-    document_box_rect, document_stack_back_rect, end_point_rect, layout_flow, logo_fit_rect,
-    logo_place, number_box_rect, shows_number,
+    document_box_rect, document_stack_back_rect, end_point_rect, layout_flow, number_box_rect,
+    shows_number,
 };
+use crate::header_layout::{logo_fit_rect_scaled, logo_place_scaled};
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::encode_page_breaks;
 use crate::style::{
-    CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE,
-    PAPER, PX_PER_INCH, STROKE, TEXT_SPACING, TITLE_FONT,
+    DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE, PAPER, PX_PER_INCH,
+    STROKE, TEXT_SPACING,
 };
 use crate::svg_path::PathError;
 use crate::template::template_for;
+use crate::workbook::Workbook;
 
 use package::{
-    MasterInfo, clean_package, part_text, read_masters, unzip_parts, update_pages_xml,
-    update_windows_xml, zip_parts,
+    MasterInfo, PageMeta, build_multi_pages_xml, build_pages_rels_xml, clean_package,
+    ensure_page_content_types, part_text, read_masters, unzip_parts, update_windows_xml, zip_parts,
 };
 use page::{Align, Glue, GlueTarget, Margins, PageWriter, ShapeStyle};
 
@@ -82,11 +84,16 @@ pub enum VsdxError {
 }
 
 pub use geometry::padded_path;
-pub use read::{read_vsdx, read_vsdx_with_info};
+pub use read::{read_vsdx, read_vsdx_with_info, read_workbook_vsdx};
 
-/// Export a flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
+/// Export a single flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
 pub fn write_vsdx(flow: &Flow) -> Result<Vec<u8>, VsdxError> {
     write_vsdx_with_starter(flow, STARTER_VSDX)
+}
+
+/// Export a multi-sheet [`Workbook`] to a multi-page Visio `.vsdx` archive.
+pub fn write_workbook_vsdx(workbook: &Workbook) -> Result<Vec<u8>, VsdxError> {
+    write_workbook_vsdx_with_starter(workbook, STARTER_VSDX)
 }
 
 fn require_master<'a>(
@@ -150,13 +157,74 @@ fn push_text_style_props<'a>(
 
 /// Export a flowchart to native Visio `.vsdx` bytes using a supplied starter `.vsdx` archive.
 pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, VsdxError> {
+    let wb = Workbook::from_single_flow(flow.clone(), Some("Page-1".to_owned()));
+    write_workbook_vsdx_with_starter(&wb, starter)
+}
+
+/// Export a multi-sheet [`Workbook`] to native Visio `.vsdx` bytes using a supplied starter archive.
+pub fn write_workbook_vsdx_with_starter(
+    workbook: &Workbook,
+    starter: &[u8],
+) -> Result<Vec<u8>, VsdxError> {
     let mut parts = unzip_parts(starter)?;
     let masters = read_masters(&parts)?;
-    let cff_master = require_master(&masters, CFF_CONTAINER_MASTER)?.clone();
-    let list_master = require_master(&masters, SWIMLANE_LIST_MASTER)?.clone();
-    let lane_master = require_master(&masters, SWIMLANE_MASTER)?.clone();
-    let doc_master = require_master(&masters, DOCUMENT_MASTER)?.clone();
-    let connector_master = require_master(&masters, CONNECTOR_MASTER)?.clone();
+
+    let mut page_metas: Vec<(String, f64, f64)> = Vec::with_capacity(workbook.sheets.len());
+    for (idx, sheet) in workbook.sheets.iter().enumerate() {
+        let page_num = idx + 1;
+        let (page_bytes, page_w, page_h) =
+            build_vsdx_page_xml(&sheet.flow, page_num, &masters, &mut parts)?;
+        parts.insert(format!("visio/pages/page{page_num}.xml"), page_bytes);
+        page_metas.push((sheet.name.clone(), page_w, page_h));
+    }
+
+    let metas_ref: Vec<PageMeta<'_>> = page_metas
+        .iter()
+        .map(|(name, w, h)| PageMeta {
+            name: name.as_str(),
+            width_in: *w,
+            height_in: *h,
+        })
+        .collect();
+    let pages_xml = part_text(&parts, "visio/pages/pages.xml")?;
+    let updated_pages = build_multi_pages_xml(&pages_xml, &metas_ref)?;
+    parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
+    parts.insert(
+        "visio/pages/_rels/pages.xml.rels".to_owned(),
+        build_pages_rels_xml(workbook.sheets.len())?,
+    );
+    let ct_xml = part_text(&parts, "[Content_Types].xml")?;
+    parts.insert(
+        "[Content_Types].xml".to_owned(),
+        ensure_page_content_types(&ct_xml, workbook.sheets.len())?,
+    );
+
+    if let Some((_, first_w, first_h)) = page_metas.first()
+        && let Ok(windows_xml) = part_text(&parts, "visio/windows.xml")
+    {
+        let updated_windows = update_windows_xml(&windows_xml, *first_w, *first_h)?;
+        parts.insert("visio/windows.xml".to_owned(), updated_windows);
+    }
+
+    let doc_title = workbook
+        .active_flow()
+        .and_then(|f| f.fields.get(template_for(&f.template).title_field))
+        .map_or("", String::as_str);
+    let clean = clean_package(parts, doc_title)?;
+    zip_parts(&clean)
+}
+
+fn build_vsdx_page_xml(
+    flow: &Flow,
+    page_num: usize,
+    masters: &HashMap<String, MasterInfo>,
+    parts: &mut package::Parts,
+) -> Result<(Vec<u8>, f64, f64), VsdxError> {
+    let cff_master = require_master(masters, CFF_CONTAINER_MASTER)?.clone();
+    let list_master = require_master(masters, SWIMLANE_LIST_MASTER)?.clone();
+    let lane_master = require_master(masters, SWIMLANE_MASTER)?.clone();
+    let doc_master = require_master(masters, DOCUMENT_MASTER)?.clone();
+    let connector_master = require_master(masters, CONNECTOR_MASTER)?.clone();
 
     let layout = layout_flow(flow);
     let frame = &layout.frame;
@@ -288,6 +356,27 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     if let Some(v) = flow.spacing.vertical {
         cff_prop_storage.push(("SimpulSpacingV".to_owned(), v.to_string()));
     }
+    if let Some(cg) = flow.spacing.encode_col_gaps() {
+        cff_prop_storage.push(("SimpulColGaps".to_owned(), cg));
+    }
+    if let Some(rg) = flow.spacing.encode_row_gaps() {
+        cff_prop_storage.push(("SimpulRowGaps".to_owned(), rg));
+    }
+    if let Some(ls) = flow.logo_scale_pct {
+        cff_prop_storage.push(("SimpulLogoScale".to_owned(), ls.to_string()));
+    }
+    if let Some(ref font) = flow.title_style.font {
+        cff_prop_storage.push(("SimpulTitleFont".to_owned(), font.clone()));
+    }
+    if let Some(size) = flow.title_style.size {
+        cff_prop_storage.push(("SimpulTitleFontSize".to_owned(), size.to_string()));
+    }
+    if let Some(bold) = flow.title_style.bold {
+        cff_prop_storage.push((
+            "SimpulTitleBold".to_owned(),
+            if bold { "1" } else { "0" }.to_owned(),
+        ));
+    }
     for (key, val) in &flow.fields {
         if key != template.title_field && key != template.code_field {
             cff_prop_storage.push((format!("SimpulField_{key}"), val.clone()));
@@ -306,10 +395,13 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         Rect::new(0.0, 0.0, frame.width, frame.height),
         first_lane_y,
         title,
+        flow.effective_title_font(),
+        flow.effective_title_font_size(),
+        flow.effective_title_bold(),
         frame.lanes.len(),
         Margins {
-            left: Some(frame.logo.width + 40.0),
-            right: Some(frame.code.width + 40.0),
+            left: Some(frame.logo.width + 28.0),
+            right: Some(frame.code.width + 28.0),
             bottom: Some(title_gap_px),
             ..Margins::default()
         },
@@ -399,13 +491,16 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             ..ShapeStyle::default()
         },
     )?;
+    let logo_scale = flow.effective_logo_scale();
     match &flow.logo {
         None => {
-            page.logo(
-                logo_id,
-                logo_place(frame.logo, &template.logo),
-                &template.logo,
-            )?;
+            if let Some(logo) = template.logo {
+                page.logo(
+                    logo_id,
+                    logo_place_scaled(frame.logo, &logo, logo_scale),
+                    &logo,
+                )?;
+            }
         }
         Some(FlowLogo::Hidden) => {}
         Some(FlowLogo::Png {
@@ -413,12 +508,20 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             height,
             data_base64,
         }) => {
-            if media::embed_logo_png(&mut parts, data_base64)? {
-                let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+            if media::embed_logo_png_for_page(parts, page_num, data_base64)? {
+                let mark = logo_fit_rect_scaled(
+                    frame.logo,
+                    f64::from(*width),
+                    f64::from(*height),
+                    logo_scale,
+                );
                 page.foreign_logo(logo_id, mark)?;
             }
         }
     }
+    let code_size_s = flow.code_style.size.map(|s| s.to_string());
+    let mut code_props: Vec<(&str, &str)> = vec![("SimpulRole", "code")];
+    push_text_style_props(&mut code_props, &flow.code_style, code_size_s.as_deref());
     page.box_shape(
         code_id,
         frame.code,
@@ -426,15 +529,15 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             fill: None,
             line: None,
             text: Some(code),
-            font: TITLE_FONT,
-            size: CODE_FONT_SIZE,
-            bold: true,
+            font: flow.effective_code_font(),
+            size: flow.effective_code_font_size(),
+            bold: flow.effective_code_bold(),
             align: Align::Right,
             margins: Margins {
-                right: Some(20.0),
+                right: Some(16.0),
                 ..Margins::default()
             },
-            props: &[("SimpulRole", "code")],
+            props: &code_props,
             ..ShapeStyle::default()
         },
     )?;
@@ -515,7 +618,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             continue;
         };
         let sid = step_sheet_ids[idx];
-        let master = step_master(&masters, step.kind)?;
+        let master = step_master(masters, step.kind)?;
         let local_rect = Rect::new(0.0, 0.0, rect.width, rect.height);
         let connections: [Point; 4] =
             ALL_CONNECTION_SIDES.map(|side| end_point_rect(local_rect, side));
@@ -676,15 +779,5 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         }
     }
 
-    parts.insert("visio/pages/page1.xml".to_owned(), page.into_xml_bytes()?);
-    let pages_xml = part_text(&parts, "visio/pages/pages.xml")?;
-    let updated_pages = update_pages_xml(&pages_xml, page_width, page_height)?;
-    parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
-    if let Ok(windows_xml) = part_text(&parts, "visio/windows.xml") {
-        let updated_windows = update_windows_xml(&windows_xml, page_width, page_height)?;
-        parts.insert("visio/windows.xml".to_owned(), updated_windows);
-    }
-
-    let clean = clean_package(parts, title)?;
-    zip_parts(&clean)
+    Ok((page.into_xml_bytes()?, page_width, page_height))
 }

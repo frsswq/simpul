@@ -16,7 +16,7 @@ use super::actions::{
     CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette, OpenFlow,
     PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll, StartConnectMode,
-    ToggleLibrary, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
+    ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use super::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, CommandPaletteState,
@@ -67,9 +67,9 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: Some(mod_key!("Shift+S")),
         },
         CommandSpec {
-            id: "file.drafts",
-            title: "Open Drafts Library",
-            category: "File",
+            id: "sheet.add",
+            title: "Add New Sheet",
+            category: "Sheets",
             shortcut: None,
         },
         CommandSpec {
@@ -174,19 +174,13 @@ pub(super) fn default_command_registry() -> CommandRegistry {
         },
         CommandSpec {
             id: "design.replace_logo",
-            title: "Replace Flowchart Logo...",
+            title: "Add / Replace Flowchart Logo...",
             category: "Design",
             shortcut: None,
         },
         CommandSpec {
-            id: "design.reset_logo",
-            title: "Reset Flowchart Logo to Default",
-            category: "Design",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "design.hide_logo",
-            title: "Hide Flowchart Logo",
+            id: "design.remove_logo",
+            title: "Remove Flowchart Logo",
             category: "Design",
             shortcut: None,
         },
@@ -233,12 +227,6 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
-            id: "view.shapes_pane",
-            title: "Toggle Shapes Pane",
-            category: "View",
-            shortcut: None,
-        },
-        CommandSpec {
             id: "app.quit",
             title: "Quit Simpul",
             category: "File",
@@ -264,7 +252,7 @@ impl FlowchartEditor {
             "file.open" => self.action_open(&OpenFlow, window, cx),
             "file.save" => self.action_save_json(&SaveFlow, window, cx),
             "file.save_as" => self.action_save_as(&SaveFlowAs, window, cx),
-            "file.drafts" => self.action_toggle_library(&ToggleLibrary, window, cx),
+            "sheet.add" => self.add_sheet(window, cx),
             "file.export_vsdx" => self.action_export_vsdx(&ExportVsdx, window, cx),
             "file.export_drawio" => self.action_export_drawio(&ExportDrawio, window, cx),
             "file.export_pdf" => self.action_export_pdf(&ExportPdf, window, cx),
@@ -282,8 +270,7 @@ impl FlowchartEditor {
             "design.renumber" => self.action_renumber(&RenumberSteps, window, cx),
             "design.compact" => self.action_compact_grid(&CompactGrid, window, cx),
             "design.replace_logo" => self.action_replace_logo(cx),
-            "design.reset_logo" => self.action_reset_logo(cx),
-            "design.hide_logo" => self.action_hide_logo(cx),
+            "design.remove_logo" => self.action_remove_logo(cx),
             "design.toggle_page_breaks" => self.toggle_page_splitting(window, cx),
             "design.reset_spacing" => {
                 self.apply_edit_and_sync(reset_layout_spacing, window, cx);
@@ -297,10 +284,6 @@ impl FlowchartEditor {
                 cx.notify();
             }
             "view.minimap" => self.action_toggle_minimap(&ToggleMinimap, window, cx),
-            "view.shapes_pane" => {
-                self.update_chrome(|chrome| chrome.shapes_pane.toggle());
-                cx.notify();
-            }
             "app.quit" => self.action_quit(&Quit, window, cx),
             _ => {}
         }
@@ -418,7 +401,7 @@ impl FlowchartEditor {
             return;
         };
         let (next, pasted_ids) = paste_clipboard(self.flow(), &clip, 1);
-        if !pasted_ids.is_empty() && self.history.push(next) {
+        if !pasted_ids.is_empty() && self.history_mut().push(next) {
             self.selected_lane = None;
             self.selection = pasted_ids.into_iter().collect();
             self.reconcile_after_flow_change(Some(window), cx);
@@ -441,7 +424,7 @@ impl FlowchartEditor {
             return;
         }
         let (next, dup_ids) = duplicate_steps(self.flow(), &step_ids);
-        if !dup_ids.is_empty() && self.history.push(next) {
+        if !dup_ids.is_empty() && self.history_mut().push(next) {
             self.selected_lane = None;
             self.selection = dup_ids.into_iter().collect();
             self.reconcile_after_flow_change(Some(window), cx);
@@ -517,19 +500,6 @@ impl FlowchartEditor {
         self.slots
             .get(&COMMAND_PALETTE_SLOT)
             .is_some_and(|st| st.is_open())
-    }
-
-    pub(super) fn action_toggle_library(
-        &mut self,
-        _: &ToggleLibrary,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.slots
-            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-        self.refresh_draft_list();
-        self.update_chrome(|chrome| chrome.toolbar_menu.toggle_library());
-        cx.notify();
     }
 
     pub(super) fn close_popovers(&mut self) {

@@ -4,16 +4,16 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    Point, Rect, Side, StepKind, chain_step, chain_step_same_lane, compact_grid, connect_toward,
-    frame_of, new_flow, remove_items, remove_lane, rename_lane, renumber, set_field, set_label,
-    step_toward, update_step_text,
+    Point, Rect, Side, StepKind, Workbook, chain_step, chain_step_same_lane, compact_grid,
+    connect_toward, frame_of, new_flow, remove_items, remove_lane, rename_lane, renumber,
+    set_document, set_field, set_label, step_toward, update_step_text,
 };
 use gpui::{Context, KeyDownEvent, Window, actions};
 
 use super::FlowchartEditor;
 use super::state::{
     CONTEXT_MENU_SLOT, ContextMenuState, DRAFT_SLOT, DiscardIntent, EditorMode, HoverEvent,
-    InlineEditTarget, PageViewMode, ToolbarMenu,
+    InlineEditTarget, ToolbarMenu,
 };
 
 actions!(
@@ -29,7 +29,6 @@ actions!(
         DeleteSelected,
         StartConnectMode,
         OpenCommandPalette,
-        ToggleLibrary,
         NewFlow,
         OpenFlow,
         SaveFlow,
@@ -60,7 +59,7 @@ impl FlowchartEditor {
         if self.mode.is_editing() {
             return;
         }
-        if self.history.undo() {
+        if self.history_mut().undo() {
             self.reconcile_after_flow_change(Some(window), cx);
             self.sync_inspector_inputs(window, cx);
             cx.notify();
@@ -76,7 +75,7 @@ impl FlowchartEditor {
         if self.mode.is_editing() {
             return;
         }
-        if self.history.redo() {
+        if self.history_mut().redo() {
             self.reconcile_after_flow_change(Some(window), cx);
             self.sync_inspector_inputs(window, cx);
             cx.notify();
@@ -125,19 +124,11 @@ impl FlowchartEditor {
     pub(super) fn execute_new_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_draft_autosave();
         self.close_popovers();
-        self.mode = EditorMode::Idle;
-        let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-        self.selection.clear();
-        self.selected_lane = None;
-        let fresh = new_flow("sop");
-        self.history.reset(fresh.clone());
-        self.clean_snapshot = fresh;
-        self.doc_gen = self.doc_gen.wrapping_add(1);
-        self.current_file = None;
+        let fresh = Workbook::from_single_flow(new_flow("sop"), Some("Page-1".to_owned()));
         self.slots.update(&DRAFT_SLOT, |state| {
             state.active_draft_id = None;
         });
-        self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
+        self.replace_workbook(fresh, None, Some(window), cx);
         self.needs_initial_fit = true;
         self.focus_handle.focus(window, cx);
         self.sync_inspector_inputs(window, cx);
@@ -459,7 +450,7 @@ impl FlowchartEditor {
         let Some(new_id) = maybe_id else {
             return;
         };
-        if self.history.push(next) {
+        if self.history_mut().push(next) {
             self.selected_lane = None;
             self.selection = HashSet::from([new_id.clone()]);
             self.reconcile_after_flow_change(Some(window), cx);
@@ -483,7 +474,7 @@ impl FlowchartEditor {
         let Some(new_id) = maybe_id else {
             return;
         };
-        if self.history.push(next) {
+        if self.history_mut().push(next) {
             self.selected_lane = None;
             self.selection = HashSet::from([new_id.clone()]);
             self.reconcile_after_flow_change(Some(window), cx);
@@ -511,6 +502,27 @@ impl FlowchartEditor {
             target: InlineEditTarget::Step(step_id.to_owned()),
         };
         self.focus_inline_editor(text, window, cx);
+    }
+
+    pub(super) fn begin_inline_document_edit(
+        &mut self,
+        step_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(step) = self.flow().steps.iter().find(|s| s.id == step_id) else {
+            return;
+        };
+        if !step.kind.allows_document() {
+            return;
+        }
+        let doc_text = step.document.clone().unwrap_or_default();
+        self.selected_lane = None;
+        self.selection = HashSet::from([step_id.to_owned()]);
+        self.mode = EditorMode::InlineEditing {
+            target: InlineEditTarget::StepDocument(step_id.to_owned()),
+        };
+        self.focus_inline_editor(doc_text, window, cx);
     }
 
     pub(super) fn begin_inline_lane_edit(
@@ -600,6 +612,14 @@ impl FlowchartEditor {
                         );
                     }
                 }
+                InlineEditTarget::StepDocument(step_id) => {
+                    let doc = (!trimmed.is_empty()).then_some(trimmed);
+                    self.apply_edit_and_sync(
+                        |flow| set_document(flow, &step_id, doc.clone()),
+                        window,
+                        cx,
+                    );
+                }
                 InlineEditTarget::Lane(lane_id) => {
                     if !trimmed.is_empty() {
                         self.apply_edit_and_sync(
@@ -623,6 +643,9 @@ impl FlowchartEditor {
                         window,
                         cx,
                     );
+                }
+                InlineEditTarget::SheetTab(index) => {
+                    self.apply_sheet_rename(index, trimmed, cx);
                 }
             }
         }
@@ -649,7 +672,7 @@ impl FlowchartEditor {
         }
         if explicit_kind.is_none() && step_toward(self.flow(), from_id, side).is_some() {
             let (next, added_line) = connect_toward(self.flow(), from_id, side);
-            if added_line.is_some() && self.history.push(next) {
+            if added_line.is_some() && self.history_mut().push(next) {
                 self.reconcile_after_flow_change(Some(window), cx);
                 self.sync_inspector_inputs(window, cx);
                 cx.notify();

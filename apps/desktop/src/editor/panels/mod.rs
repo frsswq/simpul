@@ -8,23 +8,23 @@ use gpui::{
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     canvas, div, px, rgb, svg,
 };
+use gpui_component::input::Textarea;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
-    ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS,
-    ICON_PLUS, shape_icon_svg, svg_icon,
+    ICON_DOCUMENT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS, ICON_PLUS, shape_icon_svg,
+    svg_icon,
 };
-use super::state::{EditorMode, PageViewMode, PaneVisibility};
+use super::state::{EditorMode, PageViewMode};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
-    CARD_FOREGROUND, CTRL_MD, CTRL_SM, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_MD, ICON_SM,
-    ICON_STENCIL, MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM,
-    RADIUS_XS, SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
-    SIDEBAR_HEADER, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
-    STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_NUMERIC, TYPE_PANE_TITLE, TYPE_RIBBON_ITEM,
-    TYPE_SECTION, font_features_tabular, typeset,
+    CARD_FOREGROUND, CTRL_MD, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL,
+    MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS, RING, SHAPES_RAIL_WIDTH,
+    SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2,
+    SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM, font_features_tabular,
+    typeset,
 };
 
 impl FlowchartEditor {
@@ -69,279 +69,119 @@ impl FlowchartEditor {
         cx.notify();
     }
 
-    /// Render the collapsible Visio-style `Shapes` stencil pane on the left.
-    pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.shapes_pane().is_expanded() {
-            return v_flex()
-                .w(px(SHAPES_RAIL_WIDTH))
-                .h_full()
-                .py(px(SPACE_1_5))
-                .gap(px(SPACE_1))
-                .items_center()
-                .bg(rgb(SIDEBAR))
-                .border_r_1()
-                .border_color(rgb(SIDEBAR_BORDER))
-                .child(
-                    div()
-                        .id("shapes-expand-rail")
-                        .w(px(36.0))
-                        .h(px(28.0))
-                        .rounded(px(RADIUS_XS))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(|window, cx| Tooltip::new("Expand Shapes").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_chrome(|chrome| {
-                                chrome.shapes_pane = PaneVisibility::Expanded;
-                            });
-                            cx.notify();
-                        }))
-                        .child(svg_icon(ICON_CHEVRON_RIGHT, ICON_MD, MUTED_FOREGROUND)),
-                )
-                .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
-                .children(StepKind::STENCIL.into_iter().map(|kind| {
-                    let is_active = self.quick_kind.is_same_shape(kind);
-                    let icon_svg = shape_icon_svg(kind);
-                    let tooltip = kind.label();
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "rail-shape-{kind:?}"
-                        ))))
-                        .w(px(36.0))
-                        .h(px(CTRL_MD))
-                        .rounded(px(RADIUS_SM))
-                        .border_1()
-                        .border_color(rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
-                        .bg(rgb(if is_active { ACCENT } else { SIDEBAR }))
-                        .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
-                        .cursor_grab()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                this.begin_palette_shape_drag(kind, event, window, cx);
-                            }),
-                        )
-                        .child(
-                            svg()
-                                .data(icon_svg.as_bytes())
-                                .size(px(ICON_STENCIL))
-                                .text_color(rgb(if is_active {
-                                    ACCENT_FOREGROUND
-                                } else {
-                                    SIDEBAR_FOREGROUND
-                                })),
-                        )
-                }))
-                .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
-                .child(
-                    div()
-                        .id("rail-swimlane")
-                        .w(px(36.0))
-                        .h(px(CTRL_MD))
-                        .rounded(px(RADIUS_SM))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .cursor_grab()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Swimlane (drag between lanes or click to insert)")
-                                .build(window, cx)
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.begin_palette_lane_drag(event, window, cx);
-                            }),
-                        )
-                        .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND)),
-                )
-                .into_any_element();
+    fn begin_palette_document_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode.is_editing() {
+            let value = self.inline_editor.read(cx).value().to_string();
+            self.commit_inline_edit(Some(value), window, cx);
         }
+        self.mode = EditorMode::DraggingPaletteDocument {
+            start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
+            target_step: None,
+            cursor_world: None,
+            dragged: false,
+        };
+        cx.notify();
+    }
 
+    /// Render the fixed slim icon stencil rail on the left (no expand toggle).
+    pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
-            .w(px(SHAPES_PANE_WIDTH))
+            .w(px(SHAPES_RAIL_WIDTH))
             .h_full()
+            .py(px(SPACE_2))
+            .gap(px(SPACE_1))
+            .items_center()
             .bg(rgb(SIDEBAR))
             .border_r_1()
             .border_color(rgb(SIDEBAR_BORDER))
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(PANE_HEADER_HEIGHT))
-                    .px(px(SPACE_3))
+            .children(StepKind::STENCIL.into_iter().map(|kind| {
+                let is_active = self.quick_kind.is_same_shape(kind);
+                let icon_svg = shape_icon_svg(kind);
+                let tooltip = kind.label();
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "rail-shape-{kind:?}"
+                    ))))
+                    .w(px(36.0))
+                    .h(px(CTRL_MD))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
+                    .bg(rgb(if is_active { ACCENT } else { SIDEBAR }))
+                    .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
+                    .cursor_grab()
+                    .flex()
                     .items_center()
-                    .justify_between()
-                    .child(typeset(TYPE_PANE_TITLE, "Shapes"))
-                    .child(
-                        div()
-                            .id("shapes-collapse-btn")
-                            .w(px(CTRL_SM))
-                            .h(px(CTRL_SM))
-                            .rounded(px(RADIUS_XS))
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(|window, cx| Tooltip::new("Collapse Shapes").build(window, cx))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.update_chrome(|chrome| {
-                                    chrome.shapes_pane = PaneVisibility::Collapsed;
-                                });
-                                cx.notify();
-                            }))
-                            .child(svg_icon(ICON_CHEVRON_LEFT, ICON_MD, MUTED_FOREGROUND)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(STENCIL_BANNER_HEIGHT))
-                    .px(px(SPACE_3))
-                    .items_center()
-                    .bg(rgb(SIDEBAR_HEADER))
-                    .border_y_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(typeset(TYPE_SECTION, "Basic Flowchart Shapes")),
-            )
-            .child(
-                v_flex().p(px(SPACE_2)).gap(px(SPACE_1_5)).children(
-                    StepKind::STENCIL
-                        .chunks(2)
-                        .enumerate()
-                        .map(|(row_idx, pair)| {
-                            h_flex()
-                                .id(ElementId::Name(SharedString::from(format!(
-                                    "palette-row-{row_idx}"
-                                ))))
-                                .w_full()
-                                .gap(px(SPACE_1_5))
-                                .children(pair.iter().copied().map(|kind| {
-                                    let is_active = self.quick_kind.is_same_shape(kind);
-                                    let icon_svg = shape_icon_svg(kind);
-                                    let tooltip = kind.label();
-                                    div()
-                                        .id(ElementId::Name(SharedString::from(format!(
-                                            "palette-{kind:?}"
-                                        ))))
-                                        .flex_1()
-                                        .h(px(64.0))
-                                        .px(px(SPACE_1_5))
-                                        .py(px(SPACE_1_5))
-                                        .rounded(px(RADIUS_SM))
-                                        .border_1()
-                                        .border_color(rgb(if is_active {
-                                            ACCENT_BORDER
-                                        } else {
-                                            BORDER_SUBTLE
-                                        }))
-                                        .bg(rgb(if is_active { ACCENT } else { CARD }))
-                                        .hover(move |s| {
-                                            s.bg(rgb(if is_active { ACCENT } else { HOVER }))
-                                        })
-                                        .cursor_grab()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(SPACE_1))
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(tooltip).build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, event: &MouseDownEvent, window, cx| {
-                                                    this.begin_palette_shape_drag(
-                                                        kind, event, window, cx,
-                                                    );
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            svg()
-                                                .data(icon_svg.as_bytes())
-                                                .size(px(28.0))
-                                                .text_color(rgb(if is_active {
-                                                    ACCENT_FOREGROUND
-                                                } else {
-                                                    SIDEBAR_FOREGROUND
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(TYPE_RIBBON_ITEM.size))
-                                                .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                                                .font_weight(if is_active {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(rgb(if is_active {
-                                                    ACCENT_FOREGROUND
-                                                } else {
-                                                    SIDEBAR_FOREGROUND
-                                                }))
-                                                .child(kind.label()),
-                                        )
-                                }))
+                    .justify_center()
+                    .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.begin_palette_shape_drag(kind, event, window, cx);
                         }),
-                ),
-            )
+                    )
+                    .child(
+                        svg()
+                            .data(icon_svg.as_bytes())
+                            .size(px(ICON_STENCIL))
+                            .text_color(rgb(if is_active {
+                                ACCENT_FOREGROUND
+                            } else {
+                                SIDEBAR_FOREGROUND
+                            })),
+                    )
+            }))
             .child(
-                h_flex()
-                    .w_full()
-                    .h(px(STENCIL_BANNER_HEIGHT))
-                    .px(px(SPACE_3))
+                div()
+                    .id("rail-document")
+                    .w(px(36.0))
+                    .h(px(CTRL_MD))
+                    .rounded(px(RADIUS_SM))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .cursor_grab()
+                    .flex()
                     .items_center()
-                    .bg(rgb(SIDEBAR_HEADER))
-                    .border_y_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(typeset(TYPE_SECTION, "Cross-Functional Shapes")),
+                    .justify_center()
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Document (drag onto a shape or click with a shape selected)")
+                            .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.begin_palette_document_drag(event, window, cx);
+                        }),
+                    )
+                    .child(svg_icon(ICON_DOCUMENT, 20.0, SIDEBAR_FOREGROUND)),
             )
+            .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
             .child(
-                v_flex().flex_1().p(px(SPACE_2)).gap(px(SPACE_1_5)).child(
-                    div()
-                        .id("palette-swimlane")
-                        .w_full()
-                        .h(px(46.0))
-                        .px(px(SPACE_2_5))
-                        .rounded(px(RADIUS_SM))
-                        .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .bg(rgb(CARD))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .cursor_grab()
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Drag between lanes or click to insert Swimlane")
-                                .build(window, cx)
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                this.begin_palette_lane_drag(event, window, cx);
-                            }),
-                        )
-                        .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND))
-                        .child(
-                            div()
-                                .text_size(px(TYPE_RIBBON_ITEM.size))
-                                .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                                .text_color(rgb(SIDEBAR_FOREGROUND))
-                                .child("Swimlane"),
-                        ),
-                ),
+                div()
+                    .id("rail-swimlane")
+                    .w(px(36.0))
+                    .h(px(CTRL_MD))
+                    .rounded(px(RADIUS_SM))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .cursor_grab()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Swimlane (drag between lanes or click to insert)")
+                            .build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.begin_palette_lane_drag(event, window, cx);
+                        }),
+                    )
+                    .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND)),
             )
             .into_any_element()
     }
@@ -364,42 +204,118 @@ impl FlowchartEditor {
         let thumb_left = (slider_ratio * 84.0) as f32;
         let slider_entity = cx.entity().downgrade();
         let show_minimap = self.show_minimap();
+        let sheet_count = self.sheets.len().max(1);
         let page_count = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE)
             .len()
             .max(1);
         let active_page = self.page_view_mode();
-        let page_indicator = match (page_count, active_page) {
-            (1, _) => "Page 1 of 1".to_owned(),
-            (n, PageViewMode::All) => format!("All ({n} pages)"),
-            (n, PageViewMode::Page(idx)) => format!("Page {} of {n}", (idx + 1).min(n)),
+        let page_indicator = if page_count > 1 {
+            match active_page {
+                PageViewMode::All => format!(
+                    "Sheet {} of {sheet_count} · {page_count} print pages",
+                    self.active_sheet + 1
+                ),
+                PageViewMode::Page(idx) => format!(
+                    "Sheet {} of {sheet_count} · Print Page {} of {page_count}",
+                    self.active_sheet + 1,
+                    (idx + 1).min(page_count)
+                ),
+            }
+        } else {
+            format!("Sheet {} of {sheet_count}", self.active_sheet + 1)
         };
 
+        let editing_tab = self.mode.editing_sheet_tab();
         let mut tabs = h_flex().h_full().items_end().gap(px(SPACE_1));
-        if page_count <= 1 {
-            tabs = tabs.child(page_tab_item(
-                "page-tab-single",
-                "Flowchart".to_owned(),
-                true,
-                cx.listener(|this, _, _, cx| {
-                    this.set_page_view(PageViewMode::All, cx);
-                }),
-            ));
-        } else {
-            tabs = tabs.child(page_tab_item(
-                "page-tab-all",
+        for (idx, sheet) in self.sheets.iter().enumerate() {
+            let is_active = idx == self.active_sheet;
+            if editing_tab == Some(idx) {
+                tabs = tabs.child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "sheet-tab-edit-{idx}"
+                        ))))
+                        .w(px(116.0))
+                        .h(px(23.0))
+                        .px(px(SPACE_1))
+                        .bg(rgb(CARD))
+                        .border_1()
+                        .border_color(rgb(RING))
+                        .rounded(px(RADIUS_XS))
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            Textarea::new(&self.inline_editor)
+                                .appearance(false)
+                                .h_full(),
+                        ),
+                );
+            } else {
+                tabs = tabs.child(sheet_tab_item(
+                    format!("sheet-tab-{idx}"),
+                    sheet.name.clone(),
+                    is_active,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if event.click_count >= 2 {
+                            this.switch_sheet(idx, window, cx);
+                            this.begin_inline_sheet_rename(idx, window, cx);
+                        } else {
+                            this.switch_sheet(idx, window, cx);
+                        }
+                    }),
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_sheet_tab_context_menu(idx, event.position, window, cx);
+                    }),
+                ));
+            }
+        }
+
+        tabs = tabs.child(
+            div()
+                .id("sheet-add-btn")
+                .w(px(22.0))
+                .h(px(21.0))
+                .mb(px(1.0))
+                .rounded(px(RADIUS_XS))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(|window, cx| Tooltip::new("Add Sheet").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.add_sheet(window, cx);
+                }))
+                .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
+        );
+
+        if page_count > 1 {
+            tabs = tabs.child(
+                div()
+                    .w(px(1.0))
+                    .h(px(14.0))
+                    .mx(px(SPACE_1_5))
+                    .mb(px(4.0))
+                    .bg(rgb(BORDER)),
+            );
+            tabs = tabs.child(print_page_chip(
+                "page-view-all",
                 "All".to_owned(),
                 active_page == PageViewMode::All,
                 cx.listener(|this, _, _, cx| {
                     this.set_page_view(PageViewMode::All, cx);
                 }),
             ));
-            for idx in 0..page_count {
-                tabs = tabs.child(page_tab_item(
-                    format!("page-tab-{idx}"),
-                    format!("Page {}", idx + 1),
-                    active_page == PageViewMode::Page(idx),
+            for p_idx in 0..page_count {
+                tabs = tabs.child(print_page_chip(
+                    format!("page-view-{p_idx}"),
+                    format!("p.{}", p_idx + 1),
+                    active_page == PageViewMode::Page(p_idx),
                     cx.listener(move |this, _, _, cx| {
-                        this.set_page_view(PageViewMode::Page(idx), cx);
+                        this.set_page_view(PageViewMode::Page(p_idx), cx);
                     }),
                 ));
             }
@@ -625,11 +541,12 @@ impl FlowchartEditor {
 
 const SPACE_3_5_PX: f32 = crate::theme::SPACE_3_5;
 
-fn page_tab_item(
+fn sheet_tab_item(
     id: impl Into<SharedString>,
     label: String,
     active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_left_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_right_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     v_flex()
         .id(ElementId::Name(id.into()))
@@ -644,7 +561,12 @@ fn page_tab_item(
         .pt(px(3.0))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(if active { CARD } else { HOVER })))
-        .on_click(on_click)
+        .tooltip(|window, cx| {
+            Tooltip::new("Click to switch · Double-click to rename · Right-click for options")
+                .build(window, cx)
+        })
+        .on_mouse_down(MouseButton::Left, on_left_down)
+        .on_mouse_down(MouseButton::Right, on_right_down)
         .child(
             div()
                 .text_size(px(TYPE_RIBBON_ITEM.size))
@@ -667,4 +589,34 @@ fn page_tab_item(
                 .h(px(2.5))
                 .bg(rgb(if active { PRIMARY } else { BACKGROUND })),
         )
+}
+
+fn print_page_chip(
+    id: impl Into<SharedString>,
+    label: String,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(id.into()))
+        .h(px(19.0))
+        .mb(px(2.0))
+        .px(px(SPACE_1_5))
+        .rounded(px(RADIUS_XS))
+        .bg(rgb(if active { ACCENT } else { BACKGROUND }))
+        .border_1()
+        .border_color(rgb(if active { ACCENT_BORDER } else { BORDER_SUBTLE }))
+        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.5))
+        .text_color(rgb(if active {
+            ACCENT_FOREGROUND
+        } else {
+            MUTED_FOREGROUND
+        }))
+        .on_click(on_click)
+        .child(label)
 }

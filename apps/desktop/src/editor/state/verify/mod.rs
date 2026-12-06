@@ -142,7 +142,7 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             step_id: s2.clone(),
         };
 
-        let mut mode = match trial % 8 {
+        let mut mode = match trial % 12 {
             0 => EditorMode::MovingSteps {
                 anchor_id: s1.clone(),
                 step_ids: HashSet::new(),
@@ -182,6 +182,31 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             6 => EditorMode::DraggingZoomSlider {
                 track_left: 900.0,
                 track_width: 90.0,
+            },
+            7 => EditorMode::InlineEditing {
+                target: InlineEditTarget::StepDocument(s2.clone()),
+            },
+            8 => EditorMode::DraggingPaletteDocument {
+                start_screen: Point::ZERO,
+                target_step: Some(s2.clone()),
+                cursor_world: Some(Point::new(200.0, 120.0)),
+                dragged: true,
+            },
+            9 => EditorMode::ResizingColumnGap {
+                col: 0,
+                start_world_x: 180.0,
+                initial_gap: 80,
+                current_gap: 92,
+                moved: true,
+            },
+            10 => EditorMode::ResizingRowGap {
+                lane_id: l1.clone(),
+                track: 0,
+                is_lane_bottom: false,
+                start_world_y: 160.0,
+                initial_gap: 56,
+                current_gap: 70,
+                moved: true,
             },
             _ => EditorMode::ReorderingLane {
                 lane_id: l1.clone(),
@@ -384,6 +409,26 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         "PageBreak context menu unexpectedly closed on reconcile",
     )?;
 
+    let mut ctx_doc = ContextMenuState::Open {
+        screen_pos: Point::new(100.0, 100.0),
+        target: ContextMenuTarget::StepDocument("gone".to_owned()),
+    };
+    ctx_doc.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        !ctx_doc.is_open(),
+        "stale StepDocument context menu did not close on reconcile",
+    )?;
+
+    let mut ctx_sheet = ContextMenuState::Open {
+        screen_pos: Point::new(200.0, 700.0),
+        target: ContextMenuTarget::SheetTab { index: 0 },
+    };
+    ctx_sheet.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        ctx_sheet.is_open(),
+        "SheetTab context menu unexpectedly closed on reconcile",
+    )?;
+
     for _ in 0..100 {
         let mut pv = if rng.bool() {
             PageViewMode::All
@@ -411,15 +456,10 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         tm == ToolbarMenu::Export,
         "toggle_export did not open Export",
     )?;
-    tm.toggle_library();
-    check(
-        tm == ToolbarMenu::Library,
-        "toggle_library did not switch from Export to Library",
-    )?;
     tm.toggle(ToolbarMenu::FontFamily);
     check(
         tm == ToolbarMenu::FontFamily,
-        "toggle did not switch from Library to FontFamily",
+        "toggle did not switch from Export to FontFamily",
     )?;
     tm.toggle(ToolbarMenu::FontFamily);
     check(

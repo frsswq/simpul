@@ -16,24 +16,30 @@ use crate::style::PX_PER_INCH;
 
 pub(super) const LOGO_MEDIA_PATH: &str = "visio/media/image1.png";
 pub(super) const LOGO_REL_ID: &str = "rIdLogo";
-const PAGE1_RELS_PATH: &str = "visio/pages/_rels/page1.xml.rels";
 const IMAGE_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 
-/// Embed `png_base64` as `visio/media/image1.png`, register the `png` MIME type in
-/// `[Content_Types].xml`, and wire `rIdLogo` in `visio/pages/_rels/page1.xml.rels`.
-pub(super) fn embed_logo_png(parts: &mut Parts, png_base64: &str) -> Result<bool, VsdxError> {
+/// Embed `png_base64` as `visio/media/image{page_num}.png`, register the `png` MIME type in
+/// `[Content_Types].xml`, and wire `rIdLogo` in `visio/pages/_rels/page{page_num}.xml.rels`.
+pub(super) fn embed_logo_png_for_page(
+    parts: &mut Parts,
+    page_num: usize,
+    png_base64: &str,
+) -> Result<bool, VsdxError> {
     let Some((png_bytes, _, _)) = decode_logo_png_base64(png_base64) else {
         return Ok(false);
     };
-    parts.insert(LOGO_MEDIA_PATH.to_owned(), png_bytes);
+    let media_path = format!("visio/media/image{page_num}.png");
+    let rels_path = format!("visio/pages/_rels/page{page_num}.xml.rels");
+    let rel_target = format!("../media/image{page_num}.png");
+    parts.insert(media_path, png_bytes);
 
     let ct_xml = part_text(parts, "[Content_Types].xml")?;
     let updated_ct = ensure_png_content_type(&ct_xml)?;
     parts.insert("[Content_Types].xml".to_owned(), updated_ct);
 
-    let rels_xml = build_page1_rels_xml()?;
-    parts.insert(PAGE1_RELS_PATH.to_owned(), rels_xml);
+    let rels_xml = build_page_rels_xml(&rel_target)?;
+    parts.insert(rels_path, rels_xml);
     Ok(true)
 }
 
@@ -102,30 +108,54 @@ pub(super) fn write_foreign_logo_shape(
     Ok(())
 }
 
-/// Reconstruct `Flow::logo` when reading a `.vsdx` package back into `Flow`.
+/// Reconstruct `Flow::logo` when reading a specific `.vsdx` page (`page_path`) back into `Flow`.
 pub(super) fn extract_logo_from_vsdx(
     resolved: &[ResolvedShape<'_>],
     parts: &Parts,
+    page_path: &str,
 ) -> Option<FlowLogo> {
-    let has_logo_box = resolved
-        .iter()
-        .any(|s| s.raw.props.get("SimpulRole").map(String::as_str) == Some("logo"));
     let has_logo_image = resolved
         .iter()
         .any(|s| s.raw.props.get("SimpulRole").map(String::as_str) == Some("logo-image"));
 
-    if has_logo_image
-        && let Some(png_bytes) = parts.get(LOGO_MEDIA_PATH)
-        && let Some((width, height)) = png_dimensions(png_bytes)
-    {
-        return Some(FlowLogo::Png {
-            width,
-            height,
-            data_base64: STANDARD.encode(png_bytes),
-        });
+    if has_logo_image {
+        let media_path =
+            resolve_page_logo_media(parts, page_path).unwrap_or_else(|| LOGO_MEDIA_PATH.to_owned());
+        if let Some(png_bytes) = parts.get(&media_path)
+            && let Some((width, height)) = png_dimensions(png_bytes)
+        {
+            return Some(FlowLogo::Png {
+                width,
+                height,
+                data_base64: STANDARD.encode(png_bytes),
+            });
+        }
     }
-    if has_logo_box && !has_logo_image {
-        return Some(FlowLogo::Hidden);
+    None
+}
+
+fn resolve_page_logo_media(parts: &Parts, page_path: &str) -> Option<String> {
+    let file_name = page_path.rsplit('/').next()?;
+    let rels_path = format!("visio/pages/_rels/{file_name}.rels");
+    let rels_xml = part_text(parts, &rels_path).ok()?;
+    let mut reader = Reader::from_str(&rels_xml);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"Relationship" => {
+                if attr_string(&e, b"Id").as_deref() == Some(LOGO_REL_ID)
+                    && let Some(target) = attr_string(&e, b"Target")
+                {
+                    let trimmed = target.trim_start_matches("../").trim_start_matches('/');
+                    return Some(if trimmed.starts_with("visio/") {
+                        trimmed.to_owned()
+                    } else {
+                        format!("visio/{trimmed}")
+                    });
+                }
+            }
+            _ => {}
+        }
     }
     None
 }
@@ -169,7 +199,7 @@ fn ensure_png_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
     Ok(writer.into_inner().into_inner())
 }
 
-fn build_page1_rels_xml() -> Result<Vec<u8>, VsdxError> {
+fn build_page_rels_xml(target: &str) -> Result<Vec<u8>, VsdxError> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.write_event(Event::Decl(BytesDecl::new(
         "1.0",
@@ -187,7 +217,7 @@ fn build_page1_rels_xml() -> Result<Vec<u8>, VsdxError> {
                 .with_attributes([
                     ("Id", LOGO_REL_ID),
                     ("Type", IMAGE_REL_TYPE),
-                    ("Target", "../media/image1.png"),
+                    ("Target", target),
                 ])
                 .write_empty()?;
             Ok(())

@@ -38,41 +38,64 @@ pub(super) struct ParsedDiagram {
 }
 
 pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError> {
+    let all = parse_all_diagrams(xml)?;
+    let page_count = all.len().max(1);
+    let mut first = all.into_iter().next().ok_or_else(|| {
+        FlowError::Validation("draw.io file does not contain a diagram or mxGraphModel".to_owned())
+    })?;
+    first.page_count = page_count;
+    Ok(first)
+}
+
+pub(super) fn parse_all_diagrams(xml: &str) -> Result<Vec<ParsedDiagram>, FlowError> {
     let mut reader = Reader::from_str(xml);
-    let mut in_first_diagram = false;
-    let mut saw_diagram = false;
-    let mut saw_graph_model = false;
-    let mut diagram_count = 0usize;
-    let mut diagram_id = String::new();
-    let mut diagram_name = String::new();
-    let mut encoded_payload = String::new();
+    let mut saw_any_diagram = false;
+    let mut in_diagram = false;
+    let mut current_id = String::new();
+    let mut current_name = String::new();
+    let mut current_start_pos: usize = 0;
+    let mut current_has_model = false;
+    let mut current_payload = String::new();
+    let mut raw_diagrams: Vec<(String, String, String)> = Vec::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) if e.name().as_ref() == b"diagram" => {
-                diagram_count += 1;
-                if !saw_diagram {
-                    saw_diagram = true;
-                    in_first_diagram = true;
-                    diagram_id = attr_str(&e, b"id").unwrap_or_default();
-                    diagram_name = attr_str(&e, b"name").unwrap_or_default();
+                saw_any_diagram = true;
+                in_diagram = true;
+                current_id = attr_str(&e, b"id").unwrap_or_default();
+                current_name = attr_str(&e, b"name").unwrap_or_default();
+                current_start_pos = reader.buffer_position() as usize;
+                current_has_model = false;
+                current_payload.clear();
+            }
+            Ok(Event::Start(e)) if in_diagram && e.name().as_ref() == b"mxGraphModel" => {
+                current_has_model = true;
+            }
+            Ok(Event::End(e)) if in_diagram && e.name().as_ref() == b"diagram" => {
+                let end_pos = (reader.buffer_position() as usize).min(xml.len());
+                let model_xml = if current_has_model {
+                    let start = current_start_pos.min(end_pos);
+                    xml[start..end_pos].to_owned()
+                } else if !current_payload.trim().is_empty() {
+                    decompress_diagram_payload(current_payload.trim())?
+                } else {
+                    String::new()
+                };
+                if !model_xml.is_empty() {
+                    raw_diagrams.push((
+                        std::mem::take(&mut current_id),
+                        std::mem::take(&mut current_name),
+                        model_xml,
+                    ));
                 }
+                in_diagram = false;
+                current_payload.clear();
             }
-            Ok(Event::Empty(e)) if e.name().as_ref() == b"diagram" => {
-                diagram_count += 1;
-            }
-            Ok(Event::Start(e)) if e.name().as_ref() == b"mxGraphModel" => {
-                if in_first_diagram || !saw_diagram {
-                    saw_graph_model = true;
-                }
-            }
-            Ok(Event::End(e)) if in_first_diagram && e.name().as_ref() == b"diagram" => {
-                in_first_diagram = false;
-            }
-            Ok(Event::Text(t)) if in_first_diagram && !saw_graph_model => {
+            Ok(Event::Text(t)) if in_diagram && !current_has_model => {
                 if let Ok(text) = t.decode() {
-                    encoded_payload.push_str(text.trim());
+                    current_payload.push_str(text.trim());
                 }
             }
             Ok(_) => {}
@@ -84,23 +107,38 @@ pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError>
         }
     }
 
-    let model_xml = if saw_graph_model {
-        xml.to_owned()
-    } else if saw_diagram && !encoded_payload.is_empty() {
-        decompress_diagram_payload(&encoded_payload)?
-    } else {
+    if !saw_any_diagram {
+        let cells = parse_cells(xml)?;
+        if cells.is_empty() {
+            return Err(FlowError::Validation(
+                "draw.io file does not contain a diagram or mxGraphModel".to_owned(),
+            ));
+        }
+        return Ok(vec![ParsedDiagram {
+            id: String::new(),
+            name: String::new(),
+            page_count: 1,
+            cells,
+        }]);
+    }
+
+    let page_count = raw_diagrams.len().max(1);
+    let mut parsed = Vec::with_capacity(raw_diagrams.len());
+    for (id, name, model_xml) in raw_diagrams {
+        let cells = parse_cells(&model_xml)?;
+        parsed.push(ParsedDiagram {
+            id,
+            name,
+            page_count,
+            cells,
+        });
+    }
+    if parsed.is_empty() {
         return Err(FlowError::Validation(
             "draw.io file does not contain a diagram or mxGraphModel".to_owned(),
         ));
-    };
-
-    let cells = parse_cells(&model_xml)?;
-    Ok(ParsedDiagram {
-        id: diagram_id,
-        name: diagram_name,
-        page_count: diagram_count.max(1),
-        cells,
-    })
+    }
+    Ok(parsed)
 }
 
 fn decompress_diagram_payload(encoded: &str) -> Result<String, FlowError> {

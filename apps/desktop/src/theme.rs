@@ -45,10 +45,9 @@ pub const FOREGROUND: u32 = 0x1F1E1D;
 pub const CARD: u32 = 0xFFFFFF;
 pub const CARD_FOREGROUND: u32 = 0x1F1E1D;
 
-/// Collapsible side panes (`Shapes` and `Properties`, mirroring `--sidebar`).
+/// Slim left stencil rail (`--sidebar`).
 pub const SIDEBAR: u32 = 0xFAFAFA;
 pub const SIDEBAR_FOREGROUND: u32 = 0x1F1E1D;
-pub const SIDEBAR_HEADER: u32 = 0xF3F2F1;
 pub const SIDEBAR_BORDER: u32 = 0xD2D0CE;
 
 /// Primary brand action surface (`--primary` / `--primary-foreground` / hover).
@@ -126,7 +125,6 @@ pub const SPACE_3_5: f32 = 14.0; // section stack rhythm
 
 /// Control heights (compact desktop density analogous to shadcn `mira` / `nova`).
 pub const CTRL_XS: f32 = 20.0; // status bar icon buttons and zoom +/-
-pub const CTRL_SM: f32 = 24.0; // pane close/collapse buttons
 pub const TOOLBAR_BTN_SIZE: f32 = 28.0; // unified top toolbar icon buttons
 pub const CTRL_MD: f32 = 34.0; // stencil rows and standard list items
 
@@ -139,10 +137,7 @@ pub const ICON_STENCIL: f32 = 22.0; // stencil shape thumbnails
 /// Fixed workspace shell dimensions.
 pub const TOOLBAR_HEIGHT: f32 = 40.0;
 pub const FORMAT_BAR_HEIGHT: f32 = 38.0;
-pub const SHAPES_PANE_WIDTH: f32 = 216.0;
 pub const SHAPES_RAIL_WIDTH: f32 = 48.0;
-pub const PANE_HEADER_HEIGHT: f32 = 36.0;
-pub const STENCIL_BANNER_HEIGHT: f32 = 26.0;
 pub const PAGE_TAB_HEIGHT: f32 = 26.0;
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 
@@ -159,22 +154,6 @@ pub struct TypeStyle {
     pub color: u32,
     pub tabular_nums: bool,
 }
-
-pub const TYPE_PANE_TITLE: TypeStyle = TypeStyle {
-    size: 15.0,
-    line_height: 20.0,
-    weight: FontWeight::SEMIBOLD,
-    color: PRIMARY,
-    tabular_nums: false,
-};
-
-pub const TYPE_SECTION: TypeStyle = TypeStyle {
-    size: 11.5,
-    line_height: 16.0,
-    weight: FontWeight::SEMIBOLD,
-    color: FOREGROUND,
-    tabular_nums: false,
-};
 
 pub const TYPE_LABEL: TypeStyle = TypeStyle {
     size: 11.0,

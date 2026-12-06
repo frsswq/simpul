@@ -7,16 +7,18 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::model::{
-    DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Rect, Side, StepKind, TextStyle, Waypoint,
+    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, Lane, LayoutSpacing, Line,
+    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, LoadedFlow, parse_flow_json};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
+use crate::workbook::{Sheet, Workbook};
 
 use super::media::extract_logo_from_vsdx;
 use super::package::{Parts, extract_solution_xml, part_text, unzip_parts};
-use super::parse::{ParsedPage, parse_first_page};
+use super::parse::{ParsedPage, parse_all_pages, parse_first_page};
 use super::resolve::{
     ResolvedShape, clean_visio_text, compute_frame_offset, extract_group_heading,
     find_callout_target, group_connects, infer_step_kind, is_cff_container, is_connector,
@@ -60,19 +62,64 @@ pub fn read_vsdx_with_info(bytes: &[u8]) -> Result<LoadedFlow, FlowError> {
     Ok(LoadedFlow::from_pages(flow, source_pages))
 }
 
-fn parse_vsdx_text_style(props: &BTreeMap<String, String>) -> TextStyle {
-    let font = props.get("SimpulFont").cloned();
+/// Read every foreground page of a Microsoft Visio `.vsdx` archive into a multi-sheet [`Workbook`].
+pub fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
+    let parts = unzip_parts(bytes)
+        .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
+    let pages = parse_all_pages(&parts)
+        .map_err(|err| FlowError::Validation(format!("could not parse Visio pages: {err}")))?;
+
+    let mut sheets = Vec::with_capacity(pages.len());
+    for (idx, parsed) in pages.into_iter().enumerate() {
+        let raw_name = parsed.page_name.trim().to_owned();
+        let name = if raw_name.is_empty() {
+            format!("Page-{}", idx + 1)
+        } else {
+            raw_name
+        };
+        let mut flow = build_flow_from_page(parsed, &parts)?;
+        if idx == 0
+            && flow.steps.is_empty()
+            && let Ok(doc_xml) = part_text(&parts, "visio/document.xml")
+            && let Ok(Some(encoded)) = extract_solution_xml(&doc_xml)
+            && let Ok(decoded) = STANDARD.decode(encoded.trim().as_bytes())
+            && let Ok(json) = String::from_utf8(decoded)
+            && let Ok(fallback) = parse_flow_json(&json)
+        {
+            flow = fallback;
+        }
+        sheets.push(Sheet {
+            id: format!("sheet-{}", idx + 1),
+            name,
+            flow,
+        });
+    }
+
+    let wb = Workbook {
+        sheets,
+        active_sheet: 0,
+    };
+    wb.check_invariants().map_err(FlowError::Validation)?;
+    Ok(wb)
+}
+
+fn parse_vsdx_text_style_with_prefix(props: &BTreeMap<String, String>, prefix: &str) -> TextStyle {
+    let font = props.get(&format!("{prefix}Font")).cloned();
     let size = props
-        .get("SimpulFontSize")
+        .get(&format!("{prefix}FontSize"))
         .and_then(|s| s.trim().parse::<u16>().ok());
-    let bold = props
-        .get("SimpulBold")
-        .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+    let bold = props.get(&format!("{prefix}Bold")).and_then(|s| {
+        match s.trim().to_ascii_lowercase().as_str() {
             "1" | "true" => Some(true),
             "0" | "false" => Some(false),
             _ => None,
-        });
+        }
+    });
     TextStyle { font, size, bold }.sanitized()
+}
+
+fn parse_vsdx_text_style(props: &BTreeMap<String, String>) -> TextStyle {
+    parse_vsdx_text_style_with_prefix(props, "Simpul")
 }
 
 fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowError> {
@@ -86,6 +133,9 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
     let mut template_id = "sop".to_owned();
     let mut page_breaks: Option<Vec<u16>> = None;
     let mut spacing = LayoutSpacing::default();
+    let mut logo_scale_pct: Option<u16> = None;
+    let mut title_style = TextStyle::default();
+    let mut code_style = TextStyle::default();
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_sheets: HashSet<usize> = HashSet::new();
     let mut ordered_lane_sheets: Vec<usize> = Vec::new();
@@ -118,6 +168,19 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             {
                 spacing.vertical = Some(v);
             }
+            if let Some(raw_cg) = shape.raw.props.get("SimpulColGaps") {
+                spacing.col_gaps = LayoutSpacing::decode_col_gaps(raw_cg);
+            }
+            if let Some(raw_rg) = shape.raw.props.get("SimpulRowGaps") {
+                spacing.row_gaps = LayoutSpacing::decode_row_gaps(raw_rg);
+            }
+            if let Some(raw_ls) = shape.raw.props.get("SimpulLogoScale")
+                && let Ok(ls) = raw_ls.trim().parse::<u16>()
+            {
+                logo_scale_pct = Some(ls.clamp(MIN_LOGO_SCALE_PCT, MAX_LOGO_SCALE_PCT))
+                    .filter(|&v| v != DEFAULT_LOGO_SCALE_PCT);
+            }
+            title_style = parse_vsdx_text_style_with_prefix(&shape.raw.props, "SimpulTitle");
             for (k, v) in &shape.raw.props {
                 if let Some(field_key) = k.strip_prefix("SimpulField_") {
                     fields.insert(field_key.to_owned(), v.clone());
@@ -137,6 +200,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         } else if is_structural_chrome(shape) {
             chrome_sheets.insert(shape.raw.id);
             if shape.raw.props.get("SimpulRole").map(String::as_str) == Some("code") {
+                code_style = parse_vsdx_text_style(&shape.raw.props);
                 let code_txt = clean_visio_text(&shape.raw.text);
                 fields.insert("code".to_owned(), code_txt);
             }
@@ -482,12 +546,15 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         });
     }
 
-    let logo = extract_logo_from_vsdx(&resolved, parts);
+    let logo = extract_logo_from_vsdx(&resolved, parts, &page.page_path);
     let flow = Flow {
         id: flow_id,
         template: template_id,
         fields,
         logo,
+        logo_scale_pct,
+        title_style,
+        code_style,
         page_breaks,
         spacing: spacing.sanitized(),
         lanes,

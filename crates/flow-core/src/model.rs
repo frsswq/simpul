@@ -3,12 +3,16 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::style::{
-    DEFAULT_HORIZONTAL_SPACING, DEFAULT_VERTICAL_SPACING, FONT_PRESETS, FONT_SIZE_PRESETS,
-    LayoutSpacing, MAX_FONT_SIZE, MAX_HORIZONTAL_SPACING, MAX_VERTICAL_SPACING, MIN_FONT_SIZE,
-    MIN_HORIZONTAL_SPACING, MIN_VERTICAL_SPACING, SPACING_PRESETS, TextStyle,
+use crate::style::{
+    CODE_FONT_SIZE, FONT, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE, TITLE_FONT,
+    TITLE_FONT_SIZE,
 };
-use crate::style::{FONT, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE};
+pub use crate::style::{
+    DEFAULT_HORIZONTAL_SPACING, DEFAULT_LOGO_SCALE_PCT, DEFAULT_VERTICAL_SPACING, FONT_PRESETS,
+    FONT_SIZE_PRESETS, LOGO_SCALE_STEP_PCT, LayoutSpacing, MAX_FONT_SIZE, MAX_HORIZONTAL_SPACING,
+    MAX_LOGO_SCALE_PCT, MAX_VERTICAL_SPACING, MIN_FONT_SIZE, MIN_HORIZONTAL_SPACING,
+    MIN_LOGO_SCALE_PCT, MIN_VERTICAL_SPACING, TextStyle,
+};
 
 /// Side of a step where a line end attaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -481,11 +485,20 @@ pub struct Flow {
     /// Optional custom or hidden logo overriding the template brand mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<FlowLogo>,
+    /// Optional brand logo scale percentage (`MIN_LOGO_SCALE_PCT..=MAX_LOGO_SCALE_PCT`, default `100`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_scale_pct: Option<u16>,
+    /// Optional header title typography override (defaults to Georgia 18 px bold).
+    #[serde(default, skip_serializing_if = "TextStyle::is_default")]
+    pub title_style: TextStyle,
+    /// Optional header code typography override (defaults to Georgia 17 px bold).
+    #[serde(default, skip_serializing_if = "TextStyle::is_default")]
+    pub code_style: TextStyle,
     /// Optional explicit manual page-break column indices (`None` or `Some(vec![])` = page
     /// splitting OFF / single canvas; `Some(cols)` = strictly increasing column indices `> 0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_breaks: Option<Vec<u16>>,
-    /// Optional diagram-level horizontal and vertical margin/spacing overrides.
+    /// Optional diagram-level and per-column/per-row horizontal and vertical margin/spacing overrides.
     #[serde(default, skip_serializing_if = "LayoutSpacing::is_default")]
     pub spacing: LayoutSpacing,
     pub lanes: Vec<Lane>,
@@ -494,8 +507,52 @@ pub struct Flow {
 }
 
 impl Flow {
+    pub const fn effective_logo_scale_pct(&self) -> u16 {
+        match self.logo_scale_pct {
+            Some(pct) => pct,
+            None => DEFAULT_LOGO_SCALE_PCT,
+        }
+    }
+
+    pub fn effective_logo_scale(&self) -> f64 {
+        f64::from(self.effective_logo_scale_pct()) / 100.0
+    }
+
+    pub fn effective_title_font(&self) -> &str {
+        self.title_style.font.as_deref().unwrap_or(TITLE_FONT)
+    }
+
+    pub fn effective_title_font_size(&self) -> f64 {
+        self.title_style.size.map_or(TITLE_FONT_SIZE, f64::from)
+    }
+
+    pub fn effective_title_bold(&self) -> bool {
+        self.title_style.bold.unwrap_or(true)
+    }
+
+    pub fn effective_code_font(&self) -> &str {
+        self.code_style.font.as_deref().unwrap_or(TITLE_FONT)
+    }
+
+    pub fn effective_code_font_size(&self) -> f64 {
+        self.code_style.size.map_or(CODE_FONT_SIZE, f64::from)
+    }
+
+    pub fn effective_code_bold(&self) -> bool {
+        self.code_style.bold.unwrap_or(true)
+    }
+
     /// Verify the structural invariants modeled in `specs/FlowDocument.tla` and `specs/StepPolicy.tla`.
     pub fn check_invariants(&self) -> Result<(), String> {
+        if let Some(pct) = self.logo_scale_pct
+            && !(MIN_LOGO_SCALE_PCT..=MAX_LOGO_SCALE_PCT).contains(&pct)
+        {
+            return Err(format!(
+                "ValidLogoScale violated: logo scale {pct}% outside {MIN_LOGO_SCALE_PCT}..={MAX_LOGO_SCALE_PCT}"
+            ));
+        }
+        self.title_style.check_valid("header title")?;
+        self.code_style.check_valid("header code")?;
         if let Some(FlowLogo::Png {
             width,
             height,

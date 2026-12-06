@@ -4,13 +4,14 @@
 //! does, so the cursor shown on hover always matches the action a click starts.
 
 use flow_core::{
-    ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, Side, StepKind, layout_flow, page_break_columns,
+    CELL_HEIGHT, ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, End, Side, StepKind,
+    document_box_rect, document_stack_back_rect, page_break_columns,
 };
 use gpui::{CursorStyle, Pixels, Point as GpuiPoint};
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
-use super::super::state::{EditorMode, PageViewMode};
+use super::super::state::{EditorMode, HoveredGap, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
     hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
@@ -53,6 +54,7 @@ pub(in crate::editor) enum CanvasHit {
         step_id: String,
         side: Side,
     },
+    StepDocument(String),
     Step(String),
     Line(String),
     LaneHeader {
@@ -63,6 +65,14 @@ pub(in crate::editor) enum CanvasHit {
     HeaderTitle,
     HeaderCode,
     PageBreak(u16),
+    ColumnGap {
+        col: u16,
+    },
+    RowGap {
+        lane_id: String,
+        track: u16,
+        is_lane_bottom: bool,
+    },
     Empty,
 }
 
@@ -71,7 +81,7 @@ impl CanvasHit {
     pub(super) fn cursor(&self, connecting_keyboard: bool) -> CursorStyle {
         if connecting_keyboard {
             return match self {
-                Self::Step(_) => CursorStyle::Crosshair,
+                Self::Step(_) | Self::StepDocument(_) => CursorStyle::Crosshair,
                 _ => CursorStyle::Arrow,
             };
         }
@@ -81,8 +91,9 @@ impl CanvasHit {
             | Self::AutoConnectArrow { .. }
             | Self::Line(_)
             | Self::HeaderLogo => CursorStyle::PointingHand,
-            Self::HeaderTitle | Self::HeaderCode => CursorStyle::IBeam,
-            Self::PageBreak(_) => CursorStyle::ResizeLeftRight,
+            Self::HeaderTitle | Self::HeaderCode | Self::StepDocument(_) => CursorStyle::IBeam,
+            Self::PageBreak(_) | Self::ColumnGap { .. } => CursorStyle::ResizeLeftRight,
+            Self::RowGap { .. } => CursorStyle::ResizeUpDown,
             Self::LineSegmentHandle { horizontal, .. } => {
                 if *horizontal {
                     CursorStyle::ResizeUpDown
@@ -112,9 +123,10 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             Some(CursorStyle::Crosshair)
         }
         EditorMode::MarqueeSelect { .. } => Some(CursorStyle::Arrow),
-        EditorMode::DraggingPageBreak { .. } | EditorMode::DraggingZoomSlider { .. } => {
-            Some(CursorStyle::ResizeLeftRight)
-        }
+        EditorMode::DraggingPageBreak { .. }
+        | EditorMode::DraggingZoomSlider { .. }
+        | EditorMode::ResizingColumnGap { .. } => Some(CursorStyle::ResizeLeftRight),
+        EditorMode::ResizingRowGap { .. } => Some(CursorStyle::ResizeUpDown),
         EditorMode::DraggingLineSegment { horizontal, .. } => Some(if *horizontal {
             CursorStyle::ResizeUpDown
         } else {
@@ -134,6 +146,15 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             (true, Some(_)) => Some(CursorStyle::DragCopy),
             (true, None) => Some(CursorStyle::OperationNotAllowed),
         },
+        EditorMode::DraggingPaletteDocument {
+            target_step,
+            dragged,
+            ..
+        } => match (dragged, target_step) {
+            (false, _) => None,
+            (true, Some(_)) => Some(CursorStyle::DragCopy),
+            (true, None) => Some(CursorStyle::OperationNotAllowed),
+        },
     }
 }
 
@@ -146,12 +167,13 @@ impl FlowchartEditor {
 
         let world_pt = self.screen_to_world(screen);
         let flow = self.flow();
-        let layout = layout_flow(flow);
+        let cached = self.cached_full_layout();
+        let layout = &*cached.layout;
         let zoom = self.camera.zoom;
 
         // In keyboard connect mode (`C`), only target steps matter.
         if matches!(self.mode, EditorMode::ConnectingFromStep { .. }) {
-            if let Some(step) = hit_step(flow, &layout, world_pt) {
+            if let Some(step) = hit_step(flow, layout, world_pt) {
                 return CanvasHit::Step(step.id.clone());
             }
             return CanvasHit::Empty;
@@ -162,7 +184,7 @@ impl FlowchartEditor {
             && let Some(step_rect) = layout.step_rect(hovered_id)
         {
             for side in Side::ALL {
-                if is_side_occupied(flow, &layout, hovered_id, side) {
+                if is_side_occupied(flow, layout, hovered_id, side) {
                     continue;
                 }
                 let has_same_lane = has_adjacent_lane(flow, hovered_id, side);
@@ -230,14 +252,27 @@ impl FlowchartEditor {
             }
         }
 
-        // 4-6. Shapes, connectors, and swimlane headers.
-        if let Some(step) = hit_step(flow, &layout, world_pt) {
+        // 4-6. Attached document callouts, shapes, connectors, and swimlane headers.
+        for step in flow.steps.iter().rev() {
+            if step.kind.allows_document()
+                && step.document.is_some()
+                && let Some(rect) = layout.step_rect(&step.id)
+            {
+                let in_front = document_box_rect(rect).contains(world_pt);
+                let in_back = step.document_style == DocumentStyle::Multiple
+                    && document_stack_back_rect(rect).contains(world_pt);
+                if in_front || in_back {
+                    return CanvasHit::StepDocument(step.id.clone());
+                }
+            }
+        }
+        if let Some(step) = hit_step(flow, layout, world_pt) {
             return CanvasHit::Step(step.id.clone());
         }
-        if let Some(line_id) = hit_line(flow, &layout, world_pt, zoom) {
+        if let Some(line_id) = hit_line(flow, layout, world_pt, zoom) {
             return CanvasHit::Line(line_id);
         }
-        if let Some((lane_id, index)) = hit_lane_header(&layout, world_pt) {
+        if let Some((lane_id, index)) = hit_lane_header(layout, world_pt) {
             return CanvasHit::LaneHeader { lane_id, index };
         }
         if layout.frame.logo.contains(world_pt) {
@@ -276,24 +311,85 @@ impl FlowchartEditor {
                     }
                 }
             }
+
+            // Direct drag-to-resize gap handles in empty swimlane body corridors.
+            let body_left = first_lane.header.right();
+            let body_right = first_lane.rect.right();
+            if world_pt.x >= body_left && world_pt.x <= body_right {
+                let border_tol = (6.0 / zoom).clamp(4.0, 10.0);
+                for lane in &layout.lanes {
+                    if (world_pt.y - lane.rect.bottom()).abs() <= border_tol {
+                        let last_track = lane.track_ys.len().saturating_sub(1) as u16;
+                        return CanvasHit::RowGap {
+                            lane_id: lane.id.clone(),
+                            track: last_track,
+                            is_lane_bottom: true,
+                        };
+                    }
+                    if world_pt.y >= lane.rect.y && world_pt.y <= lane.rect.bottom() {
+                        for t in 0..lane.track_ys.len().saturating_sub(1) {
+                            let gap_top = lane.track_ys[t] + CELL_HEIGHT + 6.0;
+                            let gap_bot = lane.track_ys[t + 1] - 6.0;
+                            if gap_bot > gap_top && world_pt.y >= gap_top && world_pt.y <= gap_bot {
+                                return CanvasHit::RowGap {
+                                    lane_id: lane.id.clone(),
+                                    track: t as u16,
+                                    is_lane_bottom: false,
+                                };
+                            }
+                        }
+                    }
+                }
+                if world_pt.y >= top_y && world_pt.y <= bot_y && layout.columns.len() >= 2 {
+                    for c in 0..(layout.columns.len() - 1) {
+                        let gap_left = layout.columns[c].right() + 6.0;
+                        let gap_right = layout.columns[c + 1].x - 6.0;
+                        if gap_right > gap_left && world_pt.x >= gap_left && world_pt.x <= gap_right
+                        {
+                            return CanvasHit::ColumnGap { col: c as u16 };
+                        }
+                    }
+                }
+            }
         }
         CanvasHit::Empty
     }
 
-    /// Recompute the hover cursor for `screen` and redraw only when it changes.
+    /// Recompute the hover cursor (and hovered spacing corridor) for `screen` and redraw on change.
     pub(super) fn refresh_hover_cursor(
         &mut self,
         screen: GpuiPoint<Pixels>,
         cx: &mut gpui::Context<Self>,
     ) {
         let connecting_kb = matches!(self.mode, EditorMode::ConnectingFromStep { .. });
-        let next = HoverCursor(self.hit_canvas(screen).cursor(connecting_kb));
-        let changed = self.slots.update(&HOVER_CURSOR_SLOT, |current| {
+        let hit = self.hit_canvas(screen);
+        let next = HoverCursor(hit.cursor(connecting_kb));
+        let next_logo_hover = matches!(hit, CanvasHit::HeaderLogo);
+        let next_gap = match hit {
+            CanvasHit::ColumnGap { col } => Some(HoveredGap::Column { col }),
+            CanvasHit::RowGap {
+                lane_id,
+                track,
+                is_lane_bottom,
+            } => Some(HoveredGap::Row {
+                lane_id,
+                track,
+                is_lane_bottom,
+            }),
+            _ => None,
+        };
+        let cursor_changed = self.slots.update(&HOVER_CURSOR_SLOT, |current| {
             let changed = *current != next;
             *current = next;
             changed
         });
-        if changed {
+        let chrome_changed = self.update_chrome(|chrome| {
+            let changed = chrome.hovered_gap != next_gap || chrome.hovered_logo != next_logo_hover;
+            chrome.hovered_gap = next_gap;
+            chrome.hovered_logo = next_logo_hover;
+            changed
+        });
+        if cursor_changed || chrome_changed {
             cx.notify();
         }
     }

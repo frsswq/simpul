@@ -8,15 +8,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::logo::decode_logo_png_base64;
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line, Point, Rect, Side, StepKind,
-    TextStyle, Waypoint,
+    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line,
+    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, LoadedFlow};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
+use crate::workbook::{Sheet, Workbook};
 
-use super::parse::{ParsedDiagram, RawCell, parse_first_diagram};
+use super::parse::{ParsedDiagram, RawCell, parse_all_diagrams, parse_first_diagram};
 
 /// Read any draw.io (`.drawio`) diagram natively into a validated strict-grid `Flow`.
 ///
@@ -32,6 +33,46 @@ pub fn read_drawio_with_info(xml: &str) -> Result<LoadedFlow, FlowError> {
     let source_pages = diagram.page_count;
     let flow = build_flow_from_diagram(diagram)?;
     Ok(LoadedFlow::from_pages(flow, source_pages))
+}
+
+/// Read all `<diagram>` tabs of a `.drawio` file into a multi-sheet [`Workbook`].
+pub fn read_workbook_drawio(xml: &str) -> Result<Workbook, FlowError> {
+    let diagrams = parse_all_diagrams(xml)?;
+    let mut sheets = Vec::with_capacity(diagrams.len());
+    let mut used_ids = HashSet::new();
+    for (idx, diagram) in diagrams.into_iter().enumerate() {
+        let raw_name = diagram.name.trim().to_owned();
+        let raw_id = diagram.id.trim().to_owned();
+        let flow = build_flow_from_diagram(diagram)?;
+        let mut id = if raw_id.is_empty() {
+            format!("sheet-{}", idx + 1)
+        } else {
+            raw_id
+        };
+        if !used_ids.insert(id.clone()) {
+            let mut n = idx + 1;
+            loop {
+                let cand = format!("sheet-{n}");
+                if used_ids.insert(cand.clone()) {
+                    id = cand;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        let name = if raw_name.is_empty() {
+            format!("Page-{}", idx + 1)
+        } else {
+            raw_name
+        };
+        sheets.push(Sheet { id, name, flow });
+    }
+    let wb = Workbook {
+        sheets,
+        active_sheet: 0,
+    };
+    wb.check_invariants().map_err(FlowError::Validation)?;
+    Ok(wb)
 }
 
 fn parse_drawio_text_style(style: &HashMap<String, String>) -> TextStyle {
@@ -62,10 +103,11 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     let mut template_id = "sop".to_owned();
     let mut page_breaks: Option<Vec<u16>> = None;
     let mut spacing = LayoutSpacing::default();
+    let mut logo_scale_pct: Option<u16> = None;
+    let mut title_style = TextStyle::default();
+    let mut code_style = TextStyle::default();
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_ids: HashSet<&str> = HashSet::new();
-    let mut saw_logo_box = false;
-    let mut saw_logo_image = false;
     let mut custom_logo: Option<FlowLogo> = None;
 
     for cell in &diagram.cells {
@@ -91,6 +133,19 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 {
                     spacing.vertical = Some(v);
                 }
+                if let Some(raw_cg) = cell.object_attrs.get("simpulColGaps") {
+                    spacing.col_gaps = LayoutSpacing::decode_col_gaps(raw_cg);
+                }
+                if let Some(raw_rg) = cell.object_attrs.get("simpulRowGaps") {
+                    spacing.row_gaps = LayoutSpacing::decode_row_gaps(raw_rg);
+                }
+                if let Some(raw_ls) = cell.object_attrs.get("simpulLogoScale")
+                    && let Ok(ls) = raw_ls.trim().parse::<u16>()
+                {
+                    logo_scale_pct = Some(ls.clamp(MIN_LOGO_SCALE_PCT, MAX_LOGO_SCALE_PCT))
+                        .filter(|&v| v != DEFAULT_LOGO_SCALE_PCT);
+                }
+                title_style = parse_drawio_text_style(&cell.style);
                 if !cell.value.is_empty() || is_simpul {
                     fields.insert("title".to_owned(), cell.value.clone());
                 }
@@ -103,17 +158,16 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             Some("code") => {
                 chrome_ids.insert(cell.id.as_str());
                 let is_simpul = cell.style.get("simpulRole").map(String::as_str) == Some("code");
+                code_style = parse_drawio_text_style(&cell.style);
                 if !cell.value.is_empty() || is_simpul {
                     fields.insert("code".to_owned(), cell.value.clone());
                 }
             }
-            Some("logo") => {
+            Some("logo" | "document-back") => {
                 chrome_ids.insert(cell.id.as_str());
-                saw_logo_box = true;
             }
             Some("logo-image") => {
                 chrome_ids.insert(cell.id.as_str());
-                saw_logo_image = true;
                 if let Some(img) = cell.style.get("image")
                     && let Some(b64) = img
                         .strip_prefix("data:image/png,")
@@ -126,9 +180,6 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                         data_base64: b64.trim().to_owned(),
                     });
                 }
-            }
-            Some("document-back") => {
-                chrome_ids.insert(cell.id.as_str());
             }
             _ => {
                 if cell.vertex && cell.style.get("shape").map(String::as_str) == Some("image") {
@@ -529,8 +580,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         });
     }
 
-    let logo =
-        custom_logo.or_else(|| (saw_logo_box && !saw_logo_image).then_some(FlowLogo::Hidden));
+    let logo = custom_logo;
 
     let flow = Flow {
         id: if diagram.id.is_empty() {
@@ -541,6 +591,9 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         template: template_id,
         fields,
         logo,
+        logo_scale_pct,
+        title_style,
+        code_style,
         page_breaks,
         spacing: spacing.sanitized(),
         lanes,

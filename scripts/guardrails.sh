@@ -381,9 +381,15 @@ if (( SKIP_CARGO == 0 )); then
             if [[ -n "$png_dir" ]]; then
                 mkdir -p "$png_dir"
             fi
-            for fixture in sample stress; do
+            for fixture in sample stress large large_workbook; do
                 win_vsdx="$(wslpath -w "$tmp_out/${fixture}.vsdx")"
                 ps_args=(-VsdxPath "$win_vsdx" -MinShapes 12 -MinConnects 12)
+                if [[ "$fixture" == "large" || "$fixture" == "large_workbook" ]]; then
+                    ps_args=(-VsdxPath "$win_vsdx" -MinShapes 60 -MinConnects 60)
+                fi
+                if [[ "$fixture" == "large_workbook" ]]; then
+                    ps_args+=(-MinPages 2)
+                fi
                 if [[ -n "$png_dir" ]]; then
                     win_png="$(wslpath -w "$png_dir/${fixture}_visio.png")"
                     ps_args+=(-ExportPngPath "$win_png")
@@ -416,9 +422,9 @@ if (( SKIP_CARGO == 0 )); then
             if [[ -n "$drawio_png_dir" ]]; then
                 mkdir -p "$drawio_png_dir"
             fi
-            for fixture in sample stress; do
+            for fixture in sample stress large; do
                 drawio_args=("$tmp_out/${fixture}.drawio")
-                if [[ "$fixture" == "stress" ]]; then
+                if [[ "$fixture" == "stress" || "$fixture" == "large" ]]; then
                     drawio_args+=(--expect-jump-arc)
                 fi
                 if [[ -n "$drawio_png_dir" ]]; then

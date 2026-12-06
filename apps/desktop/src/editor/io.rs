@@ -3,16 +3,15 @@
 use std::path::{Path, PathBuf};
 
 use flow_core::{
-    Flow, FlowLogo, LoadedFlow, import_logo_bytes, load_flow_bytes_with_info, set_logo,
-    template_for, write_drawio, write_file_atomic, write_flow_json, write_pdf, write_png,
-    write_vsdx,
+    Workbook, import_logo_bytes, load_workbook_bytes, set_logo, set_logo_scale_pct, template_for,
+    write_file_atomic, write_png, write_workbook_drawio, write_workbook_json, write_workbook_pdf,
+    write_workbook_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
 
 use super::state::{
-    DRAFT_SLOT, DiscardIntent, EditorMode, HoverEvent, OpenEffect, OpenEvent, PageViewMode,
-    SaveEffect, SaveEvent, ToolbarMenu,
+    DRAFT_SLOT, DiscardIntent, OpenEffect, OpenEvent, SaveEffect, SaveEvent, ToolbarMenu,
 };
 use super::{
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow, SaveFlowAs,
@@ -45,9 +44,9 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         match std::fs::read(&path) {
-            Ok(bytes) => match load_flow_bytes_with_info(&bytes) {
-                Ok(loaded) => {
-                    self.apply_loaded_flow(path, loaded, Some(window), cx);
+            Ok(bytes) => match load_workbook_bytes(&bytes) {
+                Ok(workbook) => {
+                    self.apply_loaded_workbook(path, workbook, Some(window), cx);
                 }
                 Err(err) => {
                     self.set_status(format!("Could not open flowchart file: {err}"), true, cx);
@@ -104,10 +103,15 @@ impl FlowchartEditor {
                         return;
                     };
                     match std::fs::read(&path) {
-                        Ok(bytes) => match load_flow_bytes_with_info(&bytes) {
-                            Ok(loaded) => {
+                        Ok(bytes) => match load_workbook_bytes(&bytes) {
+                            Ok(workbook) => {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.complete_open_flow(request_id, path.clone(), loaded, cx);
+                                    this.complete_open_workbook(
+                                        request_id,
+                                        path.clone(),
+                                        workbook,
+                                        cx,
+                                    );
                                 });
                             }
                             Err(err) => {
@@ -163,11 +167,11 @@ impl FlowchartEditor {
         }
     }
 
-    fn complete_open_flow(
+    fn complete_open_workbook(
         &mut self,
         request_id: Token,
         path: PathBuf,
-        loaded: LoadedFlow,
+        workbook: Workbook,
         cx: &mut Context<Self>,
     ) {
         let effects = self.open_state.step(
@@ -180,7 +184,7 @@ impl FlowchartEditor {
         for effect in effects {
             match effect {
                 OpenEffect::AcceptLoaded => {
-                    self.apply_loaded_flow(path.clone(), loaded.clone(), None, cx);
+                    self.apply_loaded_workbook(path.clone(), workbook.clone(), None, cx);
                 }
                 OpenEffect::NotifyStaleDoc => {
                     self.set_status(
@@ -197,35 +201,27 @@ impl FlowchartEditor {
         }
     }
 
-    fn apply_loaded_flow(
+    fn apply_loaded_workbook(
         &mut self,
         path: PathBuf,
-        loaded: LoadedFlow,
+        workbook: Workbook,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let count = workbook.sheets.len();
         self.cancel_draft_autosave();
         self.close_popovers();
-        self.mode = EditorMode::Idle;
-        let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-        self.selection.clear();
-        self.selected_lane = None;
-        self.history.reset(loaded.flow.clone());
-        self.clean_snapshot = loaded.flow;
-        self.doc_gen = self.doc_gen.wrapping_add(1);
-        self.current_file = Some(path.clone());
         self.slots.update(&DRAFT_SLOT, |state| {
             state.active_draft_id = None;
         });
-        self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
+        let has_win = window.is_some();
+        self.replace_workbook(workbook, Some(path.clone()), window, cx);
         self.needs_initial_fit = true;
-        if let Some(win) = window {
-            self.sync_inspector_inputs(win, cx);
-        } else {
+        if !has_win {
             self.needs_inspector_sync = true;
         }
-        let status_text = if let Some(warning) = loaded.warnings.first() {
-            format!("Opened {} - {warning}", path.display())
+        let status_text = if count > 1 {
+            format!("Opened {} ({count} sheets)", path.display())
         } else {
             format!("Opened {}", path.display())
         };
@@ -236,10 +232,10 @@ impl FlowchartEditor {
         let Some(existing_path) = self.current_file.clone() else {
             return false;
         };
-        let flow = self.flow().clone();
-        match write_flow_to_path(&flow, &existing_path) {
+        let workbook = self.workbook();
+        match write_workbook_to_path(&workbook, &existing_path) {
             Ok(()) => {
-                self.clean_snapshot = flow;
+                self.clean_workbook = workbook;
                 self.flush_active_draft_sync();
                 self.set_status(format!("Saved {}", existing_path.display()), false, cx);
                 true
@@ -279,7 +275,7 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let flow = self.flow().clone();
+        let workbook = self.workbook();
         let effects = self.save_state.step(
             &mut self.save_seq,
             SaveEvent::Begin {
@@ -293,7 +289,7 @@ impl FlowchartEditor {
             let SaveEffect::PromptForPath(request_id) = effect else {
                 continue;
             };
-            let flow = flow.clone();
+            let workbook = workbook.clone();
             let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
             cx.spawn_in(window, async move |weak, cx| {
                 let Ok(result) = rx.await else {
@@ -309,7 +305,7 @@ impl FlowchartEditor {
                         if path.extension().is_none() {
                             path.set_extension("vsdx");
                         }
-                        match write_flow_to_path(&flow, &path) {
+                        match write_workbook_to_path(&workbook, &path) {
                             Ok(()) => {
                                 let _ = weak.update_in(cx, |this, window, cx| {
                                     let effects = this.save_state.step(
@@ -322,7 +318,7 @@ impl FlowchartEditor {
                                     for eff in effects {
                                         if let SaveEffect::AttachCurrentFile { after_save } = eff {
                                             this.current_file = Some(path.clone());
-                                            this.clean_snapshot = flow.clone();
+                                            this.clean_workbook = workbook.clone();
                                             this.flush_active_draft_sync();
                                             this.set_status(
                                                 format!("Saved {}", path.display()),
@@ -386,7 +382,7 @@ impl FlowchartEditor {
         self.spawn_export_prompt(
             "drawio",
             "draw.io file",
-            |flow| Ok(write_drawio(flow).into_bytes()),
+            |wb| Ok(write_workbook_drawio(wb).into_bytes()),
             cx,
         );
     }
@@ -400,7 +396,7 @@ impl FlowchartEditor {
         self.spawn_export_prompt(
             "vsdx",
             "Visio file",
-            |flow| write_vsdx(flow).map_err(|e| format!("Failed to build Visio archive: {e}")),
+            |wb| write_workbook_vsdx(wb).map_err(|e| format!("Failed to build Visio archive: {e}")),
             cx,
         );
     }
@@ -414,7 +410,7 @@ impl FlowchartEditor {
         self.spawn_export_prompt(
             "pdf",
             "PDF",
-            |flow| write_pdf(flow).map_err(|e| format!("Failed to render PDF: {e}")),
+            |wb| write_workbook_pdf(wb).map_err(|e| format!("Failed to render PDF: {e}")),
             cx,
         );
     }
@@ -428,7 +424,12 @@ impl FlowchartEditor {
         self.spawn_export_prompt(
             "png",
             "PNG",
-            |flow| write_png(flow).map_err(|e| format!("Failed to render PNG: {e}")),
+            |wb| {
+                let flow = wb
+                    .active_flow()
+                    .ok_or_else(|| "Workbook has no active sheet".to_owned())?;
+                write_png(flow).map_err(|e| format!("Failed to render PNG: {e}"))
+            },
             cx,
         );
     }
@@ -437,11 +438,11 @@ impl FlowchartEditor {
         &mut self,
         ext: &'static str,
         label: &'static str,
-        encode: fn(&Flow) -> Result<Vec<u8>, String>,
+        encode: fn(&Workbook) -> Result<Vec<u8>, String>,
         cx: &mut Context<Self>,
     ) {
         self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        let flow = self.flow().clone();
+        let workbook = self.workbook();
         let dir = self.default_dialog_dir();
         let suggested = format!("{}.{ext}", self.suggested_file_stem());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
@@ -454,7 +455,7 @@ impl FlowchartEditor {
                     if path.extension().is_none() {
                         path.set_extension(ext);
                     }
-                    match encode(&flow) {
+                    match encode(&workbook) {
                         Ok(bytes) => match write_file_atomic(&path, &bytes) {
                             Ok(()) => {
                                 let _ = weak.update(cx, |this, cx| {
@@ -533,7 +534,7 @@ impl FlowchartEditor {
                                 return;
                             }
                             let next = set_logo(this.flow(), Some(logo));
-                            if this.history.push(next) {
+                            if this.history_mut().push(next) {
                                 this.reconcile_after_flow_change(None, cx);
                                 this.set_status("Updated flowchart logo.", false, cx);
                             }
@@ -559,21 +560,21 @@ impl FlowchartEditor {
         .detach();
     }
 
-    pub(super) fn action_reset_logo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn action_remove_logo(&mut self, cx: &mut Context<Self>) {
         self.close_popovers();
-        let next = set_logo(self.flow(), None);
-        if self.history.push(next) {
+        let next = set_logo_scale_pct(&set_logo(self.flow(), None), None);
+        if self.history_mut().push(next) {
             self.reconcile_after_flow_change(None, cx);
-            self.set_status("Restored default flowchart logo.", false, cx);
+            self.set_status("Removed flowchart logo.", false, cx);
         }
     }
 
-    pub(super) fn action_hide_logo(&mut self, cx: &mut Context<Self>) {
-        self.close_popovers();
-        let next = set_logo(self.flow(), Some(FlowLogo::Hidden));
-        if self.history.push(next) {
+    pub(super) fn action_set_logo_scale_pct(&mut self, pct: Option<u16>, cx: &mut Context<Self>) {
+        let next = set_logo_scale_pct(self.flow(), pct);
+        if self.history_mut().push(next) {
+            let effective = self.flow().effective_logo_scale_pct();
             self.reconcile_after_flow_change(None, cx);
-            self.set_status("Hidden flowchart logo.", false, cx);
+            self.set_status(format!("Logo size set to {effective}%."), false, cx);
         }
     }
 
@@ -621,22 +622,22 @@ impl FlowchartEditor {
     }
 }
 
-fn write_flow_to_path(flow: &Flow, path: &Path) -> Result<(), String> {
+fn write_workbook_to_path(workbook: &Workbook, path: &Path) -> Result<(), String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("drawio") => {
-            let xml = write_drawio(flow);
+            let xml = write_workbook_drawio(workbook);
             write_file_atomic(path, xml.as_bytes()).map_err(|e| e.to_string())
         }
         Some("json") => {
-            let json = write_flow_json(flow).map_err(|e| e.to_string())?;
+            let json = write_workbook_json(workbook).map_err(|e| e.to_string())?;
             write_file_atomic(path, json.as_bytes()).map_err(|e| e.to_string())
         }
         _ => {
-            let bytes = write_vsdx(flow).map_err(|e| e.to_string())?;
+            let bytes = write_workbook_vsdx(workbook).map_err(|e| e.to_string())?;
             write_file_atomic(path, &bytes).map_err(|e| e.to_string())
         }
     }

@@ -62,6 +62,7 @@ pub(super) struct RawConnect {
 
 pub(super) struct ParsedPage {
     pub page_name: String,
+    pub page_path: String,
     pub page_height_in: f64,
     pub page_count: usize,
     pub masters: HashMap<String, MasterDefaults>,
@@ -70,9 +71,15 @@ pub(super) struct ParsedPage {
 }
 
 pub(super) fn parse_first_page(parts: &Parts) -> Result<ParsedPage, VsdxError> {
-    let (page_name, page_height_in, page_rel_id, page_count) = read_first_page_meta(parts)?;
-    let page_path = resolve_page_path(parts, page_rel_id.as_deref());
-    let page_xml = part_text(parts, &page_path)?;
+    let mut all = parse_all_pages(parts)?;
+    all.drain(..1)
+        .next()
+        .ok_or_else(|| VsdxError::MissingPart("visio/pages/page1.xml".to_owned()))
+}
+
+pub(super) fn parse_all_pages(parts: &Parts) -> Result<Vec<ParsedPage>, VsdxError> {
+    let page_entries = read_all_page_meta(parts)?;
+    let page_count = page_entries.len().max(1);
 
     let mut masters = HashMap::new();
     for info in read_master_list(parts)? {
@@ -99,52 +106,55 @@ pub(super) fn parse_first_page(parts: &Parts) -> Result<ParsedPage, VsdxError> {
         masters.insert(info.id, defaults);
     }
 
-    let (shapes, connects) = parse_page_contents(&page_xml)?;
-    Ok(ParsedPage {
-        page_name,
-        page_height_in,
-        page_count: page_count.max(1),
-        masters,
-        shapes,
-        connects,
-    })
+    let mut parsed_pages = Vec::with_capacity(page_entries.len());
+    for (page_name, page_height_in, page_rel_id) in page_entries {
+        let page_path = resolve_page_path(parts, page_rel_id.as_deref());
+        let page_xml = part_text(parts, &page_path)?;
+        let (shapes, connects) = parse_page_contents(&page_xml)?;
+        parsed_pages.push(ParsedPage {
+            page_name,
+            page_path,
+            page_height_in,
+            page_count,
+            masters: masters.clone(),
+            shapes,
+            connects,
+        });
+    }
+    Ok(parsed_pages)
 }
 
-fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>, usize), VsdxError> {
+fn read_all_page_meta(parts: &Parts) -> Result<Vec<(String, f64, Option<String>)>, VsdxError> {
     let pages_xml = part_text(parts, "visio/pages/pages.xml")?;
     let mut reader = Reader::from_str(&pages_xml);
-    let mut in_first_page = false;
-    let mut saw_first_page = false;
-    let mut foreground_pages = 0usize;
+    let mut entries: Vec<(String, f64, Option<String>)> = Vec::new();
+    let mut in_page = false;
+    let mut is_background = false;
     let mut page_name = String::new();
     let mut height = 8.5;
-    let mut rel_id = None;
+    let mut rel_id: Option<String> = None;
 
     loop {
         match reader.read_event()? {
             Event::Eof => break,
             Event::Start(e) if e.name().as_ref() == b"Page" => {
-                let is_background = attr_string(&e, b"Background").as_deref() == Some("1");
+                is_background = attr_string(&e, b"Background").as_deref() == Some("1");
+                in_page = true;
+                page_name = attr_string(&e, b"Name")
+                    .or_else(|| attr_string(&e, b"NameU"))
+                    .unwrap_or_default();
+                height = 8.5;
+                rel_id = None;
+            }
+            Event::End(e) if in_page && e.name().as_ref() == b"Page" => {
                 if !is_background {
-                    foreground_pages += 1;
+                    entries.push((std::mem::take(&mut page_name), height, rel_id.take()));
                 }
-                if !saw_first_page && !is_background {
-                    saw_first_page = true;
-                    in_first_page = true;
-                    page_name = attr_string(&e, b"Name")
-                        .or_else(|| attr_string(&e, b"NameU"))
-                        .unwrap_or_default();
-                }
+                in_page = false;
             }
-            Event::Empty(e) if e.name().as_ref() == b"Page" => {
-                if attr_string(&e, b"Background").as_deref() != Some("1") {
-                    foreground_pages += 1;
-                }
-            }
-            Event::End(e) if in_first_page && e.name().as_ref() == b"Page" => {
-                in_first_page = false;
-            }
-            Event::Empty(e) | Event::Start(e) if in_first_page && e.name().as_ref() == b"Cell" => {
+            Event::Empty(e) | Event::Start(e)
+                if in_page && !is_background && e.name().as_ref() == b"Cell" =>
+            {
                 if attr_string(&e, b"N").as_deref() == Some("PageHeight")
                     && let Some(v) = attr_f64(&e, b"V")
                 {
@@ -152,7 +162,7 @@ fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>, u
                 }
             }
             Event::Empty(e) | Event::Start(e)
-                if in_first_page && e.name().as_ref() == b"Rel" && rel_id.is_none() =>
+                if in_page && !is_background && e.name().as_ref() == b"Rel" && rel_id.is_none() =>
             {
                 rel_id = attr_string(&e, b"r:id");
             }
@@ -160,7 +170,10 @@ fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>, u
         }
     }
 
-    Ok((page_name, height, rel_id, foreground_pages.max(1)))
+    if entries.is_empty() {
+        entries.push(("Page-1".to_owned(), 8.5, None));
+    }
+    Ok(entries)
 }
 
 fn resolve_page_path(parts: &Parts, rel_id: Option<&str>) -> String {

@@ -39,7 +39,7 @@ use crate::editor::{
     CancelAction, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, NewFlow, OpenCommandPalette,
     OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
-    StartConnectMode, ToggleLibrary, Undo, ZoomFit, ZoomIn, ZoomOut,
+    StartConnectMode, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 pub use crate::editor::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 
@@ -108,7 +108,6 @@ fn register_app_menus(cx: &mut gpui::App) {
         Menu::new("File").items([
             MenuItem::action("New Flowchart", NewFlow),
             MenuItem::action("Open...", OpenFlow),
-            MenuItem::action("Draft Library", ToggleLibrary),
             MenuItem::Separator,
             MenuItem::action("Save", SaveFlow),
             MenuItem::action("Save As...", SaveFlowAs),

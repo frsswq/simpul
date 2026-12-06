@@ -7,10 +7,12 @@ use thiserror::Error;
 
 use crate::edits::compact_lane_tracks;
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line, MAX_LINE_WAYPOINTS, Point, Side,
-    Step, StepKind, TextStyle, Waypoint,
+    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line,
+    MAX_LINE_WAYPOINTS, MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, Side, Step, StepKind,
+    TextStyle, Waypoint,
 };
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
+use crate::workbook::{Workbook, parse_workbook_json};
 
 #[derive(Debug, Error)]
 pub enum FlowError {
@@ -28,6 +30,12 @@ struct WireFlow {
     fields: BTreeMap<String, String>,
     #[serde(default)]
     logo: Option<FlowLogo>,
+    #[serde(default)]
+    logo_scale_pct: Option<u16>,
+    #[serde(default)]
+    title_style: TextStyle,
+    #[serde(default)]
+    code_style: TextStyle,
     #[serde(default)]
     page_breaks: Option<Vec<u16>>,
     #[serde(default)]
@@ -297,11 +305,19 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         });
     }
 
+    let logo_scale_pct = wire
+        .logo_scale_pct
+        .map(|v| v.clamp(MIN_LOGO_SCALE_PCT, MAX_LOGO_SCALE_PCT))
+        .filter(|&v| v != DEFAULT_LOGO_SCALE_PCT);
+
     let flow = Flow {
         id: wire.id,
         template: wire.template,
         fields: wire.fields,
         logo: wire.logo,
+        logo_scale_pct,
+        title_style: wire.title_style.sanitized(),
+        code_style: wire.code_style.sanitized(),
         page_breaks: wire.page_breaks.filter(|b| !b.is_empty()),
         spacing: wire.spacing.sanitized(),
         lanes,
@@ -366,4 +382,19 @@ pub fn load_flow_bytes_with_info(bytes: &[u8]) -> Result<LoadedFlow, FlowError> 
         return crate::export::drawio::read_drawio_with_info(trimmed);
     }
     Ok(LoadedFlow::from_pages(parse_flow_json(trimmed)?, 1))
+}
+
+/// Load a multi-sheet Simpul [`Workbook`] from `.vsdx`, `.drawio`, or `.json` bytes.
+pub fn load_workbook_bytes(bytes: &[u8]) -> Result<Workbook, FlowError> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return crate::export::vsdx::read_workbook_vsdx(bytes);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        FlowError::Validation("file is not valid UTF-8 or Visio archive".to_owned())
+    })?;
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('<') {
+        return crate::export::drawio::read_workbook_drawio(trimmed);
+    }
+    parse_workbook_json(trimmed)
 }

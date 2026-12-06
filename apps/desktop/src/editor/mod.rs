@@ -8,10 +8,12 @@ mod discard;
 mod drafts;
 mod icons;
 mod io;
+mod layout_cache;
 mod palette_ui;
 mod panels;
 mod pointer;
 mod ribbon;
+mod sheets;
 mod state;
 
 use std::collections::HashSet;
@@ -19,10 +21,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, load_flow_bytes_with_info,
-    page_break_columns, sample_flow, set_document, set_layout_spacing, split_flow_pages,
-    update_step_number,
+    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, Workbook, load_workbook_bytes,
+    page_break_columns, sample_flow, set_column_gap, set_document, set_layout_spacing, set_row_gap,
+    split_flow_pages, update_step_number,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -37,21 +39,24 @@ pub use self::actions::{
     CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
     EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette,
     OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
-    StartConnectMode, ToggleLibrary, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
+    StartConnectMode, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use self::commands::default_command_registry;
+use self::layout_cache::LayoutCache;
+use self::sheets::SheetState;
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftAutosaveState,
-    DraftLibraryState, EditorMode, HoverState, OpenFileState, PageViewMode, PaneVisibility,
-    SaveFileState, StatusMessage, ToolbarMenu, reconcile_editor_state,
+    DraftLibraryState, EditorMode, HeaderSelection, HoverState, HoveredGap, OpenFileState,
+    PageViewMode, SaveFileState, StatusMessage, ToolbarMenu, reconcile_editor_state,
 };
 pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
 
 pub struct FlowchartEditor {
-    history: History<Flow>,
-    clean_snapshot: Flow,
+    sheets: Vec<SheetState>,
+    active_sheet: usize,
+    clean_workbook: Workbook,
     doc_gen: u64,
     selection: HashSet<String>,
     selected_lane: Option<String>,
@@ -94,6 +99,7 @@ pub struct FlowchartEditor {
     draft_store: Option<DraftStore>,
     wall_clock_secs: fn() -> u64,
     last_window_title: String,
+    layout_cache: LayoutCache,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,17 +123,18 @@ impl FlowchartEditor {
             .as_ref()
             .and_then(|store| store.list_drafts().ok())
             .unwrap_or_default();
-        let (initial_flow, current_file, active_draft_id, startup_status) = match initial_file {
+        let (initial_workbook, current_file, active_draft_id, startup_status) = match initial_file {
             Some(path) => match std::fs::read(&path) {
-                Ok(bytes) => match load_flow_bytes_with_info(&bytes) {
-                    Ok(loaded) => {
-                        let text = if let Some(warn) = loaded.warnings.first() {
-                            format!("Opened {} - {warn}", path.display())
+                Ok(bytes) => match load_workbook_bytes(&bytes) {
+                    Ok(workbook) => {
+                        let count = workbook.sheets.len();
+                        let text = if count > 1 {
+                            format!("Opened {} ({count} sheets)", path.display())
                         } else {
                             format!("Opened {}", path.display())
                         };
                         (
-                            loaded.flow,
+                            workbook,
                             Some(path),
                             None,
                             Some(StatusMessage {
@@ -137,7 +144,7 @@ impl FlowchartEditor {
                         )
                     }
                     Err(err) => (
-                        sample_flow(),
+                        Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
                         None,
                         None,
                         Some(StatusMessage {
@@ -147,7 +154,7 @@ impl FlowchartEditor {
                     ),
                 },
                 Err(err) => (
-                    sample_flow(),
+                    Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
                     None,
                     None,
                     Some(StatusMessage {
@@ -161,22 +168,43 @@ impl FlowchartEditor {
                     && let Some(latest) = initial_drafts.first()
                     && let Ok(record) = store.load_draft(&latest.id)
                 {
+                    let title = record.meta.title.clone();
+                    let draft_id = record.meta.id.clone();
+                    let path = record.meta.file_path.clone().map(PathBuf::from);
                     (
-                        record.flow,
-                        record.meta.file_path.map(PathBuf::from),
-                        Some(record.meta.id),
+                        record.into_workbook(),
+                        path,
+                        Some(draft_id),
                         Some(StatusMessage {
-                            text: format!("Restored draft \"{}\".", record.meta.title),
+                            text: format!("Restored last session (\"{title}\")."),
                             is_error: false,
                         }),
                     )
                 } else {
-                    (sample_flow(), None, None, None)
+                    (
+                        Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                        None,
+                        None,
+                        None,
+                    )
                 }
             }
-            None => (sample_flow(), None, None, None),
+            None => (
+                Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                None,
+                None,
+                None,
+            ),
         };
-        let clean_snapshot = initial_flow.clone();
+        let clean_workbook = initial_workbook.clone();
+        let active_sheet = initial_workbook
+            .active_sheet
+            .min(initial_workbook.sheets.len().saturating_sub(1));
+        let sheets: Vec<SheetState> = initial_workbook
+            .sheets
+            .into_iter()
+            .map(SheetState::from_sheet)
+            .collect();
         let focus_handle = cx.focus_handle();
 
         let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
@@ -238,7 +266,7 @@ impl FlowchartEditor {
             },
         ));
 
-        // Ribbon horizontal margin/spacing input (commit on Enter or Blur)
+        // Ribbon horizontal margin/spacing input (per-column when a step is selected, else global)
         subscriptions.push(cx.subscribe_in(
             &spacing_h_input,
             window,
@@ -248,13 +276,21 @@ impl FlowchartEditor {
                 {
                     let raw = state.read(cx).value().trim().to_owned();
                     if let Ok(parsed) = raw.parse::<u16>() {
-                        let mut next_spacing = this.flow().spacing;
-                        next_spacing.horizontal = Some(parsed);
-                        this.apply_edit_and_sync(
-                            |f| set_layout_spacing(f, next_spacing),
-                            window,
-                            cx,
-                        );
+                        if let Some(col) = this.selected_spacing_column() {
+                            this.apply_edit_and_sync(
+                                |f| set_column_gap(f, col, Some(parsed)),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            let mut next_spacing = this.flow().spacing.clone();
+                            next_spacing.horizontal = Some(parsed);
+                            this.apply_edit_and_sync(
+                                |f| set_layout_spacing(f, next_spacing.clone()),
+                                window,
+                                cx,
+                            );
+                        }
                     } else {
                         this.sync_inspector_inputs(window, cx);
                     }
@@ -265,7 +301,7 @@ impl FlowchartEditor {
             },
         ));
 
-        // Ribbon vertical margin/spacing input (commit on Enter or Blur)
+        // Ribbon vertical margin/spacing input (per-row/lane when selected, else global)
         subscriptions.push(cx.subscribe_in(
             &spacing_v_input,
             window,
@@ -275,13 +311,21 @@ impl FlowchartEditor {
                 {
                     let raw = state.read(cx).value().trim().to_owned();
                     if let Ok(parsed) = raw.parse::<u16>() {
-                        let mut next_spacing = this.flow().spacing;
-                        next_spacing.vertical = Some(parsed);
-                        this.apply_edit_and_sync(
-                            |f| set_layout_spacing(f, next_spacing),
-                            window,
-                            cx,
-                        );
+                        if let Some((lane_id, track)) = this.selected_spacing_row() {
+                            this.apply_edit_and_sync(
+                                |f| set_row_gap(f, &lane_id, track, Some(parsed)),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            let mut next_spacing = this.flow().spacing.clone();
+                            next_spacing.vertical = Some(parsed);
+                            this.apply_edit_and_sync(
+                                |f| set_layout_spacing(f, next_spacing.clone()),
+                                window,
+                                cx,
+                            );
+                        }
                     } else {
                         this.sync_inspector_inputs(window, cx);
                     }
@@ -372,8 +416,9 @@ impl FlowchartEditor {
         );
 
         let mut editor = Self {
-            history: History::new(initial_flow),
-            clean_snapshot,
+            sheets,
+            active_sheet,
+            clean_workbook,
             doc_gen: 0,
             selection: HashSet::new(),
             selected_lane: None,
@@ -410,6 +455,7 @@ impl FlowchartEditor {
             draft_store,
             wall_clock_secs,
             last_window_title: String::new(),
+            layout_cache: LayoutCache::default(),
             _subscriptions: subscriptions,
         };
 
@@ -418,11 +464,29 @@ impl FlowchartEditor {
     }
 
     fn flow(&self) -> &Flow {
-        self.history.current()
+        self.history().current()
     }
 
     pub(super) fn is_dirty(&self) -> bool {
-        self.flow() != &self.clean_snapshot
+        self.workbook() != self.clean_workbook
+    }
+
+    pub(in crate::editor) fn selected_header(&self) -> Option<HeaderSelection> {
+        self.slots
+            .get(&CHROME_SLOT)
+            .and_then(|chrome| chrome.selected_header)
+    }
+
+    pub(in crate::editor) fn hovered_gap(&self) -> Option<HoveredGap> {
+        self.slots
+            .get(&CHROME_SLOT)
+            .and_then(|chrome| chrome.hovered_gap.clone())
+    }
+
+    pub(in crate::editor) fn hovered_logo(&self) -> bool {
+        self.slots
+            .get(&CHROME_SLOT)
+            .is_some_and(|chrome| chrome.hovered_logo)
     }
 
     /// Return the flow currently shown in the canvas viewport (either full flow or one split page).
@@ -490,12 +554,6 @@ impl FlowchartEditor {
             .map_or(ToolbarMenu::Closed, |chrome| chrome.toolbar_menu)
     }
 
-    fn shapes_pane(&self) -> PaneVisibility {
-        self.slots
-            .get(&CHROME_SLOT)
-            .map_or(PaneVisibility::Collapsed, |chrome| chrome.shapes_pane)
-    }
-
     fn status(&self) -> Option<&StatusMessage> {
         self.slots
             .get(&CHROME_SLOT)
@@ -512,19 +570,19 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         self.doc_gen = self.doc_gen.wrapping_add(1);
-        let flow = self.history.current();
+        let flow = self.history().current().clone();
         debug_assert!(
             flow.check_invariants().is_ok(),
             "Flow invariant violated after edit: {:?}",
             flow.check_invariants()
         );
         debug_assert!(
-            self.history.check_invariants().is_ok(),
+            self.history().check_invariants().is_ok(),
             "History invariant violated after edit: {:?}",
-            self.history.check_invariants()
+            self.history().check_invariants()
         );
         let inline_cancelled = reconcile_editor_state(
-            flow,
+            &flow,
             &mut self.selection,
             &mut self.selected_lane,
             &mut self.mode,
@@ -536,7 +594,7 @@ impl FlowchartEditor {
         self.slots.update(&CONTEXT_MENU_SLOT, |menu| {
             menu.reconcile(&valid_lanes, &valid_steps, &valid_lines);
         });
-        let page_count = split_flow_pages(flow, DEFAULT_MAX_COLS_PER_PAGE).len();
+        let page_count = split_flow_pages(&flow, DEFAULT_MAX_COLS_PER_PAGE).len();
         self.update_chrome(|chrome| chrome.page_view.reconcile(page_count));
         if inline_cancelled && let Some(win) = window {
             self.focus_handle.focus(win, cx);
@@ -552,7 +610,7 @@ impl FlowchartEditor {
     ) {
         let next = edit(self.flow());
         if self
-            .history
+            .history_mut()
             .push_coalesced(group, next, Instant::now(), DEFAULT_COALESCE_WINDOW)
         {
             self.reconcile_after_flow_change(None, cx);
@@ -567,7 +625,7 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         let next = edit(self.flow());
-        if self.history.push(next) {
+        if self.history_mut().push(next) {
             self.reconcile_after_flow_change(Some(window), cx);
             self.sync_inspector_inputs(window, cx);
             cx.notify();
@@ -614,71 +672,6 @@ impl FlowchartEditor {
             .iter()
             .any(|l| l.id == id)
             .then(|| id.to_owned())
-    }
-
-    pub(super) fn sync_inspector_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.syncing_inputs = true;
-
-        let flow = self.flow().clone();
-
-        // Sync Figma-style Font Size input (empty -> "Mixed" placeholder when mixed or unselected).
-        let size_text = self
-            .current_text_summary()
-            .and_then(|s| s.size)
-            .map_or_else(String::new, |sz| sz.to_string());
-        self.font_size_input.update(cx, |s, cx| {
-            if s.value().as_ref() != size_text {
-                s.set_value(size_text, window, cx);
-            }
-        });
-
-        // Sync Horizontal & Vertical Margin Spacing inputs.
-        let h_text = flow.spacing.effective_horizontal().to_string();
-        let v_text = flow.spacing.effective_vertical().to_string();
-        self.spacing_h_input.update(cx, |s, cx| {
-            if s.value().as_ref() != h_text {
-                s.set_value(h_text, window, cx);
-            }
-        });
-        self.spacing_v_input.update(cx, |s, cx| {
-            if s.value().as_ref() != v_text {
-                s.set_value(v_text, window, cx);
-            }
-        });
-
-        if let Some(step_id) = self.single_selected_step_id()
-            && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)
-        {
-            let num = step.number.clone();
-            let doc = step.document.clone().unwrap_or_default();
-            self.step_number_input.update(cx, |s, cx| {
-                if s.value().as_ref() != num {
-                    s.set_value(num, window, cx);
-                }
-            });
-            self.step_doc_input.update(cx, |s, cx| {
-                if s.value().as_ref() != doc {
-                    s.set_value(doc, window, cx);
-                }
-            });
-        }
-
-        // Close contextual ribbon popovers when their selection target is no longer active.
-        let active_menu = self.toolbar_menu();
-        let menu_invalid = match active_menu {
-            ToolbarMenu::FontFamily | ToolbarMenu::FontSize => self.current_text_target().is_none(),
-            ToolbarMenu::DocumentCallout => self.single_selected_step_id().is_none(),
-            ToolbarMenu::ConnectorPorts => self.single_selected_line_id().is_none(),
-            ToolbarMenu::Closed
-            | ToolbarMenu::Export
-            | ToolbarMenu::Library
-            | ToolbarMenu::SpacingPresets => false,
-        };
-        if menu_invalid {
-            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        }
-
-        self.syncing_inputs = false;
     }
 }
 
@@ -727,7 +720,6 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_delete))
             .on_action(cx.listener(Self::action_start_connect))
             .on_action(cx.listener(Self::action_toggle_command_palette))
-            .on_action(cx.listener(Self::action_toggle_library))
             .on_action(cx.listener(Self::action_new))
             .on_action(cx.listener(Self::action_open))
             .on_action(cx.listener(Self::action_save_json))
@@ -772,9 +764,6 @@ impl Render for FlowchartEditor {
             .child(self.render_status_bar(cx));
 
         if let Some(overlay) = self.render_ribbon_menus(cx) {
-            root = root.child(overlay);
-        }
-        if let Some(overlay) = self.render_library_menu(cx) {
             root = root.child(overlay);
         }
         if let Some(overlay) = self.render_context_menu(cx) {
