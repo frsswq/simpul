@@ -560,6 +560,22 @@ impl FlowchartEditor {
                                         cx.notify();
                                     }))
                                     .child(zoom_pct),
+                            )
+                            .child(div().w(px(1.0)).h(px(12.0)).mx(px(SPACE_1)).bg(rgb(BORDER)))
+                            .child(
+                                div()
+                                    .id("status-app-version")
+                                    .flex_shrink_0()
+                                    .px(px(SPACE_1))
+                                    .text_size(px(TYPE_NUMERIC.size))
+                                    .line_height(px(TYPE_NUMERIC.line_height))
+                                    .font_features(font_features_tabular())
+                                    .text_color(rgb(MUTED_FOREGROUND))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new(concat!("Simpul v", env!("CARGO_PKG_VERSION")))
+                                            .build(window, cx)
+                                    })
+                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                             ),
                     ),
             )

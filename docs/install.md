@@ -17,7 +17,7 @@ Do the steps below one time for each new version.
 | Computer | File |
 | --- | --- |
 | Mac (Apple chip or Intel) | `Simpul-<version>-macos-universal.dmg` |
-| Windows | `Simpul-<version>-windows-x64.zip` |
+| Windows | `Simpul-<version>-windows-x64-setup.exe` |
 | Linux | `Simpul-<version>-linux-x64.tar.gz` |
 
 ## macOS
@@ -54,22 +54,27 @@ Do steps 3 to 6 again.
 
 ## Windows
 
-1. Right-click the downloaded `.zip` file and select **Properties**.
-   If you see an **Unblock** checkbox at the bottom, select it and click **OK**.
-2. Right-click the `.zip` file and select **Extract All**.
-3. In the extracted folder, right-click `Install-Simpul.ps1` and select **Run with PowerShell**.
-   The script copies Simpul to your user folder, adds a Start Menu shortcut, and adds Simpul to **Open with** for `.vsdx` and `.drawio` files.
+1. Double-click the downloaded `Simpul-<version>-windows-x64-setup.exe` file.
+2. If Windows shows "Windows protected your PC", click **More info**, then click **Run anyway**.
+3. Follow the Setup wizard to install Simpul.
+   The installer installs Simpul to your user folder (`%LOCALAPPDATA%\Programs\Simpul`), adds a Start Menu shortcut, adds an optional Desktop shortcut, and registers Simpul in **Open with** for `.vsdx` and `.drawio` files.
    It does not need administrator rights.
-4. Open **Simpul** from the Start Menu.
-   If Windows shows "Windows protected your PC", click **More info**, then click **Run anyway**.
+4. Keep **Launch Simpul** selected on the final screen and click **Finish**, or open **Simpul** from the Start Menu.
 
-If PowerShell does not run the script, open PowerShell in the extracted folder and use this command:
+### Set Simpul as the default app for `.vsdx` or `.drawio`
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Install-Simpul.ps1
-```
+1. Right-click a `.vsdx` or `.drawio` file in File Explorer.
+2. Select **Open with** > **Choose another app**.
+3. Select **Simpul** and click **Always**.
 
-You can also run `simpul.exe` directly from the extracted folder without the install script.
+You can also change defaults later in Windows **Settings** > **Apps** > **Default apps** > **Simpul**.
+
+### Update or uninstall
+
+- To update, run the newer `Simpul-<version>-windows-x64-setup.exe` installer.
+  It upgrades your existing installation in place.
+- To uninstall, open Windows **Settings** > **Apps** > **Installed apps**, find **Simpul**, and click **Uninstall**.
+- A standalone portable `simpul-<version>.exe` binary is also available on the Releases page if you prefer not to run the installer.
 
 ## Linux
 

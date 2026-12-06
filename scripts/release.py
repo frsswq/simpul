@@ -382,7 +382,7 @@ def render_release_notes(tag: str, from_tag: str | None) -> str:
     lines.extend(
         [
             "### Downloads",
-            "- **Windows (x64)**: `Simpul-*-windows-x64.zip` (portable + `Install-Simpul.ps1`) or standalone `simpul-*.exe`",
+            "- **Windows (x64)**: `Simpul-*-windows-x64-setup.exe` (installer) or standalone portable `simpul-*.exe`",
             "- **macOS (Apple Silicon & Intel universal)**: `Simpul-*-macos-universal.dmg` or `Simpul-*-macos-universal.zip`",
             "- **Linux (x64)**: `Simpul-*-linux-x64.tar.gz` (includes `install.sh`)",
             "- **Checksums**: `SHA256SUMS.txt`",

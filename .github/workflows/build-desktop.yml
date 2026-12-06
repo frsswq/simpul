@@ -105,8 +105,8 @@ jobs:
           name: simpul-windows-x64
           retention-days: 7
           path: |
+            dist/Simpul-*-windows-x64-setup.exe
             dist/simpul-*.exe
-            dist/Simpul-*-windows-x64.zip
             dist/SHA256SUMS-windows-x64.txt
           if-no-files-found: error
 
