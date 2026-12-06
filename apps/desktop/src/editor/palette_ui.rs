@@ -118,7 +118,7 @@ impl FlowchartEditor {
         let mut list = v_flex()
             .id("command-palette-list")
             .w_full()
-            .max_h(px(340.0))
+            .max_h(px(314.0))
             .overflow_y_scroll()
             .p(px(SPACE_1))
             .gap(px(SPACE_0_5));

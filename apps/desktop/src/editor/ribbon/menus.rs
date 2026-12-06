@@ -451,7 +451,8 @@ impl FlowchartEditor {
         }
         let has_number = shows_number(&step);
         let spacing_reset_w = self.spacing_reset_btn_width();
-        let left_x = SPACE_3
+        let popover_w = 280.0_f32;
+        let raw_left_x = SPACE_3
             + FONT_TRIGGER_W
             + SPACE_1
             + BOLD_BTN_W
@@ -465,14 +466,15 @@ impl FlowchartEditor {
             + 112.0
             + 42.0
             + if has_number { 48.0 } else { 0.0 };
+        let left_x = self.clamp_ribbon_popover_left(raw_left_x, popover_w);
 
-        let mut panel = popover_shell("doc-callout-popover", 244.0)
+        let mut panel = popover_shell("doc-callout-popover", popover_w)
             .top(px(RIBBON_POPOVER_TOP))
             .left(px(left_x))
             .p(px(SPACE_2))
             .gap(px(SPACE_2))
             .child(field_label("Document Callout"))
-            .child(Textarea::new(&self.step_doc_input).small().h(px(76.0)));
+            .child(Textarea::new(&self.step_doc_input).small().h(px(112.0)));
 
         if step.document.is_some() {
             let cur_style = step.document_style;
@@ -536,7 +538,8 @@ impl FlowchartEditor {
             (Some(Side::Left), "L"),
         ];
         let spacing_reset_w = self.spacing_reset_btn_width();
-        let left_x = SPACE_3
+        let popover_w = 228.0_f32;
+        let raw_left_x = SPACE_3
             + FONT_TRIGGER_W
             + SPACE_1
             + BOLD_BTN_W
@@ -548,8 +551,9 @@ impl FlowchartEditor {
             + spacing_reset_w
             + 18.0
             + 138.0;
+        let left_x = self.clamp_ribbon_popover_left(raw_left_x, popover_w);
 
-        let mut panel = popover_shell("connector-ports-popover", 228.0)
+        let mut panel = popover_shell("connector-ports-popover", popover_w)
             .top(px(RIBBON_POPOVER_TOP))
             .left(px(left_x))
             .p(px(SPACE_2))
@@ -611,6 +615,15 @@ impl FlowchartEditor {
         }
 
         Some(panel.into_any_element())
+    }
+
+    fn clamp_ribbon_popover_left(&self, preferred_x: f32, popover_width: f32) -> f32 {
+        let right_edge = f32::from(self.canvas_bounds.right());
+        if right_edge > popover_width + 24.0 {
+            preferred_x.clamp(SPACE_2, (right_edge - popover_width - SPACE_3).max(SPACE_2))
+        } else {
+            preferred_x.max(SPACE_2)
+        }
     }
 
     fn spacing_reset_btn_width(&self) -> f32 {

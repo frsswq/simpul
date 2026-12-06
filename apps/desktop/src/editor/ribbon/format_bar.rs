@@ -50,8 +50,14 @@ impl FlowchartEditor {
         let size_menu_open = active_menu == ToolbarMenu::FontSize;
 
         // 1. Figma-style Font Family dropdown trigger
+        let font_tooltip = if has_target {
+            format!("Font Family: {font_label}")
+        } else {
+            "Select shapes, connectors, or a swimlane to change font".to_owned()
+        };
         let mut font_trigger = h_flex()
             .id("rb-font-family")
+            .flex_shrink_0()
             .w(px(FONT_TRIGGER_W))
             .h(px(RIBBON_CTRL_H))
             .px(px(SPACE_2))
@@ -72,17 +78,11 @@ impl FlowchartEditor {
             .items_center()
             .justify_between()
             .gap(px(SPACE_1))
-            .tooltip(move |window, cx| {
-                Tooltip::new(if has_target {
-                    "Font Family"
-                } else {
-                    "Select shapes, connectors, or a swimlane to change font"
-                })
-                .build(window, cx)
-            })
+            .tooltip(move |window, cx| Tooltip::new(font_tooltip.clone()).build(window, cx))
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()

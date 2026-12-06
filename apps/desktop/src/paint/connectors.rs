@@ -16,13 +16,8 @@ pub(super) fn paint_connector(
     camera: Camera,
     points: &[Point],
     hops: &[Hop],
-    label: Option<&str>,
-    label_font: &str,
-    label_font_size: f64,
-    label_bold: bool,
     selected: bool,
     window: &mut Window,
-    cx: &mut App,
 ) {
     if points.len() < 2 {
         return;
@@ -96,38 +91,6 @@ pub(super) fn paint_connector(
         }
     }
 
-    // Line label along the first segment (Rule C7)
-    if let Some(text) = label
-        && !text.is_empty()
-        && let Some(anchor) = line_label_point(points)
-    {
-        let sp = to_screen(viewport, camera, anchor);
-        let font_size = (label_font_size * camera.zoom).max(7.0) as f32;
-        let pill_w = px((text.len() as f32 * font_size * 0.55 + 10.0).max(20.0));
-        let pill_h = px(font_size * 1.35 + 2.0);
-        let pill = Bounds::new(
-            point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
-            size(pill_w, pill_h),
-        );
-        let weight = if label_bold {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        };
-        window.paint_quad(fill(pill, color_paper()));
-        paint_wrapped_text(
-            pill,
-            text,
-            label_font,
-            font_size,
-            weight,
-            color_ink(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
-    }
-
     // Selected line endpoint handles (reconnect) and segment midpoint handles (manual pathing)
     if selected {
         for handle in line_segment_handles(points) {
@@ -158,6 +121,55 @@ pub(super) fn paint_connector(
             ));
         }
     }
+}
+
+/// Paint a connector's opaque white label pill and multi-line text in a second pass after all
+/// connector strokes so crossing lines never slice through label text.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_connector_label(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    points: &[Point],
+    label: &str,
+    label_font: &str,
+    label_font_size: f64,
+    label_bold: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if label.is_empty() || points.len() < 2 {
+        return;
+    }
+    let Some(anchor) = line_label_point(points) else {
+        return;
+    };
+    let sp = to_screen(viewport, camera, anchor);
+    let font_size = (label_font_size * camera.zoom).max(7.0) as f32;
+    let line_count = label.lines().count().max(1);
+    let max_chars = label.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    let pill_w = px((max_chars as f32 * font_size * 0.60 + 14.0).max(22.0));
+    let pill_h = px(line_count as f32 * font_size * 1.24 + 4.0);
+    let pill = Bounds::new(
+        point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
+        size(pill_w, pill_h),
+    );
+    let weight = if label_bold {
+        FontWeight::BOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    window.paint_quad(fill(pill, color_paper()));
+    paint_wrapped_text(
+        pill,
+        label,
+        label_font,
+        font_size,
+        weight,
+        color_ink(),
+        TextAlign::Center,
+        window,
+        cx,
+    );
 }
 
 pub(super) fn paint_preview_line(

@@ -193,11 +193,14 @@ impl FlowchartEditor {
             Some(s) => (s.text.clone(), MUTED_FOREGROUND),
             None => (String::new(), MUTED_FOREGROUND),
         };
+        let lane_count = self.flow().lanes.len();
+        let step_count = self.flow().steps.len();
+        let line_count = self.flow().lines.len();
         let counts = format!(
-            "{} swimlanes  ·  {} shapes  ·  {} connectors",
-            self.flow().lanes.len(),
-            self.flow().steps.len(),
-            self.flow().lines.len(),
+            "{}  ·  {}  ·  {}",
+            plural_count(lane_count, "swimlane", "swimlanes"),
+            plural_count(step_count, "shape", "shapes"),
+            plural_count(line_count, "connector", "connectors"),
         );
         let zoom_pct = format!("{}%", (self.camera.zoom * 100.0).round() as i32);
         let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0);
@@ -226,16 +229,24 @@ impl FlowchartEditor {
         };
 
         let editing_tab = self.mode.editing_sheet_tab();
-        let mut tabs = h_flex().h_full().items_end().gap(px(SPACE_1));
+        let mut tab_strip = h_flex()
+            .id("sheet-tabs-scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_x_scroll()
+            .items_end()
+            .gap(px(SPACE_1));
         for (idx, sheet) in self.sheets.iter().enumerate() {
             let is_active = idx == self.active_sheet;
             if editing_tab == Some(idx) {
-                tabs = tabs.child(
+                tab_strip = tab_strip.child(
                     div()
                         .id(ElementId::Name(SharedString::from(format!(
                             "sheet-tab-edit-{idx}"
                         ))))
-                        .w(px(116.0))
+                        .flex_shrink_0()
+                        .w(px(124.0))
                         .h(px(23.0))
                         .px(px(SPACE_1))
                         .bg(rgb(CARD))
@@ -254,7 +265,7 @@ impl FlowchartEditor {
                         ),
                 );
             } else {
-                tabs = tabs.child(sheet_tab_item(
+                tab_strip = tab_strip.child(sheet_tab_item(
                     format!("sheet-tab-{idx}"),
                     sheet.name.clone(),
                     is_active,
@@ -273,35 +284,41 @@ impl FlowchartEditor {
             }
         }
 
-        tabs = tabs.child(
-            div()
-                .id("sheet-add-btn")
-                .w(px(22.0))
-                .h(px(21.0))
-                .mb(px(1.0))
-                .rounded(px(RADIUS_XS))
-                .hover(|s| s.bg(rgb(HOVER)))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(|window, cx| Tooltip::new("Add Sheet").build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.add_sheet(window, cx);
-                }))
-                .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
-        );
+        let mut pinned_controls = h_flex()
+            .flex_shrink_0()
+            .h_full()
+            .items_end()
+            .gap(px(SPACE_1))
+            .pl(px(SPACE_1))
+            .child(
+                div()
+                    .id("sheet-add-btn")
+                    .w(px(22.0))
+                    .h(px(21.0))
+                    .mb(px(1.0))
+                    .rounded(px(RADIUS_XS))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(|window, cx| Tooltip::new("Add Sheet").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_sheet(window, cx);
+                    }))
+                    .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
+            );
 
         if page_count > 1 {
-            tabs = tabs.child(
+            pinned_controls = pinned_controls.child(
                 div()
                     .w(px(1.0))
                     .h(px(14.0))
-                    .mx(px(SPACE_1_5))
+                    .mx(px(SPACE_1))
                     .mb(px(4.0))
                     .bg(rgb(BORDER)),
             );
-            tabs = tabs.child(print_page_chip(
+            pinned_controls = pinned_controls.child(print_page_chip(
                 "page-view-all",
                 "All".to_owned(),
                 active_page == PageViewMode::All,
@@ -310,7 +327,7 @@ impl FlowchartEditor {
                 }),
             ));
             for p_idx in 0..page_count {
-                tabs = tabs.child(print_page_chip(
+                pinned_controls = pinned_controls.child(print_page_chip(
                     format!("page-view-{p_idx}"),
                     format!("p.{}", p_idx + 1),
                     active_page == PageViewMode::Page(p_idx),
@@ -321,28 +338,38 @@ impl FlowchartEditor {
             }
         }
 
+        let mut tab_bar_row = h_flex()
+            .w_full()
+            .h(px(PAGE_TAB_HEIGHT))
+            .px(px(SPACE_2_5))
+            .gap(px(SPACE_1))
+            .items_center()
+            .bg(rgb(BACKGROUND))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .child(tab_strip)
+            .child(pinned_controls);
+
+        if !msg_text.is_empty() {
+            tab_bar_row = tab_bar_row.child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(260.0))
+                    .pl(px(SPACE_2))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(TYPE_RIBBON_ITEM.size))
+                    .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                    .text_color(rgb(msg_color))
+                    .child(msg_text),
+            );
+        }
+
         v_flex()
             .w_full()
             .bg(rgb(BACKGROUND))
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(PAGE_TAB_HEIGHT))
-                    .px(px(SPACE_2_5))
-                    .items_center()
-                    .justify_between()
-                    .bg(rgb(BACKGROUND))
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .child(tabs)
-                    .child(
-                        div()
-                            .text_size(px(TYPE_RIBBON_ITEM.size))
-                            .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                            .text_color(rgb(msg_color))
-                            .child(msg_text),
-                    ),
-            )
+            .child(tab_bar_row)
             .child(
                 h_flex()
                     .w_full()
@@ -541,6 +568,14 @@ impl FlowchartEditor {
 
 const SPACE_3_5_PX: f32 = crate::theme::SPACE_3_5;
 
+fn plural_count(n: usize, singular: &str, plural: &str) -> String {
+    if n == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{n} {plural}")
+    }
+}
+
 fn sheet_tab_item(
     id: impl Into<SharedString>,
     label: String,
@@ -548,8 +583,12 @@ fn sheet_tab_item(
     on_left_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_right_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let tooltip_text =
+        format!("{label} · Click to switch · Double-click to rename · Right-click for options");
     v_flex()
         .id(ElementId::Name(id.into()))
+        .flex_shrink_0()
+        .max_w(px(180.0))
         .h(px(23.0))
         .px(px(SPACE_3))
         .bg(rgb(if active { CARD } else { BACKGROUND }))
@@ -561,14 +600,15 @@ fn sheet_tab_item(
         .pt(px(3.0))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(if active { CARD } else { HOVER })))
-        .tooltip(|window, cx| {
-            Tooltip::new("Click to switch · Double-click to rename · Right-click for options")
-                .build(window, cx)
-        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
         .on_mouse_down(MouseButton::Left, on_left_down)
         .on_mouse_down(MouseButton::Right, on_right_down)
         .child(
             div()
+                .w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(TYPE_RIBBON_ITEM.size))
                 .line_height(px(TYPE_RIBBON_ITEM.line_height))
                 .font_weight(if active {

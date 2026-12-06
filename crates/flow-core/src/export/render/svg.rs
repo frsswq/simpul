@@ -6,7 +6,9 @@ use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
     number_box_rect, shows_number,
 };
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, wrap_text_to_width};
+use crate::header_layout::{
+    compute_header_metrics, fit_lane_header_lines, logo_fit_rect_scaled, wrap_text_to_width,
+};
 use crate::hops::{line_hops, svg_path_with_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{
@@ -198,12 +200,30 @@ fn render_frame(
                         )
                     });
             let weight = if bold { "700" } else { "400" };
-            let _ = writeln!(
-                out,
-                r#"<text x="{hx:.2}" y="{hy:.2}" transform="rotate(-90 {hx:.2} {hy:.2})" fill="{INK}" font-family="{}, {FONT_FALLBACK_LANE}" font-size="{size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
-                xml_escape(font),
-                xml_escape(&lane.name)
+            let (lines, fitted_size) = fit_lane_header_lines(
+                &lane.name,
+                (lane.header.height - 14.0).max(24.0),
+                (lane.header.width - 8.0).max(14.0),
+                size,
+                bold,
             );
+            let line_h = fitted_size * 1.15;
+            let total_h = (lines.len().max(1) as f64) * line_h;
+            let start_y = hy - total_h / 2.0 + line_h / 2.0;
+            let _ = write!(
+                out,
+                r#"<text x="{hx:.2}" y="{hy:.2}" transform="rotate(-90 {hx:.2} {hy:.2})" fill="{INK}" font-family="{}, {FONT_FALLBACK_LANE}" font-size="{fitted_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">"#,
+                xml_escape(font),
+            );
+            for (li, line_text) in lines.iter().enumerate() {
+                let ly = start_y + (li as f64) * line_h;
+                let _ = write!(
+                    out,
+                    r#"<tspan x="{hx:.2}" y="{ly:.2}">{}</tspan>"#,
+                    xml_escape(line_text)
+                );
+            }
+            let _ = writeln!(out, "</text>");
         }
 
         // Dashed divider along top of lane body

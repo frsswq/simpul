@@ -41,7 +41,7 @@ use crate::theme::{
 pub(super) const RIBBON_CTRL_H: f32 = 26.0;
 pub(super) const FONT_TRIGGER_W: f32 = 134.0;
 pub(super) const BOLD_BTN_W: f32 = 26.0;
-pub(super) const SIZE_BOX_W: f32 = 54.0;
+pub(super) const SIZE_BOX_W: f32 = 64.0;
 pub(super) const SPACING_BOX_W: f32 = 66.0;
 
 #[derive(Debug, Clone)]

@@ -14,12 +14,12 @@ use flow_core::{
     step_by_id,
 };
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
-    PathBuilder, Pixels, Point as GpuiPoint, SharedString, TextAlign, TextRun, Window, fill, point,
-    px, quad, rgb, rgba, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFeatures, FontStyle,
+    FontWeight, Hsla, PathBuilder, Pixels, Point as GpuiPoint, SharedString, TextAlign, TextRun,
+    Window, fill, point, px, quad, rgb, rgba, size,
 };
 
-use self::connectors::{paint_connector, paint_preview_line};
+use self::connectors::{paint_connector, paint_connector_label, paint_preview_line};
 pub(crate) use self::frame::LogoImageCache;
 pub(crate) use self::frame::{
     BoundedLru, MAX_LOGO_CACHE_ENTRIES, lane_header_svg_spec, quantize_lane_header_extent,
@@ -318,11 +318,27 @@ pub(crate) fn paint_canvas(
             content_camera,
             &paths[index],
             &hops[index],
-            line.label.as_deref(),
+            selected,
+            window,
+        );
+    }
+
+    // 6. Connector label pills in a second pass above all connector strokes
+    for (index, line) in state.flow.lines.iter().enumerate() {
+        let Some(label) = line.label.as_deref() else {
+            continue;
+        };
+        if label.is_empty() || !polyline_intersects(&paths[index], visible_world) {
+            continue;
+        }
+        paint_connector_label(
+            viewport,
+            content_camera,
+            &paths[index],
+            label,
             line.effective_font(),
             line.effective_font_size(),
             line.effective_bold(),
-            selected,
             window,
             cx,
         );
@@ -594,18 +610,23 @@ pub(super) fn paint_wrapped_text(
         .map(|l| l.size(line_height).height)
         .fold(px(0.0), |acc, h| acc + h);
 
-    let mut y = bounds.origin.y + (bounds.size.height - total_height) * 0.5;
-    for line in &lines {
-        let _ = line.paint(
-            point(bounds.origin.x, y),
-            line_height,
-            align,
-            Some(bounds),
-            window,
-            cx,
-        );
-        y += line.size(line_height).height;
-    }
+    // Vertically center when text fits; pin to top and clip strictly to `bounds` when overflowing
+    // so extreme font sizes or long descriptions never bleed across adjacent shapes or swimlanes.
+    let y_offset = ((bounds.size.height - total_height) * 0.5).max(px(0.0));
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let mut y = bounds.origin.y + y_offset;
+        for line in &lines {
+            let _ = line.paint(
+                point(bounds.origin.x, y),
+                line_height,
+                align,
+                Some(bounds),
+                window,
+                cx,
+            );
+            y += line.size(line_height).height;
+        }
+    });
 }
 
 pub(super) fn xml_escape(text: &str) -> String {

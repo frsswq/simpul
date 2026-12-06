@@ -49,7 +49,9 @@ pub use geometry::{
     layout_flow_with_metrics, line_label_point, nearest_side_rect, number_box_rect, shows_number,
     step_by_id, step_visual_bottom_rect, step_visual_right_rect,
 };
-pub use header_layout::{HeaderLayoutMetrics, compute_header_metrics, logo_fit_rect_scaled};
+pub use header_layout::{
+    HeaderLayoutMetrics, compute_header_metrics, fit_lane_header_lines, logo_fit_rect_scaled,
+};
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, line_hops_with_metrics, svg_path_with_hops};
 pub use library::{

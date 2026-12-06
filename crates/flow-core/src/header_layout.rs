@@ -85,7 +85,43 @@ fn push_token_wrapped(
         current.push_str(word);
         return;
     }
-    for ch in word.chars() {
+    // Prefer breaking long hyphenated tokens (e.g. SOP codes like `SOP-FIN-TREASURY-2026-REV14`)
+    // at `-` boundaries before falling back to character-by-character breaks.
+    if word.contains('-') {
+        for segment in word.split_inclusive('-') {
+            if estimate_header_text_width(segment, font_size_px, bold) <= limit {
+                if current.is_empty() {
+                    current.push_str(segment);
+                } else {
+                    let candidate = format!("{current}{segment}");
+                    if estimate_header_text_width(&candidate, font_size_px, bold) <= limit {
+                        current.push_str(segment);
+                    } else {
+                        lines.push(std::mem::take(current));
+                        current.push_str(segment);
+                    }
+                }
+            } else {
+                if !current.is_empty() {
+                    lines.push(std::mem::take(current));
+                }
+                push_chars_wrapped(lines, current, segment, limit, font_size_px, bold);
+            }
+        }
+        return;
+    }
+    push_chars_wrapped(lines, current, word, limit, font_size_px, bold);
+}
+
+fn push_chars_wrapped(
+    lines: &mut Vec<String>,
+    current: &mut String,
+    token: &str,
+    limit: f64,
+    font_size_px: f64,
+    bold: bool,
+) {
+    for ch in token.chars() {
         let mut next = current.clone();
         next.push(ch);
         if !current.is_empty() && estimate_header_text_width(&next, font_size_px, bold) > limit {
@@ -93,6 +129,94 @@ fn push_token_wrapped(
         }
         current.push(ch);
     }
+}
+
+/// Wrap and, if needed, shrink a vertical swimlane header label so long multi-word names wrap
+/// cleanly across lines and unbreakable compound words fit inside `(avail_len x avail_thickness)`
+/// without clipping.
+pub fn fit_lane_header_lines(
+    name: &str,
+    avail_len: f64,
+    avail_thickness: f64,
+    base_font_size: f64,
+    bold: bool,
+) -> (Vec<String>, f64) {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), base_font_size);
+    }
+    let len_limit = avail_len.max(24.0);
+    let thick_limit = avail_thickness.max(12.0);
+    let start_size = if base_font_size.is_finite() {
+        base_font_size.clamp(7.0, 48.0)
+    } else {
+        11.0
+    };
+    let min_size = 7.0_f64.min(start_size);
+
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut size = start_size;
+    loop {
+        let line_h = size * 1.15;
+        let max_lines = (thick_limit / line_h).floor().max(1.0) as usize;
+        if let Some(wrapped) = try_word_wrap(&words, len_limit, max_lines, size, bold) {
+            return (wrapped, size);
+        }
+        if size <= min_size + 0.05 {
+            break;
+        }
+        size = (size - 0.75).max(min_size);
+    }
+
+    let line_h = min_size * 1.15;
+    let max_lines = (thick_limit / line_h).floor().max(1.0) as usize;
+    let mut wrapped = wrap_text_to_width(trimmed, len_limit, min_size, bold);
+    if wrapped.len() > max_lines {
+        wrapped.truncate(max_lines);
+        if let Some(last) = wrapped.last_mut() {
+            while !last.is_empty()
+                && estimate_header_text_width(&format!("{last}..."), min_size, bold) > len_limit
+            {
+                last.pop();
+            }
+            last.push_str("...");
+        }
+    }
+    (wrapped, min_size)
+}
+
+fn try_word_wrap(
+    words: &[&str],
+    limit: f64,
+    max_lines: usize,
+    font_size_px: f64,
+    bold: bool,
+) -> Option<Vec<String>> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for &word in words {
+        if estimate_header_text_width(word, font_size_px, bold) > limit {
+            return None;
+        }
+        if current.is_empty() {
+            current.push_str(word);
+        } else {
+            let candidate = format!("{current} {word}");
+            if estimate_header_text_width(&candidate, font_size_px, bold) <= limit {
+                current = candidate;
+            } else {
+                lines.push(std::mem::take(&mut current));
+                if lines.len() >= max_lines {
+                    return None;
+                }
+                current.push_str(word);
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    (lines.len() <= max_lines).then_some(lines)
 }
 
 /// Format the display text for the header code box, including an optional multi-page badge.

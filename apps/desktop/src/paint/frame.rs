@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use flow_core::{
     FRAME_STROKE, Flow, FlowLogo, Frame, LANE_FONT, LANE_FONT_SIZE, Point, Rect,
-    compute_header_metrics, decode_logo_png_base64, logo_fit_rect_scaled,
+    compute_header_metrics, decode_logo_png_base64, fit_lane_header_lines, logo_fit_rect_scaled,
 };
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Image, ImageFormat,
@@ -557,15 +557,38 @@ fn paint_vertical_lane_header(
     );
     let canon_w = spec.width as f32;
     let canon_h = spec.height as f32;
-    let font_size = f64::from(spec.font_size_centipt) / 100.0;
+    let base_size = f64::from(spec.font_size_centipt) / 100.0;
     let weight = if bold { "700" } else { "400" };
+    let (lines, fitted_size) = fit_lane_header_lines(
+        name,
+        (f64::from(canon_w) - 6.0).max(24.0),
+        (f64::from(canon_h) - 2.0).max(12.0),
+        base_size,
+        bold,
+    );
+    if lines.is_empty() {
+        return;
+    }
+    let cx_pos = canon_w / 2.0;
+    let line_h = fitted_size * 1.15;
+    let total_h = (lines.len() as f64) * line_h;
+    let start_y = f64::from(canon_h) / 2.0 - total_h / 2.0 + line_h / 2.0;
+    let mut tspans = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let ly = start_y + (idx as f64) * line_h;
+        let _ = std::fmt::Write::write_fmt(
+            &mut tspans,
+            format_args!(
+                r#"<tspan x="{cx_pos:.1}" y="{ly:.2}">{}</tspan>"#,
+                xml_escape(line)
+            ),
+        );
+    }
 
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{canon_w:.0}" height="{canon_h:.0}" viewBox="0 0 {canon_w:.0} {canon_h:.0}"><text x="{cx:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{text}</text></svg>"#,
-        cx = canon_w / 2.0,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{canon_w:.0}" height="{canon_h:.0}" viewBox="0 0 {canon_w:.0} {canon_h:.0}"><text x="{cx_pos:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{fitted_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{tspans}</text></svg>"#,
         cy = canon_h / 2.0,
         font_esc = xml_escape(font),
-        text = xml_escape(name),
     );
 
     // Anchor the canonical SVG at (0, 0) with exact quantized integer dimensions so GPUI's
