@@ -509,6 +509,32 @@ pub(super) fn paint_swimlane_overlays(
     }
 }
 
+/// Smallest on-screen font size for a vertical lane name on the canvas.
+const LANE_LABEL_MIN_SCREEN_PX: f64 = 9.0;
+
+/// Raster scale bucket for lane header sprites: the smallest step of a `sqrt(2)` ladder from
+/// 0.25 to 2.0 that is at least `zoom` (2.0 above that).
+fn lane_header_raster_bucket(zoom: f64) -> f32 {
+    const BUCKETS: [f32; 7] = [0.25, 0.354, 0.5, 0.707, 1.0, 1.414, 2.0];
+    BUCKETS
+        .iter()
+        .copied()
+        .find(|&b| f64::from(b) >= zoom - 1e-6)
+        .unwrap_or(2.0)
+}
+
+/// Largest step of the raster ladder that is at most `zoom` (0.25 below that). Dividing a screen
+/// size by it gives a world size that is at least that large on screen.
+fn lane_header_floor_bucket(zoom: f64) -> f64 {
+    const BUCKETS: [f64; 7] = [0.25, 0.354, 0.5, 0.707, 1.0, 1.414, 2.0];
+    BUCKETS
+        .iter()
+        .copied()
+        .rev()
+        .find(|&b| b <= zoom + 1e-6)
+        .unwrap_or(0.25)
+}
+
 /// Render a lane name reading bottom-to-top using a zoom-invariant canonical inline SVG rotated
 /// -90 degrees and scaled via `TransformationMatrix` so zooming never leaks new GPU atlas tiles.
 fn paint_vertical_lane_header(
@@ -528,10 +554,17 @@ fn paint_vertical_lane_header(
         return;
     }
 
+    // Raster the sprite at a zoom bucket near the current zoom: the GPU then never shrinks it
+    // below about 71%, so small zoom levels stay legible instead of aliasing into squiggles.
+    // Buckets are fixed, so each lane keeps a bounded number of atlas entries.
+    let raster = lane_header_raster_bucket(zoom);
+    // At low zoom, draw the name at no less than `LANE_LABEL_MIN_SCREEN_PX` on screen (still
+    // fitted to the header). The boost steps with the bucket, keeping cache keys bounded.
+    let label_size = base_font_size.max(LANE_LABEL_MIN_SCREEN_PX / lane_header_floor_bucket(zoom));
     let spec = lane_header_svg_spec(
         name,
         font,
-        base_font_size,
+        label_size,
         bold,
         header_world.width,
         header_world.height,
@@ -567,18 +600,21 @@ fn paint_vertical_lane_header(
     }
 
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{canon_w:.0}" height="{canon_h:.0}" viewBox="0 0 {canon_w:.0} {canon_h:.0}"><text x="{cx_pos:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{fitted_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{tspans}</text></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{raster_w:.0}" height="{raster_h:.0}" viewBox="0 0 {canon_w:.0} {canon_h:.0}"><text x="{cx_pos:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{fitted_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{tspans}</text></svg>"#,
         cy = canon_h / 2.0,
         font_esc = xml_escape(font),
+        raster_w = (canon_w * raster).round(),
+        raster_h = (canon_h * raster).round(),
     );
 
     // Anchor the canonical SVG at (0, 0) with exact quantized integer dimensions so GPUI's
     // `snap_bounds` computes an invariant device-pixel atlas size across every pan/zoom frame.
-    let svg_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(canon_w), px(canon_h)));
+    let (raster_w, raster_h) = ((canon_w * raster).round(), (canon_h * raster).round());
+    let svg_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(raster_w), px(raster_h)));
     let center = header_bounds.center();
     let sf = window.scale_factor();
-    let zoom_f = zoom as f32;
-    let svg_center = point(px(canon_w / 2.0), px(canon_h / 2.0));
+    let zoom_f = zoom as f32 / raster;
+    let svg_center = point(px(raster_w / 2.0), px(raster_h / 2.0));
     let transform = TransformationMatrix::unit()
         .translate(center.scale(sf))
         .rotate(radians(-FRAC_PI_2))
@@ -592,7 +628,7 @@ fn paint_vertical_lane_header(
         |window| {
             let _ = window.paint_svg(
                 svg_bounds,
-                spec.cache_key,
+                SharedString::from(format!("{}-r{}", spec.cache_key, (raster * 100.0).round())),
                 Some(svg.as_bytes()),
                 transform,
                 color_ink(),

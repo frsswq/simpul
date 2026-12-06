@@ -624,12 +624,28 @@ impl FlowchartEditor {
         self.focus_inline_editor(value, window, cx);
     }
 
-    fn focus_inline_editor(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_inline_editor(
+        &mut self,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.inline_editor.update(cx, |state, cx| {
             state.set_value(value, window, cx);
             state.focus(window, cx);
             state.select_all(window, cx);
+        });
+        // A double-click starts editing inside its own mouse-down, and the canvas takes focus
+        // back while that event finishes. Focus and select again after the event, so typing
+        // replaces the text exactly as it does after F2.
+        cx.defer_in(window, |this, window, cx| {
+            if this.mode.editing_target().is_some() {
+                this.inline_editor.update(cx, |state, cx| {
+                    state.focus(window, cx);
+                    state.select_all(window, cx);
+                });
+            }
         });
         cx.notify();
     }

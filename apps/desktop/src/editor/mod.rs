@@ -345,6 +345,10 @@ impl FlowchartEditor {
         slots.insert(&COMMAND_PALETTE_SLOT, CommandPaletteState::Closed);
         slots.insert(&CLIPBOARD_SLOT, None);
         slots.insert(
+            &panels::SHEET_TAB_SCROLL_SLOT,
+            panels::SheetTabScroll::default(),
+        );
+        slots.insert(
             &DRAFT_SLOT,
             DraftLibraryState {
                 active_draft_id,

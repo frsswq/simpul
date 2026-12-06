@@ -357,12 +357,8 @@ impl FlowchartEditor {
             target: InlineEditTarget::SheetTab(index),
         };
         self.dispatch_hover(HoverEvent::Clear, cx);
-        self.inline_editor.update(cx, |state, cx| {
-            state.set_value(&current_name, window, cx);
-            state.select_all(window, cx);
-            state.focus(window, cx);
-        });
-        cx.notify();
+        // Shared focus path: also refocuses after the tab's own double-click event.
+        self.focus_inline_editor(current_name, window, cx);
     }
 
     /// Apply a committed sheet rename for `index`.

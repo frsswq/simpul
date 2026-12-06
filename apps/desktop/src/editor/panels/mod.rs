@@ -3,15 +3,19 @@
 mod inline_overlay;
 mod viewport;
 
+use std::cell::Cell;
+
 use flow_core::{DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, split_flow_pages};
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    canvas, div, px, rgb, svg,
+    MouseDownEvent, ParentElement as _, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, canvas, div, px, rgb, svg,
 };
+use gpui_component::Sizable as _;
 use gpui_component::input::Textarea;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
+use simpul_kernel::Slot;
 
 use super::icons::{
     ICON_DOCUMENT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS, ICON_PLUS, shape_icon_svg,
@@ -27,6 +31,27 @@ use crate::theme::{
     SPACE_2, SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM,
     font_features_tabular,
 };
+
+/// Sheet tab strip scroll state: the scroll handle and the tab index last scrolled into view.
+pub(in crate::editor) struct SheetTabScroll {
+    handle: ScrollHandle,
+    shown: Cell<Option<usize>>,
+}
+
+impl Default for SheetTabScroll {
+    fn default() -> Self {
+        Self {
+            handle: ScrollHandle::new(),
+            shown: Cell::new(None),
+        }
+    }
+}
+
+/// Height of the inline sheet tab rename box (matches the tab height).
+const SHEET_TAB_EDIT_H: f32 = 23.0;
+
+/// Slot holding the sheet tab strip scroll state.
+pub(in crate::editor) static SHEET_TAB_SCROLL_SLOT: Slot<SheetTabScroll> = Slot::new();
 
 impl FlowchartEditor {
     fn begin_palette_shape_drag(
@@ -213,6 +238,14 @@ impl FlowchartEditor {
             .overflow_x_scroll()
             .items_end()
             .gap(px(SPACE_1));
+        // Keep the active tab in view when it changes (switch, add, duplicate, move, startup).
+        if let Some(scroll) = self.slots.get(&SHEET_TAB_SCROLL_SLOT) {
+            if scroll.shown.get() != Some(self.active_sheet) {
+                scroll.handle.scroll_to_item(self.active_sheet);
+                scroll.shown.set(Some(self.active_sheet));
+            }
+            tab_strip = tab_strip.track_scroll(&scroll.handle);
+        }
         for (idx, sheet) in self.sheets.iter().enumerate() {
             let is_active = idx == self.active_sheet;
             if editing_tab == Some(idx) {
@@ -223,21 +256,32 @@ impl FlowchartEditor {
                         ))))
                         .flex_shrink_0()
                         .w(px(124.0))
-                        .h(px(23.0))
-                        .px(px(SPACE_1))
+                        .h(px(SHEET_TAB_EDIT_H))
                         .bg(rgb(CARD))
                         .border_1()
                         .border_color(rgb(RING))
                         .rounded(px(RADIUS_XS))
-                        .flex()
-                        .items_center()
+                        .relative()
+                        .overflow_hidden()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
                         .child(
+                            // The small editor puts its first line at its top edge and reserves
+                            // 16 px below, so place it to center one line in the box and let the
+                            // box clip the unused reserve.
                             Textarea::new(&self.inline_editor)
+                                .xsmall()
                                 .appearance(false)
-                                .h_full(),
+                                .text_size(px(TYPE_RIBBON_ITEM.size))
+                                .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                                .absolute()
+                                .left(px(SPACE_1))
+                                .right(px(SPACE_1))
+                                .top(px(
+                                    (SHEET_TAB_EDIT_H - 2.0 - TYPE_RIBBON_ITEM.line_height) * 0.5
+                                ))
+                                .h(px(TYPE_RIBBON_ITEM.line_height + 16.0)),
                         ),
                 );
             } else {

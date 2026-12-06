@@ -35,6 +35,8 @@ Keep the window structure fixed to four regions so the flowchart canvas always g
 4. **Visio-Style Bottom Sheet Tab Strip and Status Bar (`PAGE_TAB_HEIGHT` and `STATUS_BAR_HEIGHT`):**
    Multi-sheet tabs (`Sheet 1`, `Sheet 2`, ...) with `+` to add a sheet, double-click inline tab rename, and right-click menu (`Rename`, `Duplicate`, `Move Left`, `Move Right`, `Delete`).
    Use "sheet" for workbook tabs and "page" only for print pages.
+   The active sheet tab always scrolls into view, and a truncated tab name shows in full in its tooltip.
+   An empty rename keeps the old name and closes the rename box.
    When page splitting is on, the status bar shows `Print pages` with `All` / `1` / `2` ... preview chips on the left.
    The active chip is the only print-page indicator, so the canvas has no print preview banner.
    The status bar also shows live status messages on the left.
@@ -61,6 +63,16 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 | Space held, or pan in progress | Open hand, then closed hand |
 | Stencil shape or swimlane dragged over the page | Copy |
 | Stencil shape or swimlane dragged outside the page | Not allowed |
+
+## Inline Text Editing
+
+- Double-click and `F2` open the same inline editor with the same focus, so typing replaces the selected text in both cases.
+- The editor text sits exactly on the painted canvas text for shapes, document callouts, connector labels, and the header.
+
+## Readable Swimlane Names
+
+- At low zoom, the canvas draws vertical swimlane names at no less than 9 px on screen, fitted to the lane header.
+  Exports are not affected.
 
 ## Header Title and Code
 
