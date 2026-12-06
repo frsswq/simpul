@@ -18,7 +18,8 @@ use crate::template::SOP_TEMPLATE;
 use crate::workbook::{Sheet, Workbook};
 
 use super::parse::{
-    ParsedDiagram, RawCell, find_owning_lane, parse_all_diagrams, parse_first_diagram, unique_id,
+    ParsedDiagram, RawCell, decode_drawio_style_value, find_owning_lane, parse_all_diagrams,
+    parse_first_diagram, unique_id,
 };
 
 /// Read any draw.io (`.drawio`) diagram natively into a validated strict-grid `Flow`.
@@ -71,7 +72,9 @@ pub fn read_workbook_drawio(xml: &str) -> Result<Workbook, FlowError> {
 }
 
 fn parse_drawio_text_style(style: &HashMap<String, String>) -> TextStyle {
-    let font = style.get("simpulFont").cloned();
+    let font = style
+        .get("simpulFont")
+        .map(|raw| decode_drawio_style_value(raw));
     let size = style
         .get("simpulFontSize")
         .and_then(|s| s.trim().parse::<u16>().ok());

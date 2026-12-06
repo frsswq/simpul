@@ -500,6 +500,32 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         registry.all().len() >= 25,
         "command registry unexpectedly incomplete",
     )?;
+
+    // Installed system font normalization: strips dot-prefixed internal names & control chars,
+    // deduplicates case-insensitively, sorts alphabetically, and falls back when empty.
+    let normalized = crate::editor::ribbon::normalize_installed_fonts(vec![
+        ".SF NS Text".to_owned(),
+        "  ".to_owned(),
+        "Segoe UI".to_owned(),
+        "arial".to_owned(),
+        "Arial".to_owned(),
+        ".AppleSystemUIFont".to_owned(),
+        "IBM Plex Sans\n".to_owned(),
+        "Calibri".to_owned(),
+    ]);
+    let names: Vec<&str> = normalized.iter().map(AsRef::as_ref).collect();
+    check(
+        names == vec!["Arial", "Calibri", "IBM Plex Sans", "Segoe UI"],
+        format!("normalize_installed_fonts unexpected order/dedup: {names:?}"),
+    )?;
+    let fallback = crate::editor::ribbon::normalize_installed_fonts(vec![".SF Pro".to_owned()]);
+    check(
+        !fallback.is_empty()
+            && fallback
+                .windows(2)
+                .all(|w| w[0].to_ascii_lowercase() <= w[1].to_ascii_lowercase()),
+        format!("normalize_installed_fonts fallback invalid: {fallback:?}"),
+    )?;
     Ok(())
 }
 

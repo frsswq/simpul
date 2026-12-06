@@ -1,20 +1,25 @@
-//! Floating anchored popovers for the top ribbon: Export, Figma-style Font Family & Size
+//! Floating anchored popovers for the top ribbon: Export, Font Family & Size
 //! pickers, Document Callout, and Connector Port Sides.
+
+use std::sync::OnceLock;
 
 use flow_core::{
     DocumentStyle, FONT_PRESETS, FONT_SIZE_PRESETS, Side, TextStylePatch, has_manual_routing,
     reset_line_routing, set_document, set_document_style, set_line_sides, shows_number,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, rgb,
 };
-use gpui_component::input::Input;
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Sizable as _, h_flex, v_flex};
+use simpul_kernel::Slot;
 
 use super::{BOLD_BTN_W, FONT_TRIGGER_W, SIZE_BOX_W, SPACING_BOX_W, ribbon_chip_btn};
 use crate::editor::icons::{
-    ICON_CHECK, ICON_DRAWIO, ICON_EXPORT, ICON_IMAGE, ICON_PDF, ICON_ROTATE_CCW, svg_icon,
+    ICON_CHECK, ICON_DRAWIO, ICON_EXPORT, ICON_IMAGE, ICON_PDF, ICON_ROTATE_CCW, ICON_SEARCH,
+    svg_icon,
 };
 use crate::editor::state::ToolbarMenu;
 use crate::editor::{ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor};
@@ -26,7 +31,147 @@ use crate::theme::{
 
 const RIBBON_POPOVER_TOP: f32 = TOOLBAR_HEIGHT + FORMAT_BAR_HEIGHT + 2.0;
 
+/// Process-wide cache of deduplicated, alphabetically sorted installed system font family names.
+static INSTALLED_FONTS: OnceLock<Vec<SharedString>> = OnceLock::new();
+
+/// Per-window decoupled font picker search state stored in `FlowchartEditor::slots`.
+static FONT_PICKER_SLOT: Slot<FontPickerState> = Slot::new();
+
+struct FontPickerState {
+    search_input: Entity<InputState>,
+    query: String,
+    _subscription: Subscription,
+}
+
+/// Filter internal dot-prefixed macOS system names, deduplicate case-insensitively, and sort
+/// alphabetically (falling back to `FONT_PRESETS` if no system fonts are reported).
+pub(in crate::editor) fn normalize_installed_fonts(raw: Vec<String>) -> Vec<SharedString> {
+    let mut cleaned: Vec<String> = raw
+        .into_iter()
+        .map(|name| {
+            name.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .filter(|name| !name.is_empty() && !name.starts_with('.'))
+        .collect();
+    if cleaned.is_empty() {
+        cleaned.extend(FONT_PRESETS.iter().map(|&preset| preset.to_owned()));
+    }
+    cleaned.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    cleaned.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    cleaned.into_iter().map(SharedString::from).collect()
+}
+
+fn cached_installed_fonts(cx: &Context<FlowchartEditor>) -> &'static [SharedString] {
+    INSTALLED_FONTS
+        .get_or_init(|| normalize_installed_fonts(cx.text_system().all_font_names()))
+        .as_slice()
+}
+
+fn filter_fonts<'a>(fonts: &'a [SharedString], query: &str) -> Vec<&'a SharedString> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return fonts.iter().collect();
+    }
+    fonts
+        .iter()
+        .filter(|font| font.to_ascii_lowercase().contains(&needle))
+        .collect()
+}
+
 impl FlowchartEditor {
+    /// Initialize per-window font picker search input and state slot without growing `FlowchartEditor`.
+    pub(in crate::editor) fn init_font_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts..."));
+        let sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if this.toolbar_menu() != ToolbarMenu::FontFamily {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => {
+                        let next_query = state.read(cx).value().to_string();
+                        if let Some(picker) = this.slots.get_mut(&FONT_PICKER_SLOT) {
+                            picker.query = next_query;
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(target) = this.current_text_target() {
+                            let query = this
+                                .slots
+                                .get(&FONT_PICKER_SLOT)
+                                .map_or_else(String::new, |p| p.query.clone());
+                            let fonts = cached_installed_fonts(cx);
+                            if let Some(first) = filter_fonts(fonts, &query).first() {
+                                let chosen = first.to_string();
+                                this.close_font_family_menu(window, cx);
+                                this.apply_text_patch(
+                                    &target,
+                                    TextStylePatch::Font(Some(chosen)),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        self.slots.insert(
+            &FONT_PICKER_SLOT,
+            FontPickerState {
+                search_input,
+                query: String::new(),
+                _subscription: sub,
+            },
+        );
+    }
+
+    pub(super) fn toggle_font_family_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = self.toolbar_menu() != ToolbarMenu::FontFamily;
+        if opening {
+            let _ = cached_installed_fonts(cx);
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::FontFamily);
+            let input = self.slots.get_mut(&FONT_PICKER_SLOT).map(|picker| {
+                picker.query.clear();
+                picker.search_input.clone()
+            });
+            if let Some(search_input) = input {
+                search_input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                    state.focus(window, cx);
+                });
+            }
+            cx.notify();
+        } else {
+            self.close_font_family_menu(window, cx);
+        }
+    }
+
+    pub(super) fn close_font_family_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+        if let Some(picker) = self.slots.get_mut(&FONT_PICKER_SLOT) {
+            picker.query.clear();
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     /// Render whichever floating top-ribbon dropdown popover is currently open.
     pub(in crate::editor) fn render_ribbon_menus(
         &self,
@@ -48,9 +193,8 @@ impl FlowchartEditor {
                 .inset_0()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_font_family_menu(window, cx);
                     }),
                 )
                 .child(menu)
@@ -105,20 +249,42 @@ impl FlowchartEditor {
     fn build_font_family_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.current_text_target()?;
         let summary = self.current_text_summary()?;
+        let picker = self.slots.get(&FONT_PICKER_SLOT)?;
+        let search_input = picker.search_input.clone();
+        let fonts = cached_installed_fonts(cx);
+        let filtered = filter_fonts(fonts, &picker.query);
 
-        let mut panel = popover_shell("font-family-popover", 192.0)
-            .top(px(RIBBON_POPOVER_TOP))
-            .left(px(SPACE_3));
+        let mut list = v_flex()
+            .id("font-family-list")
+            .w_full()
+            .max_h(px(280.0))
+            .overflow_y_scroll();
 
-        for &preset in &FONT_PRESETS {
-            let t = target.clone();
-            let active = summary.font.as_deref() == Some(preset);
-            panel =
-                panel.child(
+        if filtered.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_2))
+                    .text_size(px(TYPE_CONTROL.size))
+                    .text_color(rgb(MUTED_FOREGROUND))
+                    .child("No matching fonts"),
+            );
+        } else {
+            for (idx, font) in filtered.into_iter().enumerate() {
+                let t = target.clone();
+                let font_label = font.clone();
+                let font_value = font.to_string();
+                let active = summary
+                    .font
+                    .as_deref()
+                    .is_some_and(|cur| cur.eq_ignore_ascii_case(font.as_ref()));
+                list = list.child(
                     h_flex()
-                        .id(SharedString::from(format!("pop-font-{preset}")))
+                        .id(("pop-font", idx))
                         .w_full()
-                        .h(px(28.0))
+                        .h(px(26.0))
+                        .flex_shrink_0()
                         .px(px(SPACE_2))
                         .rounded(px(RADIUS_SM))
                         .items_center()
@@ -127,30 +293,71 @@ impl FlowchartEditor {
                         .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+                            this.close_font_family_menu(window, cx);
                             this.apply_text_patch(
                                 &t,
-                                TextStylePatch::Font(Some(preset.to_owned())),
+                                TextStylePatch::Font(Some(font_value.clone())),
                                 window,
                                 cx,
                             );
                         }))
-                        .child(div().w(px(ICON_SM)).flex().items_center().children(
-                            active.then(|| svg_icon(ICON_CHECK, ICON_SM, ACCENT_FOREGROUND)),
-                        ))
                         .child(
                             div()
-                                .font_family(preset)
-                                .text_size(px(12.5))
+                                .w(px(ICON_SM))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .children(
+                                    active
+                                        .then(|| svg_icon(ICON_CHECK, ICON_SM, ACCENT_FOREGROUND)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(TYPE_CONTROL.size))
                                 .text_color(rgb(if active {
                                     ACCENT_FOREGROUND
                                 } else {
                                     FOREGROUND
                                 }))
-                                .child(preset),
+                                .child(font_label),
                         ),
                 );
+            }
         }
+
+        let search_row = h_flex()
+            .w_full()
+            .px(px(SPACE_2))
+            .py(px(SPACE_1))
+            .gap(px(SPACE_1))
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .child(svg_icon(ICON_SEARCH, ICON_SM, MUTED_FOREGROUND))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(Input::new(&search_input).appearance(false).xsmall()),
+            );
+
+        let mut panel = popover_shell("font-family-popover", 240.0)
+            .top(px(RIBBON_POPOVER_TOP))
+            .left(px(SPACE_3))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_font_family_menu(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(search_row)
+            .child(list);
 
         if summary.has_override {
             let t_reset = target;
@@ -166,7 +373,7 @@ impl FlowchartEditor {
                     .hover(|s| s.bg(rgb(HOVER)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+                        this.close_font_family_menu(window, cx);
                         this.apply_text_patch(&t_reset, TextStylePatch::Reset, window, cx);
                     }))
                     .child(svg_icon(ICON_ROTATE_CCW, ICON_SM, MUTED_FOREGROUND))

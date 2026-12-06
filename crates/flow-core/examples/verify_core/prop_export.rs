@@ -622,6 +622,39 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
         "TextStylePatch::Reset did not clear item overrides",
     )?;
 
+    // 3b. Arbitrary system font family names (spaces, quotes, XML entities, `;`, `=`, `%`)
+    // sanitize control characters and round-trip losslessly across `.drawio`, `.vsdx`, and `.svg`.
+    let exotic_font = "IBM Plex \"Sans\" & 'Co' <v=2; 100%>";
+    let dirty_font = format!("  {exotic_font}\n\t ");
+    let exotic_styled = apply_text_style_to_items(
+        &sample,
+        &HashSet::from([sample.steps[1].id.clone()]),
+        &TextStylePatch::Font(Some(dirty_font)),
+    );
+    exotic_styled.check_invariants()?;
+    check(
+        exotic_styled.steps[1].style.font.as_deref() == Some(exotic_font),
+        format!(
+            "exotic font sanitization mismatch: {:?}",
+            exotic_styled.steps[1].style.font
+        ),
+    )?;
+    let exotic_drawio = write_drawio(&exotic_styled);
+    parse_xml_strict("exotic-font.drawio", &exotic_drawio)?;
+    check(
+        load_flow_bytes(exotic_drawio.as_bytes()).map_err(|e| format!("exotic drawio: {e}"))?
+            == exotic_styled,
+        "exotic font family .drawio round-trip mismatch",
+    )?;
+    let exotic_vsdx = write_vsdx(&exotic_styled).map_err(|e| format!("exotic vsdx: {e}"))?;
+    check(
+        load_flow_bytes(&exotic_vsdx).map_err(|e| format!("exotic load vsdx: {e}"))?
+            == exotic_styled,
+        "exotic font family .vsdx round-trip mismatch",
+    )?;
+    let exotic_svg = write_svg(&exotic_styled);
+    parse_xml_strict("exotic-font.svg", &exotic_svg)?;
+
     // 4. Custom horizontal and vertical margin spacing changes frame geometry and round-trips
     // losslessly across `.drawio` and `.vsdx`.
     let base_frame = frame_of(&sample);

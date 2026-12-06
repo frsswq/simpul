@@ -109,11 +109,8 @@ impl FlowchartEditor {
             font_trigger = font_trigger
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(if font_menu_open { ACCENT } else { HOVER })))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update_chrome(|chrome| {
-                        chrome.toolbar_menu.toggle(ToolbarMenu::FontFamily);
-                    });
-                    cx.notify();
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_font_family_menu(window, cx);
                 }));
         }
 

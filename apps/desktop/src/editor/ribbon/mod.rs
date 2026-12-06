@@ -5,6 +5,8 @@ mod format_bar;
 mod menus;
 mod selection;
 
+pub(in crate::editor) use self::menus::normalize_installed_fonts;
+
 use std::collections::HashSet;
 
 use flow_core::{

@@ -464,6 +464,7 @@ impl FlowchartEditor {
             _subscriptions: subscriptions,
         };
 
+        editor.init_font_picker(window, cx);
         editor.sync_inspector_inputs(window, cx);
         editor
     }

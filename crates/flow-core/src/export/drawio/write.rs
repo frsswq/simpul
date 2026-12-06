@@ -26,11 +26,30 @@ fn box_style() -> String {
     )
 }
 
+fn encode_drawio_style_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ';' => out.push_str("%3B"),
+            '=' => out.push_str("%3D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn safe_drawio_display_font(font: &str) -> String {
+    font.chars()
+        .map(|ch| if matches!(ch, ';' | '=') { ' ' } else { ch })
+        .collect()
+}
+
 fn simpul_text_style_attrs(style: &TextStyle) -> String {
     let mut out = String::new();
     if let Some(ref font) = style.font {
         out.push_str("simpulFont=");
-        out.push_str(font);
+        out.push_str(&encode_drawio_style_value(font));
         out.push(';');
     }
     if let Some(size) = style.size {
@@ -72,7 +91,7 @@ fn step_style(step: &Step) -> String {
     });
     format!(
         "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={};{shape_part}fontSize={};{bold_part}simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}{span_part}{custom_text}",
-        step.effective_font(),
+        safe_drawio_display_font(step.effective_font()),
         num(step.effective_font_size()),
         step.col,
         step.track
@@ -323,7 +342,7 @@ fn write_diagram_element(
                             .with_attributes([("id", "1"), ("parent", "0")])
                             .write_empty()?;
 
-                        let title_font = flow.effective_title_font();
+                        let title_font = safe_drawio_display_font(flow.effective_title_font());
                         let title_size = flow.effective_title_font_size();
                         let title_bold_flag = i32::from(flow.effective_title_bold());
                         let title_style = format!(
@@ -388,7 +407,7 @@ fn write_diagram_element(
                             )?;
                         }
 
-                        let code_font = flow.effective_code_font();
+                        let code_font = safe_drawio_display_font(flow.effective_code_font());
                         let code_size = flow.effective_code_font_size();
                         let code_bold_flag = i32::from(flow.effective_code_bold());
                         let code_style = format!(
@@ -446,7 +465,7 @@ fn write_diagram_element(
                                     let custom_text = simpul_text_style_attrs(&line.style);
                                     let edge_style = format!(
                                         "{edge_base}fontFamily={};fontSize={};{bold_part}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{via_override}{custom_text}",
-                                        line.effective_font(),
+                                        safe_drawio_display_font(line.effective_font()),
                                         num(line.effective_font_size()),
                                         num(exit_x),
                                         num(exit_y),
@@ -514,7 +533,7 @@ fn write_diagram_element(
                                     let lane_style = format!(
                                         "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={};fontStyle={bold_val};fontSize={};simpulRole=lane;{custom_text}",
                                         num(lane.header.width),
-                                        lane_model.effective_font(),
+                                        safe_drawio_display_font(lane_model.effective_font()),
                                         num(lane_model.effective_font_size()),
                                     );
                                     write_vertex(

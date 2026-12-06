@@ -313,6 +313,41 @@ fn parse_style(style: &str) -> HashMap<String, String> {
     map
 }
 
+pub(super) fn decode_drawio_style_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            match &raw[i + 1..i + 3] {
+                "3B" | "3b" => {
+                    out.push(';');
+                    i += 3;
+                    continue;
+                }
+                "3D" | "3d" => {
+                    out.push('=');
+                    i += 3;
+                    continue;
+                }
+                "25" => {
+                    out.push('%');
+                    i += 3;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 fn strip_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_tag = false;

@@ -522,12 +522,19 @@ impl TextStyle {
         self.font.is_none() && self.size.is_none() && self.bold.is_none()
     }
 
-    /// Normalize blank fonts to `None` and clamp sizes into `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
+    /// Normalize blank or control-character-only fonts to `None` and clamp sizes into
+    /// `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
     pub fn sanitized(self) -> Self {
         Self {
             font: self
                 .font
-                .map(|f| f.trim().to_owned())
+                .map(|f| {
+                    f.chars()
+                        .filter(|c| !c.is_control())
+                        .collect::<String>()
+                        .trim()
+                        .to_owned()
+                })
                 .filter(|f| !f.is_empty()),
             size: self.size.map(|s| s.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)),
             bold: self.bold,
@@ -536,10 +543,10 @@ impl TextStyle {
 
     pub fn check_valid(&self, owner: &str) -> Result<(), String> {
         if let Some(ref font) = self.font
-            && font.trim().is_empty()
+            && (font.trim().is_empty() || font.chars().any(char::is_control))
         {
             return Err(format!(
-                "ValidTextStyle violated: {owner} has empty font family"
+                "ValidTextStyle violated: {owner} has empty or control-character font family"
             ));
         }
         if let Some(size) = self.size
