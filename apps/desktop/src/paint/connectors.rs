@@ -1,6 +1,8 @@
 //! Orthogonal connector, crossing jump arc, arrowhead, label, and grip painting.
 
-use flow_core::{ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, line_label_point};
+use flow_core::{
+    ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, line_label_center, wrap_connector_label,
+};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,
     fill, point, px, quad, size,
@@ -138,15 +140,25 @@ pub(super) fn paint_connector_label(
     if label.is_empty() || points.len() < 2 {
         return;
     }
-    let Some(anchor) = line_label_point(points) else {
+    let font_size = (label_font_size * camera.zoom).max(7.0) as f32;
+    // Same wrapping as the SVG/PDF exports, so a long label never runs across the lane.
+    let lines = wrap_connector_label(label, label_font_size, label_bold);
+    let label = lines.join("\n");
+    let label = label.as_str();
+    let line_count = lines.len().max(1);
+    let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let pill_w = px((max_chars as f32 * font_size * 0.60 + 14.0).max(22.0));
+    let pill_h = px(line_count as f32 * font_size * 1.24 + 4.0);
+    // Wrapped labels grow away from the source shape (same rule as the exports, world units).
+    let zoom = camera.zoom.max(1e-6);
+    let Some(anchor) = line_label_center(
+        points,
+        f64::from(f32::from(pill_w)) / zoom,
+        f64::from(f32::from(pill_h)) / zoom,
+    ) else {
         return;
     };
     let sp = to_screen(viewport, camera, anchor);
-    let font_size = (label_font_size * camera.zoom).max(7.0) as f32;
-    let line_count = label.lines().count().max(1);
-    let max_chars = label.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-    let pill_w = px((max_chars as f32 * font_size * 0.60 + 14.0).max(22.0));
-    let pill_h = px(line_count as f32 * font_size * 1.24 + 4.0);
     let pill = Bounds::new(
         point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
         size(pill_w, pill_h),

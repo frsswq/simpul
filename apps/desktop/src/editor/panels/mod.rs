@@ -215,7 +215,8 @@ impl FlowchartEditor {
     /// Render the Visio-style bottom page tab strip and status/zoom bar.
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (msg_text, msg_color) = match self.status() {
-            Some(s) if s.is_error => (s.text.clone(), DESTRUCTIVE),
+            // Errors show in the canvas error banner instead.
+            Some(s) if s.is_error => (String::new(), DESTRUCTIVE),
             Some(s) => (s.text.clone(), MUTED_FOREGROUND),
             None => (String::new(), MUTED_FOREGROUND),
         };

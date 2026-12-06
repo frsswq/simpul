@@ -8,6 +8,8 @@ mod camera;
 mod canvas_geom;
 mod editor;
 mod paint;
+#[cfg(target_os = "linux")]
+mod prompt;
 mod theme;
 
 use std::cell::RefCell;
@@ -301,6 +303,9 @@ pub fn run_native_with_launch_options(launch: LaunchOptions) {
     app.run(move |cx| {
         cx.set_app_identity(APP_ID, "Simpul");
         gpui_component::init(cx);
+        // Linux has no native dialogs; use a wrapping in-window dialog (GPUI's fallback clips).
+        #[cfg(target_os = "linux")]
+        cx.set_prompt_builder(prompt::simpul_prompt_renderer);
         theme::register_ui_fonts(cx);
         bind_shortcuts(cx);
         register_app_menus(cx);

@@ -49,16 +49,12 @@ impl FlowchartEditor {
                 Ok(workbook) => {
                     self.apply_loaded_workbook(path, workbook, Some(window), cx);
                 }
-                Err(err) => {
-                    self.set_status(format!("Could not open flowchart file: {err}"), true, cx);
+                Err(_) => {
+                    self.set_status(open_failure_text(&path, OpenFailure::Unreadable), true, cx);
                 }
             },
-            Err(err) => {
-                self.set_status(
-                    format!("Failed to read {}: {err}", path.display()),
-                    true,
-                    cx,
-                );
+            Err(_) => {
+                self.set_status(open_failure_text(&path, OpenFailure::Missing), true, cx);
             }
         }
     }
@@ -115,21 +111,21 @@ impl FlowchartEditor {
                                     );
                                 });
                             }
-                            Err(err) => {
+                            Err(_) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.fail_open_flow(
                                         request_id,
-                                        format!("Could not open flowchart file: {err}"),
+                                        open_failure_text(&path, OpenFailure::Unreadable),
                                         cx,
                                     );
                                 });
                             }
                         },
-                        Err(err) => {
+                        Err(_) => {
                             let _ = weak.update(cx, |this, cx| {
                                 this.fail_open_flow(
                                     request_id,
-                                    format!("Failed to read {}: {err}", path.display()),
+                                    open_failure_text(&path, OpenFailure::Missing),
                                     cx,
                                 );
                             });
@@ -566,13 +562,9 @@ impl FlowchartEditor {
                         });
                     }
                 },
-                Err(err) => {
+                Err(_) => {
                     let _ = weak.update(cx, |this, cx| {
-                        this.set_status(
-                            format!("Failed to read {}: {err}", path.display()),
-                            true,
-                            cx,
-                        );
+                        this.set_status(open_failure_text(&path, OpenFailure::Missing), true, cx);
                     });
                 }
             }
@@ -653,5 +645,30 @@ fn write_workbook_to_path(workbook: &Workbook, path: &Path) -> Result<(), String
     } else {
         let bytes = write_workbook_vsdx(workbook).map_err(|e| e.to_string())?;
         write_file_atomic(path, &bytes).map_err(|e| e.to_string())
+    }
+}
+
+/// Why a flowchart file could not be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenFailure {
+    /// The bytes are not a flowchart Simpul can read.
+    Unreadable,
+    /// The file could not be read from disk.
+    Missing,
+}
+
+/// Plain error text for a failed open: the file name only, no path or parser terms.
+pub(super) fn open_failure_text(path: &std::path::Path, failure: OpenFailure) -> String {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    match failure {
+        OpenFailure::Unreadable => format!(
+            "\"{name}\" can't be opened. It may be damaged, or it is not a Simpul, Visio, or draw.io flowchart."
+        ),
+        OpenFailure::Missing => format!(
+            "\"{name}\" can't be opened. Check that the file still exists and that you can open it."
+        ),
     }
 }

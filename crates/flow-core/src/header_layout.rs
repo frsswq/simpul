@@ -41,6 +41,15 @@ pub(crate) fn estimate_header_text_width(text: &str, font_size_px: f64, bold: bo
     units * font_size_px * bold_factor
 }
 
+/// Widest a connector label runs before it wraps, in world pixels.
+pub(crate) const LINE_LABEL_MAX_WIDTH: f64 = 120.0;
+
+/// Connector label wrapped to `LINE_LABEL_MAX_WIDTH`, so a long label never runs across a lane.
+/// The canvas, SVG, and PDF renderers all paint these lines.
+pub fn wrap_connector_label(label: &str, font_size_px: f64, bold: bool) -> Vec<String> {
+    wrap_text_to_width(label.trim(), LINE_LABEL_MAX_WIDTH, font_size_px, bold)
+}
+
 /// Wrap `text` cleanly into lines that fit within `max_width_px`, breaking long unbroken tokens
 /// (such as long document codes) so text never collides with adjacent header regions.
 pub(crate) fn wrap_text_to_width(

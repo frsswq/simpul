@@ -11,10 +11,13 @@ use std::fmt::Write as _;
 
 use crate::geometry::{
     ComputedLayout, Frame, document_box_rect, document_stack_back_rect, layout_flow,
-    line_label_point, number_box_rect, shows_number,
+    number_box_rect, shows_number,
 };
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, wrap_text_to_width};
+use crate::header_layout::{
+    compute_header_metrics, logo_fit_rect_scaled, wrap_connector_label, wrap_text_to_width,
+};
 use crate::hops::{HOP_RADIUS, Hop, line_hops};
+use crate::line_label::line_label_center;
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters};
 use crate::style::{
@@ -398,19 +401,27 @@ fn render_connectors(canvas: &mut PdfCanvas, flow: &Flow, layout: &ComputedLayou
 
         if let Some(ref label) = line.label
             && !label.trim().is_empty()
-            && let Some(pt) = line_label_point(points)
         {
             let font = PdfFont::from_family(line.effective_font(), line.effective_bold());
             let font_size = line.effective_font_size();
-            let est_w = (label.chars().count() as f64 * font_size * 0.56).max(20.0) + 8.0;
-            let est_h = font_size + 4.0;
+            let lines = wrap_connector_label(label, font_size, line.effective_bold());
+            let line_h = font_size * 1.2;
+            let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            let est_w = (widest as f64 * font_size * 0.56).max(20.0) + 8.0;
+            let est_h = lines.len().max(1) as f64 * line_h + 4.0;
+            let Some(pt) = line_label_center(points, est_w, est_h) else {
+                continue;
+            };
             canvas.rect_fill_stroke(
                 Rect::new(pt.x - est_w / 2.0, pt.y - est_h / 2.0, est_w, est_h),
                 Some((1.0, 1.0, 1.0)),
                 None,
                 0.0,
             );
-            canvas.draw_text_centered(pt.x, pt.y, label, font, font_size);
+            let first_y = pt.y - (lines.len().saturating_sub(1) as f64) * line_h / 2.0;
+            for (k, text) in lines.iter().enumerate() {
+                canvas.draw_text_centered(pt.x, first_y + k as f64 * line_h, text, font, font_size);
+            }
         }
     }
 }

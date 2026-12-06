@@ -10,7 +10,10 @@ mod vias;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub use self::clipboard::{FlowClipboard, duplicate_steps, extract_clipboard, paste_clipboard};
+pub use self::clipboard::{
+    FlowClipboard, PastePlacement, duplicate_steps, extract_clipboard, paste_clipboard,
+    paste_clipboard_at,
+};
 pub use self::columns::{compact_grid, delete_column, insert_column};
 pub use self::grid::{
     chain_step, chain_step_same_lane, connect_toward, move_step_to_new_column,

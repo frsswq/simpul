@@ -8,7 +8,8 @@ use flow_core::{
 };
 use gpui::{
     Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Styled as _, TextAlign, Window, canvas, div, px, rgb,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TextAlign, Window, canvas,
+    div, px, rgb,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::Textarea;
@@ -22,7 +23,10 @@ use super::super::state::{
 use super::inline_overlay::{build_inline_overlay_spec, measure_inline_editor_size};
 use crate::canvas_geom::GridDropTarget;
 use crate::paint::{CanvasPaintState, GapIndicator, LogoImageCache, SlotDropPreview, paint_canvas};
-use crate::theme::{CARD, RADIUS_SM, RING, SPACE_1, shadow_popover};
+use crate::theme::{
+    CARD, DESTRUCTIVE, HOVER, MUTED_FOREGROUND, RADIUS_SM, RING, SPACE_1, SPACE_2, SPACE_3,
+    TYPE_CONTROL, shadow_popover,
+};
 
 /// Per-window bounded GPU texture cache slot stored in `FlowchartEditor::slots`.
 static LOGO_CACHE_SLOT: Slot<LogoImageCache> = Slot::new();
@@ -326,6 +330,10 @@ impl FlowchartEditor {
             hovered_arrow
         };
 
+        let error_banner = self
+            .status()
+            .filter(|status| status.is_error)
+            .map(|status| status.text.clone());
         let inline_overlay = self
             .mode
             .editing_target()
@@ -412,6 +420,59 @@ impl FlowchartEditor {
                 )
                 .size_full(),
             )
+            .children(error_banner.map(|text| {
+                // Errors (for example a file that can't be opened) appear here, at the top of the
+                // canvas, until dismissed or replaced, so they are hard to miss.
+                div()
+                    .absolute()
+                    .top(px(SPACE_3))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("canvas-error-banner")
+                            .max_w(px(640.0))
+                            .mx(px(SPACE_3))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_2))
+                            .flex()
+                            .items_start()
+                            .gap(px(SPACE_3))
+                            .bg(rgb(CARD))
+                            .border_1()
+                            .border_color(rgb(DESTRUCTIVE))
+                            .rounded(px(RADIUS_SM))
+                            .shadow(shadow_popover())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(TYPE_CONTROL.size))
+                                    .line_height(px(TYPE_CONTROL.size * 1.4))
+                                    .text_color(rgb(DESTRUCTIVE))
+                                    .child(text),
+                            )
+                            .child(
+                                div()
+                                    .id("canvas-error-dismiss")
+                                    .flex_shrink_0()
+                                    .px(px(SPACE_2))
+                                    .rounded(px(RADIUS_SM))
+                                    .text_size(px(TYPE_CONTROL.size))
+                                    .text_color(rgb(MUTED_FOREGROUND))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(HOVER)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.update_chrome(|chrome| chrome.status = None);
+                                        cx.notify();
+                                    }))
+                                    .child("Dismiss"),
+                            ),
+                    )
+            }))
             .children(inline_overlay.map(|spec| {
                 let editor_val = self.inline_editor.read(cx).value();
                 let line_h = (spec.font_size * spec.line_ratio).max(11.0);

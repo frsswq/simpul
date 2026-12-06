@@ -69,6 +69,22 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 - Double-click and `F2` open the same inline editor with the same focus, so typing replaces the selected text in both cases.
 - The editor text sits exactly on the painted canvas text for shapes, document callouts, connector labels, and the header.
 
+## Paste, Duplicate, and Labels
+
+- `Ctrl+V` pastes at the grid cell under the pointer when the pointer is over the canvas, otherwise at the cell nearest the view center.
+  The view moves to show the pasted shapes.
+- `Ctrl+D` inserts empty columns right after the selection and puts the copy there, in the same lanes and rows.
+- Pasted and duplicated numbered shapes get the next free step numbers, so numbers never repeat.
+- Connector labels wrap at 120 px on the canvas and in SVG and PDF exports, and a wrapped label grows away from its source shape.
+  Visio and draw.io files keep the label text unchanged.
+
+## Errors and Dialogs
+
+- Errors appear in a banner at the top of the canvas until the user dismisses them or a new message replaces them.
+- File-open errors name the file only (no path or parser terms), for example: `"bad.drawio" can't be opened. It may be damaged, or it is not a Simpul, Visio, or draw.io flowchart.`
+- On Linux, confirmation dialogs use an in-window card that wraps its text (`Enter` chooses the first button, `Escape` the last).
+  Windows and macOS use their native dialogs.
+
 ## Readable Swimlane Names
 
 - At low zoom, the canvas draws vertical swimlane names at no less than 9 px on screen, fitted to the lane header.

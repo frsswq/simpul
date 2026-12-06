@@ -3,13 +3,15 @@
 use std::fmt::Write as _;
 
 use crate::geometry::{
-    ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
-    number_box_rect, shows_number,
+    ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, number_box_rect,
+    shows_number,
 };
 use crate::header_layout::{
-    compute_header_metrics, fit_lane_header_lines, logo_fit_rect_scaled, wrap_text_to_width,
+    compute_header_metrics, fit_lane_header_lines, logo_fit_rect_scaled, wrap_connector_label,
+    wrap_text_to_width,
 };
 use crate::hops::{line_hops, svg_path_with_hops};
+use crate::line_label::line_label_center;
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{
     FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters, split_flow_pages,
@@ -263,27 +265,35 @@ fn render_connectors(out: &mut String, flow: &Flow, layout: &ComputedLayout) {
 
         if let Some(ref label) = line.label
             && !label.trim().is_empty()
-            && let Some(pt) = line_label_point(points)
         {
             let font = line.effective_font();
             let font_size = line.effective_font_size();
             let weight = if line.effective_bold() { "700" } else { "400" };
-            let est_w = (label.chars().count() as f64 * font_size * 0.56).max(20.0) + 8.0;
-            let est_h = font_size + 4.0;
+            let lines = wrap_connector_label(label, font_size, line.effective_bold());
+            let line_h = font_size * 1.2;
+            let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            let est_w = (widest as f64 * font_size * 0.56).max(20.0) + 8.0;
+            let est_h = lines.len().max(1) as f64 * line_h + 4.0;
+            let Some(pt) = line_label_center(points, est_w, est_h) else {
+                continue;
+            };
             let _ = writeln!(
                 out,
                 r#"<rect x="{:.2}" y="{:.2}" width="{est_w:.2}" height="{est_h:.2}" fill="{PAPER}"/>"#,
                 pt.x - est_w / 2.0,
                 pt.y - est_h / 2.0
             );
-            let _ = writeln!(
-                out,
-                r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
-                pt.x,
-                pt.y,
-                xml_escape(font),
-                xml_escape(label)
-            );
+            let first_y = pt.y - (lines.len().saturating_sub(1) as f64) * line_h / 2.0;
+            for (k, text) in lines.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                    pt.x,
+                    first_y + k as f64 * line_h,
+                    xml_escape(font),
+                    xml_escape(text)
+                );
+            }
         }
     }
 }

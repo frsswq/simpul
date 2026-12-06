@@ -296,20 +296,6 @@ pub const fn number_box_rect(step_rect: Rect) -> Rect {
     Rect::new(step_rect.x, step_rect.y, 16.0, 14.0)
 }
 
-/// Position of a line label a little way along the first segment (max 24 px or half segment).
-pub fn line_label_point(points: &[Point]) -> Option<Point> {
-    let [a, b, ..] = points else {
-        return None;
-    };
-    let length = (b.x - a.x).hypot(b.y - a.y);
-    let denom = if length > 1e-6 { length } else { 1.0 };
-    let along = 24.0_f64.min(denom / 2.0);
-    Some(Point::new(
-        a.x + ((b.x - a.x) / denom) * along,
-        a.y + ((b.y - a.y) / denom) * along,
-    ))
-}
-
 /// Return the side of `rect` closest to `point`.
 pub fn nearest_side_rect(rect: Rect, point: Point) -> Side {
     let distances = [

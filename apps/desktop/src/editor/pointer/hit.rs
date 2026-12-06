@@ -416,6 +416,7 @@ impl FlowchartEditor {
         cx: &mut gpui::Context<Self>,
     ) {
         let connecting_kb = matches!(self.mode, EditorMode::ConnectingFromStep { .. });
+        let pointer_world = self.screen_to_world(screen);
         let hit = self.hit_canvas(screen);
         let next = HoverCursor(hit.cursor(connecting_kb));
         let next_logo_hover = matches!(hit, CanvasHit::HeaderLogo);
@@ -456,6 +457,7 @@ impl FlowchartEditor {
             chrome.hovered_gap = next_gap;
             chrome.hovered_logo = next_logo_hover;
             chrome.hovered_port = next_port;
+            chrome.pointer_world = Some(pointer_world);
             changed
         });
         if cursor_changed || chrome_changed {

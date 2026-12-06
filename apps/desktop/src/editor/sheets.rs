@@ -12,6 +12,7 @@ use flow_core::{
 use gpui::{Context, Window};
 
 use super::FlowchartEditor;
+use super::io::{OpenFailure, open_failure_text};
 use super::state::{
     CHROME_SLOT, CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget,
     PageViewMode, StatusMessage, ToolbarMenu,
@@ -75,22 +76,22 @@ pub(super) fn resolve_startup_workbook(
                         }),
                     )
                 }
-                Err(err) => (
+                Err(_) => (
                     Workbook::from_single_flow(sample_flow(), None),
                     None,
                     None,
                     Some(StatusMessage {
-                        text: format!("Could not open {}: {err}", path.display()),
+                        text: open_failure_text(&path, OpenFailure::Unreadable),
                         is_error: true,
                     }),
                 ),
             },
-            Err(err) => (
+            Err(_) => (
                 Workbook::from_single_flow(sample_flow(), None),
                 None,
                 None,
                 Some(StatusMessage {
-                    text: format!("Failed to read {}: {err}", path.display()),
+                    text: open_failure_text(&path, OpenFailure::Missing),
                     is_error: true,
                 }),
             ),

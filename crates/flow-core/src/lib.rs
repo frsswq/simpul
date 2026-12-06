@@ -9,6 +9,7 @@ mod header_layout;
 mod history;
 mod hops;
 mod library;
+mod line_label;
 mod logo;
 mod metrics;
 mod model;
@@ -27,22 +28,22 @@ pub use anchors::{
     resolve_end_anchor_frac, step_connection_ports,
 };
 pub use edits::{
-    FlowClipboard, TextStylePatch, add_lane, add_line, apply_text_style_to_code,
+    FlowClipboard, PastePlacement, TextStylePatch, add_lane, add_line, apply_text_style_to_code,
     apply_text_style_to_items, apply_text_style_to_lane, apply_text_style_to_title,
     best_sides_between, chain_step, chain_step_same_lane, compact_grid, connect_toward,
     delete_column, drag_path_segment, duplicate_steps, enable_auto_page_breaks,
     expand_step_lane_span, expand_step_row_span, extract_clipboard, has_manual_routing,
     has_side_override, insert_column, insert_lane_at, move_page_break, move_step_to_new_column,
     move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, ordered_flow_rows,
-    paste_clipboard, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
-    remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_layout_spacing,
-    reset_line_routing, reset_line_sides, reset_line_via, reset_page_breaks,
-    resolve_all_line_sides, set_column_gap, set_document, set_document_style, set_field, set_label,
-    set_lanes, set_layout_spacing, set_left_margin, set_line_anchors, set_line_sides, set_line_via,
-    set_logo, set_logo_scale_pct, set_page_breaks, set_right_margin, set_row_gap,
-    set_step_end_lane, set_step_lane_span, set_step_row_span, step_at_slot, step_toward,
-    toggle_page_break, toggle_step_number, update_step_kind, update_step_number, update_step_text,
-    update_steps_kind,
+    paste_clipboard, paste_clipboard_at, place_step, place_step_in_new_column,
+    place_step_in_new_track, reconnect_line, remove_items, remove_lane, rename_lane, renumber,
+    reorder_lane, reset_layout_spacing, reset_line_routing, reset_line_sides, reset_line_via,
+    reset_page_breaks, resolve_all_line_sides, set_column_gap, set_document, set_document_style,
+    set_field, set_label, set_lanes, set_layout_spacing, set_left_margin, set_line_anchors,
+    set_line_sides, set_line_via, set_logo, set_logo_scale_pct, set_page_breaks, set_right_margin,
+    set_row_gap, set_step_end_lane, set_step_lane_span, set_step_row_span, step_at_slot,
+    step_toward, toggle_page_break, toggle_step_number, update_step_kind, update_step_number,
+    update_step_text, update_steps_kind,
 };
 pub use export::drawio::{read_drawio, write_drawio, write_workbook_drawio};
 pub use export::render::{
@@ -53,17 +54,19 @@ pub use export::vsdx::{VsdxError, read_vsdx, write_vsdx, write_workbook_vsdx};
 pub use geometry::{
     CELL_HEIGHT, CELL_WIDTH, ColumnBand, ComputedLayout, Frame, LaneBox, LaneLayout,
     document_box_rect, document_stack_back_rect, end_point_rect, frame_of, layout_flow,
-    layout_flow_with_metrics, line_label_point, nearest_side_rect, number_box_rect, shows_number,
-    step_by_id, step_visual_bottom_rect, step_visual_right_rect,
+    layout_flow_with_metrics, nearest_side_rect, number_box_rect, shows_number, step_by_id,
+    step_visual_bottom_rect, step_visual_right_rect,
 };
 pub use header_layout::{
     HeaderLayoutMetrics, compute_header_metrics, fit_lane_header_lines, logo_fit_rect_scaled,
+    wrap_connector_label,
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, line_hops_with_metrics, svg_path_with_hops};
 pub use library::{
     DraftMeta, DraftRecord, DraftStore, LibraryError, MAX_DRAFTS, write_file_atomic,
 };
+pub use line_label::{line_label_center, line_label_point};
 pub use logo::{LogoError, decode_logo_png_base64, import_logo_bytes};
 pub use metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 pub use model::{

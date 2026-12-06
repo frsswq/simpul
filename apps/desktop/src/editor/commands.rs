@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use flow_core::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowClipboard, Point, duplicate_steps, enable_auto_page_breaks,
-    extract_clipboard, insert_lane_at, page_break_columns, paste_clipboard, remove_items,
-    reset_layout_spacing, reset_page_breaks, split_flow_pages,
+    extract_clipboard, insert_lane_at, page_break_columns, remove_items, reset_layout_spacing,
+    reset_page_breaks, split_flow_pages,
 };
 use gpui::{ClipboardItem, Context, Window};
 use simpul_kernel::{CommandRegistry, CommandSpec};
@@ -469,11 +469,12 @@ impl FlowchartEditor {
         let Some(clip) = self.read_clipboard_any(cx) else {
             return;
         };
-        let (next, pasted_ids) = paste_clipboard(self.flow(), &clip, 1);
+        let (next, pasted_ids) = self.paste_at_pointer_or_center(&clip);
         if !pasted_ids.is_empty() && self.history_mut().push(next) {
             self.selected_lane = None;
-            self.selection = pasted_ids.into_iter().collect();
+            self.selection = pasted_ids.iter().cloned().collect();
             self.reconcile_after_flow_change(Some(window), cx);
+            self.reveal_steps(&pasted_ids);
             self.sync_inspector_inputs(window, cx);
             self.set_status("Pasted shapes.", false, cx);
         }
@@ -495,8 +496,9 @@ impl FlowchartEditor {
         let (next, dup_ids) = duplicate_steps(self.flow(), &step_ids);
         if !dup_ids.is_empty() && self.history_mut().push(next) {
             self.selected_lane = None;
-            self.selection = dup_ids.into_iter().collect();
+            self.selection = dup_ids.iter().cloned().collect();
             self.reconcile_after_flow_change(Some(window), cx);
+            self.reveal_steps(&dup_ids);
             self.sync_inspector_inputs(window, cx);
             self.set_status("Duplicated selected shapes.", false, cx);
         }

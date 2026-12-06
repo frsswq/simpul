@@ -194,6 +194,8 @@ pub(in crate::editor) struct ChromeState {
     pub hovered_gap: Option<HoveredGap>,
     pub hovered_logo: bool,
     pub hovered_port: Option<HoveredPort>,
+    /// World point of the last idle pointer position over the canvas (paste target).
+    pub pointer_world: Option<Point>,
     pub status: Option<StatusMessage>,
 }
 

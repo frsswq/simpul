@@ -11,6 +11,7 @@ mod io;
 mod layout_cache;
 mod palette_ui;
 mod panels;
+mod paste;
 mod perf;
 mod pointer;
 mod ribbon;

@@ -57,6 +57,16 @@ pub fn extract_clipboard<S: std::hash::BuildHasher>(
     Some(FlowClipboard { steps, lines })
 }
 
+/// Where pasted steps are placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PastePlacement<'a> {
+    /// Same lanes and rows as the source, columns shifted right by the offset.
+    Offset(u16),
+    /// The top-left step of the copy lands on this grid cell. Other steps keep their lane
+    /// order, row, and column distance from it.
+    At { lane: &'a str, track: u16, col: u16 },
+}
+
 /// Paste `clipboard` into `flow`, shifting columns by `col_offset` and resolving any slot
 /// collisions onto free tracks or columns while preserving all `Flow` invariants.
 ///
@@ -66,9 +76,30 @@ pub fn paste_clipboard(
     clipboard: &FlowClipboard,
     col_offset: u16,
 ) -> (Flow, Vec<String>) {
+    paste_clipboard_at(flow, clipboard, PastePlacement::Offset(col_offset))
+}
+
+/// Paste `clipboard` into `flow` at `placement`, resolving slot collisions onto the nearest free
+/// tracks or columns. Pasted numbered steps get the next free step numbers, so numbers never
+/// repeat. Returns `(next_flow, pasted_step_ids)`.
+pub fn paste_clipboard_at(
+    flow: &Flow,
+    clipboard: &FlowClipboard,
+    placement: PastePlacement<'_>,
+) -> (Flow, Vec<String>) {
     if clipboard.is_empty() || flow.lanes.is_empty() {
         return (flow.clone(), Vec::new());
     }
+    let target =
+        |src: &Step| -> (String, u16, u16) { placement_target(flow, clipboard, placement, src) };
+    let at_mode = matches!(placement, PastePlacement::At { .. });
+    let mut next_number = flow
+        .steps
+        .iter()
+        .filter_map(|s| s.number.trim().parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
 
     let valid_lanes: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
     let fallback_lane = flow.lanes[0].id.clone();
@@ -85,13 +116,14 @@ pub fn paste_clipboard(
     let mut new_step_ids: Vec<String> = Vec::with_capacity(clipboard.steps.len());
 
     for src in &clipboard.steps {
-        let lane = if valid_lanes.contains(src.lane.as_str()) {
-            src.lane.clone()
+        let (lane, desired_track, desired_col) = target(src);
+        let lane = if valid_lanes.contains(lane.as_str()) {
+            lane
         } else {
             fallback_lane.clone()
         };
-        let desired_col = src.col.saturating_add(col_offset);
-        let desired_end_lane = if src.kind.allows_document() {
+        // Cross-lane spans keep their end lane only when pasted onto the source lanes.
+        let desired_end_lane = if src.kind.allows_document() && !at_mode {
             src.end_lane
                 .as_deref()
                 .filter(|eid| {
@@ -123,7 +155,7 @@ pub fn paste_clipboard(
                         &out.steps,
                         &lane,
                         desired_end_lane.as_deref(),
-                        src.track,
+                        desired_track,
                         if desired_end_lane.is_some() {
                             desired_end_track
                         } else {
@@ -141,7 +173,7 @@ pub fn paste_clipboard(
                 &out.steps,
                 &lane,
                 None,
-                src.track,
+                desired_track,
                 None,
                 0,
                 desired_col,
@@ -168,8 +200,10 @@ pub fn paste_clipboard(
         } else {
             DocumentStyle::Single
         };
-        let number = if allows_doc {
-            src.number.clone()
+        let number = if allows_doc && !src.number.trim().is_empty() {
+            let n = next_number.to_string();
+            next_number = next_number.saturating_add(1);
+            n
         } else {
             String::new()
         };
@@ -237,8 +271,9 @@ pub fn paste_clipboard(
     (out, new_step_ids)
 }
 
-/// Duplicate the selected steps and their internal connectors one column to the right
-/// (or onto the nearest free slot if occupied).
+/// Duplicate the selected steps and their internal connectors right next to the originals:
+/// empty columns are inserted after the selection and the copy fills them in the same lanes and
+/// rows. Copies of numbered steps get the next free numbers.
 pub fn duplicate_steps<S: std::hash::BuildHasher>(
     flow: &Flow,
     step_ids: &HashSet<String, S>,
@@ -246,7 +281,66 @@ pub fn duplicate_steps<S: std::hash::BuildHasher>(
     let Some(clip) = extract_clipboard(flow, step_ids) else {
         return (flow.clone(), Vec::new());
     };
-    paste_clipboard(flow, &clip, 1)
+    let (Some(min_col), Some(max_col)) = (
+        clip.steps.iter().map(|s| s.col).min(),
+        clip.steps.iter().map(|s| s.col).max(),
+    ) else {
+        return (flow.clone(), Vec::new());
+    };
+    let width = max_col - min_col + 1;
+    let mut widened = flow.clone();
+    for _ in 0..width {
+        widened = super::insert_column(&widened, max_col.saturating_add(1));
+    }
+    let Some(clip) = extract_clipboard(&widened, step_ids) else {
+        return (flow.clone(), Vec::new());
+    };
+    paste_clipboard(&widened, &clip, width)
+}
+
+/// Target `(lane, track, col)` of a copied step under `placement`.
+fn placement_target(
+    flow: &Flow,
+    clipboard: &FlowClipboard,
+    placement: PastePlacement<'_>,
+    src: &Step,
+) -> (String, u16, u16) {
+    let (lane, track, col) = match placement {
+        PastePlacement::Offset(offset) => {
+            return (src.lane.clone(), src.track, src.col.saturating_add(offset));
+        }
+        PastePlacement::At { lane, track, col } => (lane, track, col),
+    };
+    // Clipboard lanes in target lane order (unknown lanes after known ones, in copy order).
+    let lane_index = |id: &str| flow.lanes.iter().position(|l| l.id == id);
+    let mut clip_lanes: Vec<&str> = Vec::new();
+    for s in &clipboard.steps {
+        if !clip_lanes.contains(&s.lane.as_str()) {
+            clip_lanes.push(s.lane.as_str());
+        }
+    }
+    clip_lanes.sort_by_key(|id| lane_index(id).unwrap_or(usize::MAX));
+    let rank = clip_lanes
+        .iter()
+        .position(|id| *id == src.lane)
+        .unwrap_or(0);
+    let anchor_idx = lane_index(lane).unwrap_or(0);
+    let last = flow.lanes.len().saturating_sub(1);
+    let target_lane = flow.lanes[(anchor_idx + rank).min(last)].id.clone();
+    let lane_min_track = clipboard
+        .steps
+        .iter()
+        .filter(|s| s.lane == src.lane)
+        .map(|s| s.track)
+        .min()
+        .unwrap_or(0);
+    let base_track = if rank == 0 { track } else { 0 };
+    let min_col = clipboard.steps.iter().map(|s| s.col).min().unwrap_or(0);
+    (
+        target_lane,
+        base_track.saturating_add(src.track - lane_min_track),
+        col.saturating_add(src.col - min_col),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
