@@ -1,0 +1,93 @@
+name: Release
+
+# On-demand automated versioning and GitHub Release publishing.
+# Runs only when explicitly triggered so regular commits do not consume
+# Windows or macOS Actions minutes.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semver bump strategy (auto derives from conventional commits since last v* tag)"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      version:
+        description: "Optional explicit version override (for example 0.2.0; leaves bump unused)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Preview computed version and release notes without tagging or building"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    name: Compute Version & Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.cut.outputs.tag }}
+      version: ${{ steps.cut.outputs.version }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git author
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Compute next version, sync Cargo manifests, and tag
+        id: cut
+        env:
+          BUMP: ${{ inputs.bump }}
+          EXPLICIT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(scripts/release.py cut --bump "$BUMP")
+          if [[ -n "$EXPLICIT_VERSION" ]]; then
+            args+=(--version "$EXPLICIT_VERSION")
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python3 "${args[@]}"
+
+      - name: Write workflow summary
+        env:
+          TAG: ${{ steps.cut.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "## Release Dry Run (${TAG})"
+            else
+              echo "## Released ${TAG}"
+            fi
+            echo ""
+            python3 scripts/release.py notes --tag "$TAG"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-and-publish:
+    name: Build & Publish Desktop Release
+    needs: [prepare-release]
+    if: ${{ !inputs.dry_run && needs.prepare-release.outputs.tag != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-desktop.yml
+    with:
+      tag: ${{ needs.prepare-release.outputs.tag }}
+    secrets: inherit
