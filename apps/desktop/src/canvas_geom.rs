@@ -569,3 +569,21 @@ pub(crate) fn is_side_occupied(
                 || (line.to.step == step_id && to_side == side)
         })
 }
+
+/// World rectangles `(title, code)` of the header text. Canvas painting and the inline editor
+/// both use these, so the editor text sits exactly on the painted text.
+pub(crate) fn header_text_rects(frame: &flow_core::Frame) -> (Rect, Rect) {
+    let title = Rect::new(
+        frame.title.x + frame.logo.width + 28.0,
+        frame.title.y,
+        (frame.title.width - frame.logo.width - frame.code.width - 56.0).max(10.0),
+        frame.title.height,
+    );
+    let code = Rect::new(
+        frame.code.x,
+        frame.code.y,
+        (frame.code.width - 16.0).max(10.0),
+        frame.code.height,
+    );
+    (title, code)
+}

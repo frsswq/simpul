@@ -4,6 +4,11 @@
 use crate::model::{Flow, Rect};
 use crate::template::SOP_TEMPLATE;
 
+/// Widest the header code box grows to keep a long document code on one line.
+const MAX_CODE_WIDTH: f64 = 280.0;
+/// Title text room the code box never takes away when it grows.
+const MIN_TITLE_TEXT_WIDTH: f64 = 240.0;
+
 /// Deterministic header layout measurements for a flowchart's title bar, logo box, and code box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeaderLayoutMetrics {
@@ -15,8 +20,13 @@ pub struct HeaderLayoutMetrics {
 }
 
 /// Approximate advance width of `text` in CSS pixels for wrapping decisions across all renderers.
+///
+/// Every renderer paints these wrapped lines, and the canvas wraps again only if a line is wider
+/// than its box. The estimate must therefore not undercount: bold uses `1.15`, measured against
+/// bold Georgia (the default header font, about 7% wider than `1.07` predicted). Regular Georgia
+/// and Arial measure 2-7% under the table, so they keep the plain factor.
 pub(crate) fn estimate_header_text_width(text: &str, font_size_px: f64, bold: bool) -> f64 {
-    let bold_factor = if bold { 1.07 } else { 1.0 };
+    let bold_factor = if bold { 1.15 } else { 1.0 };
     let mut units = 0.0;
     for ch in text.chars() {
         units += match ch {
@@ -242,7 +252,6 @@ pub fn compute_header_metrics(
     // Keep the logo box width locked to the swimlane header column so the vertical divider line
     // between Logo/Title and Swimlane Header/Body always stays flush at every logo scale.
     let logo_width = spec.logo_width;
-    let code_width = spec.code_width;
 
     let title = flow
         .fields
@@ -258,6 +267,18 @@ pub fn compute_header_metrics(
     let title_bold = flow.effective_title_bold();
     let code_font_size = flow.effective_code_font_size();
     let code_bold = flow.effective_code_bold();
+
+    // Widen the code box so a long document code fits on one line, up to `MAX_CODE_WIDTH` and
+    // never below `MIN_TITLE_TEXT_WIDTH` of room for the title.
+    let code_one_line = code_display
+        .split('\n')
+        .map(|line| estimate_header_text_width(line.trim(), code_font_size, code_bold))
+        .fold(0.0, f64::max)
+        + 28.0;
+    let code_cap = (frame_width - logo_width - 56.0 - MIN_TITLE_TEXT_WIDTH).max(spec.code_width);
+    let code_width = code_one_line
+        .ceil()
+        .clamp(spec.code_width, MAX_CODE_WIDTH.min(code_cap));
 
     // Reserve symmetric inner margins so centered title never touches logo or code boxes.
     let title_max_w = (frame_width - logo_width - code_width - 56.0).max(160.0);

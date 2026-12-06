@@ -30,7 +30,7 @@ Keep the window structure fixed to four regions so the flowchart canvas always g
    Always displays a compact icon rail with draggable `Process`, `Decision`, `Subprocess`, `Start/End`, `Document`, and `Swimlane` items.
    Clicking `Document` with a selected `Process`, `Decision`, or `Subprocess` attaches and edits its document callout.
 3. **Strict Grid Canvas Viewport:**
-   Neutral pasteboard, elevated diagram sheet with wrapped click-to-edit header `Title` and `Code` (whose font family, size, and bold weight edit from the top ribbon and whose header height grows automatically to fit wrapped lines), an empty top-left `Logo` box by default with a subtle dashed `Add logo` cue on canvas (left-click to upload when empty, or open the logo menu with size controls `-` / `100%` / `+` / `Reset Size`, `Replace Logo Image...`, and `Remove Logo` once a custom logo is added; exports leave the box cleanly blank when empty), direct click-to-edit document callout shapes, hoverable and draggable column and row gap corridors (double-click to reset to the global gap), optional faint alignment guides, optional draggable vertical dashed print page-break guides (off by default; enabled via toolbar toggle or right-click insert), live spatial drop guides during drags, 2-row Top/Bottom `AutoConnect` menus, right-click context menus (shapes, document callouts, connectors, swimlane headers, page breaks, sheet tabs, empty canvas), flow-direction Off-Page Connector pentagon badges in single-page preview, and an optional Pan & Zoom minimap.
+   Neutral pasteboard, elevated diagram sheet with wrapped header `Title` and `Code` (click to select, click again to edit) (whose font family, size, and bold weight edit from the top ribbon and whose header height grows automatically to fit wrapped lines), an empty top-left `Logo` box by default with a subtle dashed `Add logo` cue on canvas (left-click to upload when empty, or open the logo menu with size controls `-` / `100%` / `+` / `Reset Size`, `Replace Logo Image...`, and `Remove Logo` once a custom logo is added; exports leave the box cleanly blank when empty), direct click-to-edit document callout shapes, hoverable and draggable column and row gap corridors (double-click to reset to the global gap), optional faint alignment guides, optional draggable vertical dashed print page-break guides (off by default; enabled via toolbar toggle or right-click insert), live spatial drop guides during drags, 2-row Top/Bottom `AutoConnect` menus, right-click context menus (shapes, document callouts, connectors, swimlane headers, header title and code, page breaks, sheet tabs, empty canvas), flow-direction Off-Page Connector pentagon badges in single-page preview, and an optional Pan & Zoom minimap.
    Mouse wheel scrolls vertically, `Shift` + wheel scrolls horizontally, and `Ctrl`/`Cmd` + wheel zooms around the pointer.
 4. **Visio-Style Bottom Sheet Tab Strip and Status Bar (`PAGE_TAB_HEIGHT` and `STATUS_BAR_HEIGHT`):**
    Multi-sheet tabs (`Sheet 1`, `Sheet 2`, ...) with `+` to add a sheet, double-click inline tab rename, and right-click menu (`Rename`, `Duplicate`, `Move Left`, `Move Right`, `Delete`).
@@ -53,13 +53,23 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 | Connection point, connector end handle, connect mode (`C` / `Ctrl+3`), and connector drawing or gluing | Crosshair |
 | Selected connector segment midpoint handle (and segment drag) | Vertical resize (horizontal segment) / Horizontal resize (vertical segment) |
 | `AutoConnect` arrow, `AutoConnect` mini-menu shape, connector line, and header logo | Pointing hand |
-| Flowchart header title, header code, and document callout shape | I-beam (click to edit inline) |
+| Flowchart header title and header code | I-beam (click to select, click again to edit inline) |
+| Document callout shape | I-beam (click to edit inline) |
 | Column gap corridor and print page-break line / `Page N` pill | Horizontal resize (drag to adjust; double-click gap to reset) |
 | Row / lane bottom gap corridor | Vertical resize (drag to adjust; double-click gap to reset) |
 | Corner row-span handle of a selected `Process` or `Subprocess` | Vertical resize |
 | Space held, or pan in progress | Open hand, then closed hand |
 | Stencil shape or swimlane dragged over the page | Copy |
 | Stencil shape or swimlane dragged outside the page | Not allowed |
+
+## Header Title and Code
+
+- The first click on the header title or code selects it, so the top ribbon can format it.
+- A second click on the selected field, a double-click, `F2`, or `Enter` starts inline editing.
+- Right-click on the title or code opens a menu with `Edit Text`.
+- The inline editor uses the same box, font, size, weight, alignment, and line height as the painted header text, so the text does not move when editing starts.
+  A visible frame around the box shows the editing state.
+- The code box grows wider (up to 280 px) so a long document code stays on one line, while the title keeps at least 240 px.
 
 ## Selection, Resize, and Connection Points
 

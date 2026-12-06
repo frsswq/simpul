@@ -161,21 +161,9 @@ impl FlowchartEditor {
             }
             CanvasHit::HeaderLogo => ContextMenuTarget::Logo,
             CanvasHit::HeaderTitle => {
-                self.selection.clear();
-                self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Title));
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_header_edit("title", window, cx);
-                return;
+                self.select_header_for_menu(HeaderSelection::Title, window, cx)
             }
-            CanvasHit::HeaderCode => {
-                self.selection.clear();
-                self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Code));
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_header_edit("code", window, cx);
-                return;
-            }
+            CanvasHit::HeaderCode => self.select_header_for_menu(HeaderSelection::Code, window, cx),
             CanvasHit::PageBreak(col) => ContextMenuTarget::PageBreak { col },
             _ => ContextMenuTarget::Empty { world_pt },
         };
@@ -268,6 +256,7 @@ impl FlowchartEditor {
             ContextMenuTarget::Line(_) | ContextMenuTarget::Lane { .. } => 210.0,
             ContextMenuTarget::StepDocument(_) => 190.0,
             ContextMenuTarget::Logo => 160.0,
+            ContextMenuTarget::Header(_) => 64.0,
             ContextMenuTarget::SheetTab { .. } => 112.0,
             ContextMenuTarget::PageBreak { .. } => 108.0,
         };
@@ -682,6 +671,9 @@ impl FlowchartEditor {
             }
             ContextMenuTarget::Logo => {
                 panel = self.populate_logo_menu(panel, cx);
+            }
+            ContextMenuTarget::Header(field) => {
+                panel = Self::populate_header_menu(panel, field, cx);
             }
             ContextMenuTarget::SheetTab { index } => {
                 panel = self.populate_sheet_tab_menu(panel, index, cx);

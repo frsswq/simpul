@@ -182,6 +182,30 @@ impl FlowchartEditor {
         );
     }
 
+    /// First click on the header title or code selects it (format from the ribbon); a second
+    /// click on the selected field or a double-click starts inline text editing.
+    fn press_header(
+        &mut self,
+        field: HeaderSelection,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let already_selected = self.selected_header() == Some(field);
+        self.selection.clear();
+        self.selected_lane = None;
+        self.update_chrome(|chrome| chrome.selected_header = Some(field));
+        self.sync_inspector_inputs(window, cx);
+        if click_count >= 2 || already_selected {
+            let key = match field {
+                HeaderSelection::Title => "title",
+                HeaderSelection::Code => "code",
+            };
+            self.begin_inline_header_edit(key, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn on_canvas_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -389,19 +413,11 @@ impl FlowchartEditor {
                 return;
             }
             CanvasHit::HeaderTitle => {
-                self.selection.clear();
-                self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Title));
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_header_edit("title", window, cx);
+                self.press_header(HeaderSelection::Title, event.click_count, window, cx);
                 return;
             }
             CanvasHit::HeaderCode => {
-                self.selection.clear();
-                self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = Some(HeaderSelection::Code));
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_header_edit("code", window, cx);
+                self.press_header(HeaderSelection::Code, event.click_count, window, cx);
                 return;
             }
             CanvasHit::PageBreak(col) => {

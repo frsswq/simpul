@@ -79,7 +79,10 @@ impl FlowchartEditor {
             .items_center()
             .justify_between()
             .gap(px(SPACE_1))
-            .tooltip(move |window, cx| Tooltip::new(font_tooltip.clone()).build(window, cx))
+            // No tooltip while the dropdown is open, so it never covers the search box.
+            .when(!font_menu_open, |el| {
+                el.tooltip(move |window, cx| Tooltip::new(font_tooltip.clone()).build(window, cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -171,7 +174,9 @@ impl FlowchartEditor {
             .flex()
             .items_center()
             .justify_center()
-            .tooltip(|window, cx| Tooltip::new("Font Size Presets").build(window, cx))
+            .when(!size_menu_open, |el| {
+                el.tooltip(|window, cx| Tooltip::new("Font Size Presets").build(window, cx))
+            })
             .child(svg_icon(
                 ICON_CHEVRON_DOWN,
                 10.0,

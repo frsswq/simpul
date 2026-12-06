@@ -20,6 +20,7 @@ use super::{
     rect_to_screen, to_screen, xml_escape,
 };
 use crate::camera::Camera;
+use crate::canvas_geom::header_text_rects;
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, CONTAINER_ACTIVE, DISABLED_FOREGROUND,
     LANE_INSERT, LANE_SELECTED, PRIMARY, RADIUS_SM, SLIDER_TRACK, UI_FONT_FAMILY,
@@ -269,18 +270,7 @@ pub(super) fn paint_frame(
         } else {
             color_ink()
         };
-        let pad_left = (frame.logo.width + 28.0) * camera.zoom;
-        let pad_right = (frame.code.width + 28.0) * camera.zoom;
-        let text_bounds = Bounds::new(
-            point(
-                title_bounds.origin.x + px(pad_left as f32),
-                title_bounds.origin.y,
-            ),
-            size(
-                (title_bounds.size.width - px((pad_left + pad_right) as f32)).max(px(10.0)),
-                title_bounds.size.height,
-            ),
-        );
+        let text_bounds = rect_to_screen(viewport, camera, header_text_rects(frame).0);
         if selected_header_field == Some(template.title_field) {
             window.paint_quad(quad(
                 Bounds::new(
@@ -331,14 +321,7 @@ pub(super) fn paint_frame(
             color_ink()
         };
         let code_bounds = rect_to_screen(viewport, camera, frame.code);
-        let pad_right = px((16.0 * camera.zoom) as f32);
-        let text_bounds = Bounds::new(
-            code_bounds.origin,
-            size(
-                (code_bounds.size.width - pad_right).max(px(10.0)),
-                code_bounds.size.height,
-            ),
-        );
+        let text_bounds = rect_to_screen(viewport, camera, header_text_rects(frame).1);
         if selected_header_field == Some(template.code_field) {
             window.paint_quad(quad(
                 Bounds::new(

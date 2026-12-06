@@ -15,7 +15,9 @@ use gpui_component::h_flex;
 use super::super::FlowchartEditor;
 use super::super::actions::{PasteClipboard, ZoomFit};
 use super::super::pointer::nearest_page_break_column;
-use super::super::state::{CONTEXT_MENU_SLOT, ContextMenuState};
+use super::super::state::{
+    CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, HeaderSelection,
+};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE, FOREGROUND,
     HOVER, MUTED_FOREGROUND, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, TYPE_CONTROL, TYPE_LABEL,
@@ -36,6 +38,42 @@ macro_rules! mod_key {
 }
 
 impl FlowchartEditor {
+    /// Select the header title or code under a right-click and target it with the menu.
+    pub(super) fn select_header_for_menu(
+        &mut self,
+        field: HeaderSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ContextMenuTarget {
+        self.selection.clear();
+        self.selected_lane = None;
+        self.update_chrome(|chrome| chrome.selected_header = Some(field));
+        self.sync_inspector_inputs(window, cx);
+        ContextMenuTarget::Header(field)
+    }
+
+    pub(super) fn populate_header_menu(
+        panel: Stateful<Div>,
+        field: HeaderSelection,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (label, key) = match field {
+            HeaderSelection::Title => ("Flowchart Title", "title"),
+            HeaderSelection::Code => ("Flowchart Code", "code"),
+        };
+        panel.child(ctx_section_label(label)).child(ctx_item(
+            "ctx-header-edit",
+            "Edit Text",
+            Some("F2"),
+            false,
+            cx.listener(move |this, _, window, cx| {
+                this.slots
+                    .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                this.begin_inline_header_edit(key, window, cx);
+            }),
+        ))
+    }
+
     pub(super) fn populate_logo_menu(
         &self,
         mut panel: Stateful<Div>,

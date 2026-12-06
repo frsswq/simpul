@@ -1,5 +1,6 @@
 //! Visio-inspired Shapes stencil pane, canvas viewport, page tab strip, and bottom status/zoom bar.
 
+mod inline_overlay;
 mod viewport;
 
 use flow_core::{DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, split_flow_pages};

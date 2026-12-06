@@ -85,11 +85,22 @@ pub(in crate::editor) enum ContextMenuTarget {
     Step(String),
     StepDocument(String),
     Line(String),
-    Lane { lane_id: String, index: usize },
+    Lane {
+        lane_id: String,
+        index: usize,
+    },
     Logo,
-    PageBreak { col: u16 },
-    SheetTab { index: usize },
-    Empty { world_pt: Point },
+    /// Header title or code text.
+    Header(HeaderSelection),
+    PageBreak {
+        col: u16,
+    },
+    SheetTab {
+        index: usize,
+    },
+    Empty {
+        world_pt: Point,
+    },
 }
 
 /// Explicit state machine for the floating canvas right-click context menu.
@@ -125,6 +136,7 @@ impl ContextMenuState {
                 target:
                     ContextMenuTarget::Empty { .. }
                     | ContextMenuTarget::Logo
+                    | ContextMenuTarget::Header(_)
                     | ContextMenuTarget::PageBreak { .. }
                     | ContextMenuTarget::SheetTab { .. },
                 ..
