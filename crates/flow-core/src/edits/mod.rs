@@ -308,7 +308,9 @@ pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
 }
 
 pub fn set_document(flow: &Flow, id: &str, document: Option<String>) -> Flow {
-    let clean = document.filter(|s| !s.is_empty());
+    let clean = document
+        .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"))
+        .filter(|s| !s.is_empty());
     let mut out = flow.clone();
     for step in &mut out.steps {
         if step.id == id {

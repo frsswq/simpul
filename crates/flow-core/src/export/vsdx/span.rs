@@ -167,7 +167,7 @@ pub(super) fn emit_step_callouts(
             page.master_shape(
                 dbid,
                 doc_master,
-                document_stack_back_rect(rect),
+                document_stack_back_rect(rect, step.document.as_deref()),
                 &ShapeStyle {
                     fill: Some(PAPER),
                     line: Some(INK),
@@ -193,7 +193,7 @@ pub(super) fn emit_step_callouts(
             page.master_shape(
                 did,
                 doc_master,
-                document_box_rect(rect),
+                document_box_rect(rect, Some(document)),
                 &ShapeStyle {
                     fill: Some(PAPER),
                     line: Some(INK),

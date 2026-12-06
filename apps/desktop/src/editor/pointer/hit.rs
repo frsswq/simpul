@@ -277,9 +277,9 @@ impl FlowchartEditor {
                 && step.document.is_some()
                 && let Some(rect) = layout.step_rect(&step.id)
             {
-                let in_front = document_box_rect(rect).contains(world_pt);
+                let in_front = document_box_rect(rect, step.document.as_deref()).contains(world_pt);
                 let in_back = step.document_style == DocumentStyle::Multiple
-                    && document_stack_back_rect(rect).contains(world_pt);
+                    && document_stack_back_rect(rect, step.document.as_deref()).contains(world_pt);
                 if in_front || in_back {
                     return CanvasHit::StepDocument(step.id.clone());
                 }

@@ -71,7 +71,7 @@ pub(crate) fn prop_layout_routing_ports_and_hops(rng: &mut Rng) -> Result<(), St
                     let (_, rb) = rects[b];
                     if sa.kind.allows_document() && sa.document.is_some() {
                         check(
-                            !document_box_rect(ra).intersects(rb),
+                            !document_box_rect(ra, sa.document.as_deref()).intersects(rb),
                             format!(
                                 "trial {trial}: document callout of {} hits another step",
                                 sa.id
@@ -79,7 +79,8 @@ pub(crate) fn prop_layout_routing_ports_and_hops(rng: &mut Rng) -> Result<(), St
                         )?;
                         if sa.document_style == DocumentStyle::Multiple {
                             check(
-                                !document_stack_back_rect(ra).intersects(rb),
+                                !document_stack_back_rect(ra, sa.document.as_deref())
+                                    .intersects(rb),
                                 format!(
                                     "trial {trial}: multi-doc back sheet of {} hits another step",
                                     sa.id
@@ -698,7 +699,7 @@ pub(crate) fn prop_connector_priority_vias_and_ports() -> Result<(), String> {
         of_ends.1,
         None,
     );
-    let doc_rect = document_box_rect(o0_rect);
+    let doc_rect = document_box_rect(o0_rect, Some("Checklist"));
     let o_mid_rect = of_layout
         .step_rect(&o_mid)
         .ok_or_else(|| "missing o_mid rect".to_owned())?;

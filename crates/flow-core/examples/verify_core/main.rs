@@ -415,7 +415,7 @@ fn verify_edits_and_history() -> Result<(), String> {
         .find(|l| l.id == dl1)
         .ok_or_else(|| "missing doc lane".to_owned())?;
     check(
-        document_box_rect(doc_rect).bottom() <= doc_lane.rect.bottom(),
+        document_box_rect(doc_rect, Some("Spec Sheet")).bottom() <= doc_lane.rect.bottom(),
         "auto-computed lane height did not fit attached document callout",
     )?;
 

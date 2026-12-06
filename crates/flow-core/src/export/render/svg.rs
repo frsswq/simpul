@@ -6,7 +6,7 @@ use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
     number_box_rect, shows_number,
 };
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled};
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, wrap_text_to_width};
 use crate::hops::{line_hops, svg_path_with_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{
@@ -379,17 +379,25 @@ fn render_step(out: &mut String, step: &Step, rect: Rect) {
         && let Some(ref doc_text) = step.document
     {
         if step.document_style == DocumentStyle::Multiple {
-            render_document_shape(out, document_stack_back_rect(rect));
+            render_document_shape(out, document_stack_back_rect(rect, Some(doc_text)));
         }
-        let doc = document_box_rect(rect);
+        let doc = document_box_rect(rect, Some(doc_text));
         render_document_shape(out, doc);
         let text_rect = Rect::new(
             doc.x + TEXT_SPACING,
             doc.y + 2.0,
             (doc.width - TEXT_SPACING * 2.0).max(16.0),
-            (doc.height - 11.0).max(12.0),
+            (doc.height * 0.84 - 4.0).max(12.0),
         );
-        write_wrapped_text(out, text_rect, doc_text, FONT, DOCUMENT_FONT_SIZE, false);
+        write_wrapped_text_aligned(
+            out,
+            text_rect,
+            doc_text,
+            FONT,
+            DOCUMENT_FONT_SIZE,
+            false,
+            doc_text.contains('\n'),
+        );
     }
 }
 
@@ -429,26 +437,19 @@ fn write_wrapped_text(
     font_size: f64,
     bold: bool,
 ) {
-    let max_chars = ((rect.width / (font_size * 0.52)).floor() as usize).max(4);
-    let mut lines: Vec<String> = Vec::new();
-    for raw_line in text.split('\n') {
-        let mut current = String::new();
-        for word in raw_line.split_whitespace() {
-            if current.is_empty() {
-                current.push_str(word);
-            } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
-                current.push(' ');
-                current.push_str(word);
-            } else {
-                lines.push(current);
-                current = String::new();
-                word.clone_into(&mut current);
-            }
-        }
-        if !current.is_empty() || raw_line.is_empty() {
-            lines.push(current);
-        }
-    }
+    write_wrapped_text_aligned(out, rect, text, font, font_size, bold, false);
+}
+
+fn write_wrapped_text_aligned(
+    out: &mut String,
+    rect: Rect,
+    text: &str,
+    font: &str,
+    font_size: f64,
+    bold: bool,
+    left_align: bool,
+) {
+    let lines = wrap_text_to_width(text, rect.width, font_size, bold);
     if lines.is_empty() {
         return;
     }
@@ -456,14 +457,18 @@ fn write_wrapped_text(
     let line_height = font_size * 1.25;
     let total_h = (lines.len() as f64 - 1.0) * line_height;
     let start_y = rect.y + rect.height / 2.0 - total_h / 2.0;
-    let cx = rect.x + rect.width / 2.0;
+    let (tx, anchor) = if left_align {
+        (rect.x, "start")
+    } else {
+        (rect.x + rect.width / 2.0, "middle")
+    };
     let weight = if bold { "700" } else { "400" };
 
     for (idx, line) in lines.iter().enumerate() {
         let y = start_y + (idx as f64) * line_height;
         let _ = writeln!(
             out,
-            r#"<text x="{cx:.2}" y="{y:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            r#"<text x="{tx:.2}" y="{y:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="{anchor}" dominant-baseline="central">{}</text>"#,
             xml_escape(font),
             xml_escape(line)
         );

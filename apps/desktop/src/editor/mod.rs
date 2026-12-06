@@ -93,7 +93,7 @@ pub(crate) struct FlowchartEditor {
     spacing_h_input: Entity<InputState>,
     spacing_v_input: Entity<InputState>,
     step_number_input: Entity<InputState>,
-    step_doc_input: Entity<InputState>,
+    step_doc_input: Entity<TextareaState>,
     syncing_inputs: bool,
     needs_inspector_sync: bool,
 
@@ -218,7 +218,8 @@ impl FlowchartEditor {
         let spacing_h_input = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
         let spacing_v_input = cx.new(|cx| InputState::new(window, cx).placeholder("56"));
         let step_number_input = cx.new(|cx| InputState::new(window, cx).placeholder("1"));
-        let step_doc_input = cx.new(|cx| InputState::new(window, cx).placeholder("Document name"));
+        let step_doc_input =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("Document name (one per line)"));
 
         let mut subscriptions = Vec::new();
 

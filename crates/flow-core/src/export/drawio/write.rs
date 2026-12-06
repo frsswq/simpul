@@ -1,9 +1,12 @@
 //! Export a flowchart to native draw.io XML (`.drawio`) using `quick-xml`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Cursor;
 
 use quick_xml::Writer;
+use quick_xml::events::attributes::Attribute;
+use quick_xml::name::QName;
 
 use crate::geometry::{
     document_box_rect, document_stack_back_rect, layout_flow, shows_number, step_by_id,
@@ -124,6 +127,25 @@ fn line_style() -> String {
     )
 }
 
+/// Escape an XML attribute value including newlines (`&#xa;`) so XML 1.0 attribute-value
+/// normalization and draw.io preserve multi-line text (e.g. bulleted document callouts).
+fn escape_xml_attr_multiline(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' => out.push_str("&#xa;"),
+            '\r' => out.push_str("&#xd;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn write_vertex(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     id: &str,
@@ -139,15 +161,15 @@ fn write_vertex(
     let y_s = num(y);
     let w_s = num(width);
     let h_s = num(height);
+    let escaped_val = escape_xml_attr_multiline(value);
     writer
         .create_element("mxCell")
-        .with_attributes([
-            ("id", id),
-            ("value", value),
-            ("style", style),
-            ("vertex", "1"),
-            ("parent", parent),
-        ])
+        .with_attribute(("id", id))
+        .with_attribute(Attribute {
+            key: QName(b"value"),
+            value: Cow::Borrowed(escaped_val.as_bytes()),
+        })
+        .with_attributes([("style", style), ("vertex", "1"), ("parent", parent)])
         .write_inner_content(|w| {
             w.create_element("mxGeometry")
                 .with_attributes([
@@ -593,7 +615,8 @@ fn write_diagram_element(
                                         && let Some(ref document) = step.document
                                     {
                                         if step.document_style == DocumentStyle::Multiple {
-                                            let back = document_stack_back_rect(rect);
+                                            let back =
+                                                document_stack_back_rect(rect, Some(document));
                                             write_vertex(
                                                 w,
                                                 &format!("document-back-{}", step.id),
@@ -606,7 +629,7 @@ fn write_diagram_element(
                                                 back.height,
                                             )?;
                                         }
-                                        let doc = document_box_rect(rect);
+                                        let doc = document_box_rect(rect, Some(document));
                                         write_vertex(
                                             w,
                                             &format!("document-{}", step.id),

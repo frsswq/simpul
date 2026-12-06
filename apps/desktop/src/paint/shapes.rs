@@ -153,22 +153,32 @@ pub(super) fn paint_step(
         }
     }
 
-    // Document overlay (88 x 50 wavy-bottom sheet at bottom-right; single or stacked multiple)
+    // Document overlay (auto-sized wavy-bottom sheet at bottom-right; single or stacked multiple)
     if step.kind.allows_document()
         && let Some(ref doc_text) = step.document
     {
         if step.document_style == DocumentStyle::Multiple {
-            paint_document_shape(viewport, camera, document_stack_back_rect(rect), window);
+            paint_document_shape(
+                viewport,
+                camera,
+                document_stack_back_rect(rect, Some(doc_text)),
+                window,
+            );
         }
-        let doc = document_box_rect(rect);
+        let doc = document_box_rect(rect, Some(doc_text));
         paint_document_shape(viewport, camera, doc, window);
         if !editing_document {
             let text_rect = Rect::new(
                 doc.x + TEXT_SPACING,
                 doc.y + 2.0,
-                doc.width - TEXT_SPACING * 2.0,
-                doc.height - 11.0,
+                (doc.width - TEXT_SPACING * 2.0).max(16.0),
+                (doc.height * 0.84 - 4.0).max(12.0),
             );
+            let align = if doc_text.contains('\n') {
+                TextAlign::Left
+            } else {
+                TextAlign::Center
+            };
             paint_wrapped_text(
                 rect_to_screen(viewport, camera, text_rect),
                 doc_text,
@@ -176,7 +186,7 @@ pub(super) fn paint_step(
                 (DOCUMENT_FONT_SIZE * camera.zoom) as f32,
                 FontWeight::NORMAL,
                 color_ink(),
-                TextAlign::Center,
+                align,
                 window,
                 cx,
             );

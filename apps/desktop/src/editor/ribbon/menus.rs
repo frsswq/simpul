@@ -12,7 +12,7 @@ use gpui::{
     KeyDownEvent, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, px, rgb,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea};
 use gpui_component::{Sizable as _, h_flex, v_flex};
 use simpul_kernel::Slot;
 
@@ -468,7 +468,7 @@ impl FlowchartEditor {
             .p(px(SPACE_2))
             .gap(px(SPACE_2))
             .child(field_label("Document Callout"))
-            .child(Input::new(&self.step_doc_input).small());
+            .child(Textarea::new(&self.step_doc_input).small().h(px(76.0)));
 
         if step.document.is_some() {
             let cur_style = step.document_style;

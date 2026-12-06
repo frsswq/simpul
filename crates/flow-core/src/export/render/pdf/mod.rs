@@ -13,7 +13,7 @@ use crate::geometry::{
     ComputedLayout, Frame, document_box_rect, document_stack_back_rect, layout_flow,
     line_label_point, number_box_rect, shows_number,
 };
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled};
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, wrap_text_to_width};
 use crate::hops::{HOP_RADIUS, Hop, line_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters};
@@ -551,15 +551,15 @@ fn render_step(canvas: &mut PdfCanvas, step: &Step, rect: Rect) {
         && let Some(ref doc_text) = step.document
     {
         if step.document_style == DocumentStyle::Multiple {
-            draw_document_shape(canvas, document_stack_back_rect(rect));
+            draw_document_shape(canvas, document_stack_back_rect(rect, Some(doc_text)));
         }
-        let doc = document_box_rect(rect);
+        let doc = document_box_rect(rect, Some(doc_text));
         draw_document_shape(canvas, doc);
         let text_rect = Rect::new(
             doc.x + TEXT_SPACING,
             doc.y + 2.0,
             (doc.width - TEXT_SPACING * 2.0).max(16.0),
-            (doc.height - 11.0).max(12.0),
+            (doc.height * 0.84 - 4.0).max(12.0),
         );
         draw_wrapped_text(
             canvas,
@@ -645,26 +645,8 @@ fn quad_to_cubic(p0: Point, q: Point, p2: Point) -> (Point, Point) {
 }
 
 fn draw_wrapped_text(canvas: &mut PdfCanvas, rect: Rect, text: &str, font: PdfFont, size_px: f64) {
-    let max_chars = ((rect.width / (size_px * 0.52)).floor() as usize).max(4);
-    let mut lines: Vec<String> = Vec::new();
-    for raw_line in text.split('\n') {
-        let mut current = String::new();
-        for word in raw_line.split_whitespace() {
-            if current.is_empty() {
-                current.push_str(word);
-            } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
-                current.push(' ');
-                current.push_str(word);
-            } else {
-                lines.push(current);
-                current = String::new();
-                word.clone_into(&mut current);
-            }
-        }
-        if !current.is_empty() || raw_line.is_empty() {
-            lines.push(current);
-        }
-    }
+    let bold = matches!(font, PdfFont::SansBold | PdfFont::SerifBold);
+    let lines = wrap_text_to_width(text, rect.width, size_px, bold);
     if lines.is_empty() {
         return;
     }

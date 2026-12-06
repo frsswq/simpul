@@ -317,13 +317,18 @@ impl FlowchartEditor {
             }
             InlineEditTarget::StepDocument(step_id) => {
                 let rect = layout.step_rect(step_id)?;
-                let doc_rect = document_box_rect(rect);
+                let doc_text = live
+                    .steps
+                    .iter()
+                    .find(|s| s.id == *step_id)
+                    .and_then(|s| s.document.as_deref());
+                let doc_rect = document_box_rect(rect, doc_text);
                 let local = camera.world_rect_to_local(doc_rect);
                 Some(Rect::new(
                     local.x.max(8.0),
                     local.y.max(8.0),
-                    local.width.max(116.0),
-                    local.height.max(52.0),
+                    local.width.max(128.0),
+                    local.height.max(68.0),
                 ))
             }
             InlineEditTarget::Lane(lane_id) => {

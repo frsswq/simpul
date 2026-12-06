@@ -4,22 +4,28 @@
 use std::collections::HashMap;
 
 use crate::edits::resolve_all_line_sides_with_geometry;
-use crate::header_layout::compute_header_metrics;
+use crate::header_layout::{
+    compute_header_metrics, estimate_header_text_width, wrap_text_to_width,
+};
 use crate::metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 use crate::model::{DocumentStyle, Flow, GridSlot, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
     AstarScratch, BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, path_through,
     route_orthogonal_avoiding_with_scratch, segment_hits_any_obstacle,
 };
+use crate::style::{DOCUMENT_FONT_SIZE, TEXT_SPACING};
 use crate::template::SOP_TEMPLATE;
 
 /// Canonical grid cell width matching Process/Decision/Subprocess shapes.
 pub const CELL_WIDTH: f64 = 120.0;
 /// Canonical grid cell height matching Process/Decision/Subprocess shapes.
 pub const CELL_HEIGHT: f64 = 80.0;
-/// Attached document callout box width and height.
+/// Attached document callout box baseline width and height.
 pub(crate) const DOC_WIDTH: f64 = 88.0;
 pub(crate) const DOC_HEIGHT: f64 = 50.0;
+/// Maximum auto-sized dimensions for multi-line / bulleted document callouts.
+const MAX_DOC_WIDTH: f64 = 152.0;
+const MAX_DOC_HEIGHT: f64 = 120.0;
 /// Offset of the back sheet for stacked multi-document callouts.
 pub(crate) const DOC_STACK_DX: f64 = 4.0;
 pub(crate) const DOC_STACK_DY: f64 = -4.0;
@@ -200,19 +206,51 @@ pub fn end_point_rect(rect: Rect, side: Side) -> Point {
     }
 }
 
-/// Document box (88 x 50 px) overlapping the bottom-right corner of a step rectangle.
-pub fn document_box_rect(step_rect: Rect) -> Rect {
+/// Compute `(width, height)` for a document callout box, keeping the `88 x 50` baseline
+/// for short single-line labels and growing smoothly for multi-line / bulleted document lists.
+pub(crate) fn document_box_size(text: Option<&str>) -> (f64, f64) {
+    let Some(raw) = text.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (DOC_WIDTH, DOC_HEIGHT);
+    };
+    let pad_x = TEXT_SPACING * 2.0;
+    let base_inner_w = (DOC_WIDTH - pad_x).max(16.0);
+    let base_lines = wrap_text_to_width(raw, base_inner_w, DOCUMENT_FONT_SIZE, false);
+    if !raw.contains('\n') && base_lines.len() <= 2 {
+        return (DOC_WIDTH, DOC_HEIGHT);
+    }
+
+    let max_explicit_w = raw
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| estimate_header_text_width(l, DOCUMENT_FONT_SIZE, false))
+        .fold(0.0_f64, f64::max);
+    let width = (max_explicit_w + pad_x + 4.0)
+        .clamp(DOC_WIDTH, MAX_DOC_WIDTH)
+        .ceil();
+    let wrapped = wrap_text_to_width(raw, (width - pad_x).max(16.0), DOCUMENT_FONT_SIZE, false);
+    let line_count = wrapped.len().max(1);
+    // Reserve ~16% for the wavy document bottom edge plus top/bottom text margins.
+    let text_h = line_count as f64 * (DOCUMENT_FONT_SIZE * 1.32) + 8.0;
+    let height = (text_h / 0.84).clamp(DOC_HEIGHT, MAX_DOC_HEIGHT).ceil();
+    (width, height)
+}
+
+/// Document box (baseline 88 x 50 px, auto-sized for multi-line / bulleted text) overlapping
+/// the bottom-right corner of a step rectangle.
+pub fn document_box_rect(step_rect: Rect, text: Option<&str>) -> Rect {
+    let (w, h) = document_box_size(text);
     Rect::new(
-        step_rect.x + step_rect.width - DOC_WIDTH / 3.0,
-        step_rect.y + step_rect.height - DOC_HEIGHT / 3.0,
-        DOC_WIDTH,
-        DOC_HEIGHT,
+        step_rect.x + step_rect.width - w / 3.0,
+        step_rect.y + step_rect.height - h / 3.0,
+        w,
+        h,
     )
 }
 
 /// Back sheet box for a stacked multi-document callout (`DocumentStyle::Multiple`).
-pub fn document_stack_back_rect(step_rect: Rect) -> Rect {
-    let front = document_box_rect(step_rect);
+pub fn document_stack_back_rect(step_rect: Rect, text: Option<&str>) -> Rect {
+    let front = document_box_rect(step_rect, text);
     Rect::new(
         front.x + DOC_STACK_DX,
         front.y + DOC_STACK_DY,
@@ -230,7 +268,7 @@ pub fn shows_number(step: &Step) -> bool {
 pub fn step_visual_bottom_rect(step: &Step, step_rect: Rect) -> f64 {
     let base = step_rect.bottom();
     if step.kind.allows_document() && step.document.is_some() {
-        base.max(document_box_rect(step_rect).bottom())
+        base.max(document_box_rect(step_rect, step.document.as_deref()).bottom())
     } else {
         base
     }
@@ -240,9 +278,10 @@ pub fn step_visual_bottom_rect(step: &Step, step_rect: Rect) -> f64 {
 pub fn step_visual_right_rect(step: &Step, step_rect: Rect) -> f64 {
     let base = step_rect.right();
     if step.kind.allows_document() && step.document.is_some() {
-        let mut right = base.max(document_box_rect(step_rect).right());
+        let mut right = base.max(document_box_rect(step_rect, step.document.as_deref()).right());
         if step.document_style == DocumentStyle::Multiple {
-            right = right.max(document_stack_back_rect(step_rect).right());
+            right =
+                right.max(document_stack_back_rect(step_rect, step.document.as_deref()).right());
         }
         right
     } else {
@@ -303,7 +342,8 @@ pub(crate) struct GridGeometry {
 pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     let spec = SOP_TEMPLATE.frame;
 
-    // 1. Determine occupied columns and whether each column holds a document callout.
+    // 1. Determine occupied columns, whether each column holds a document callout, and any extra
+    // width overhang required by auto-sized multi-line document callouts beyond the 88 px baseline.
     let col_count = flow
         .steps
         .iter()
@@ -311,12 +351,26 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         .max()
         .unwrap_or(0);
     let mut col_has_doc = vec![false; col_count];
+    let mut col_extra_doc_right = vec![0.0_f64; col_count];
+    let mut col_max_doc_right = vec![0.0_f64; col_count];
+    let base_doc_overhang_x = DOC_WIDTH * 2.0 / 3.0;
     for step in &flow.steps {
         if step.kind.allows_document()
             && step.document.is_some()
             && let Some(flag) = col_has_doc.get_mut(usize::from(step.col))
         {
             *flag = true;
+            let (doc_w, _) = document_box_size(step.document.as_deref());
+            let stack_dx = if step.document_style == DocumentStyle::Multiple {
+                DOC_STACK_DX
+            } else {
+                0.0
+            };
+            let overhang = doc_w * 2.0 / 3.0 + stack_dx;
+            let c = usize::from(step.col);
+            col_max_doc_right[c] = col_max_doc_right[c].max(overhang);
+            col_extra_doc_right[c] =
+                col_extra_doc_right[c].max((doc_w * 2.0 / 3.0 - base_doc_overhang_x).max(0.0));
         }
     }
 
@@ -324,7 +378,7 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     let mut columns = Vec::with_capacity(col_count);
     let mut cur_x = spec.lane_header_width + spacing.pad_left();
     for (idx, &has_doc) in col_has_doc.iter().enumerate() {
-        let gap_after = spacing.col_gap_for(idx as u16, has_doc);
+        let gap_after = spacing.col_gap_for(idx as u16, has_doc) + col_extra_doc_right[idx];
         columns.push(ColumnBand {
             col: idx as u16,
             x: cur_x,
@@ -339,7 +393,11 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     if let Some(last_col) = columns.last() {
         let last_has_doc = col_has_doc.last().copied().unwrap_or(false);
         let extra = if last_has_doc {
-            DOC_WIDTH * 2.0 / 3.0 + DOC_STACK_DX
+            col_max_doc_right
+                .last()
+                .copied()
+                .unwrap_or(DOC_WIDTH * 2.0 / 3.0 + DOC_STACK_DX)
+                .max(DOC_WIDTH * 2.0 / 3.0 + DOC_STACK_DX)
         } else {
             0.0
         };
@@ -347,7 +405,7 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     }
     let header_metrics = compute_header_metrics(flow, est_right + spacing.margin_right(), None);
 
-    // 2. Determine track counts and document presence per (lane, track).
+    // 2. Determine track counts, document presence, and extra vertical overhang per (lane, track).
     let mut lane_track_counts: HashMap<&str, usize> =
         flow.lanes.iter().map(|l| (l.id.as_str(), 1usize)).collect();
     for step in &flow.steps {
@@ -355,18 +413,25 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         *count = (*count).max(usize::from(step.track) + 1);
     }
     let mut track_has_doc: HashMap<(&str, usize), bool> = HashMap::new();
+    let mut track_extra_doc_bottom: HashMap<(&str, usize), f64> = HashMap::new();
+    let base_doc_overhang_y = DOC_HEIGHT * 2.0 / 3.0;
     for step in &flow.steps {
         if step.kind.allows_document() && step.document.is_some() {
-            if let Some(ref end_lane) = step.end_lane {
+            let (_, doc_h) = document_box_size(step.document.as_deref());
+            let extra_y = (doc_h * 2.0 / 3.0 - base_doc_overhang_y).max(0.0);
+            let key = if let Some(ref end_lane) = step.end_lane {
                 let last_t = lane_track_counts
                     .get(end_lane.as_str())
                     .copied()
                     .unwrap_or(1)
                     .saturating_sub(1);
-                track_has_doc.insert((end_lane.as_str(), last_t), true);
+                (end_lane.as_str(), last_t)
             } else {
-                track_has_doc.insert((step.lane.as_str(), usize::from(step.track)), true);
-            }
+                (step.lane.as_str(), usize::from(step.track))
+            };
+            track_has_doc.insert(key, true);
+            let entry = track_extra_doc_bottom.entry(key).or_insert(0.0);
+            *entry = (*entry).max(extra_y);
         }
     }
 
@@ -388,11 +453,16 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
                 .get(&(lane.id.as_str(), t))
                 .copied()
                 .unwrap_or(false);
+            let extra_bottom = track_extra_doc_bottom
+                .get(&(lane.id.as_str(), t))
+                .copied()
+                .unwrap_or(0.0);
             if t + 1 < t_count {
-                let gap = spacing.track_gap_for(&lane.id, t as u16, has_doc);
+                let gap = spacing.track_gap_for(&lane.id, t as u16, has_doc) + extra_bottom;
                 y_inner += CELL_HEIGHT + gap;
             } else {
-                let pad_bottom = spacing.lane_pad_bottom_for(&lane.id, t as u16, has_doc);
+                let pad_bottom =
+                    spacing.lane_pad_bottom_for(&lane.id, t as u16, has_doc) + extra_bottom;
                 y_inner += CELL_HEIGHT + pad_bottom;
             }
         }
@@ -455,9 +525,9 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         };
         obstacles.push(rect);
         if step.kind.allows_document() && step.document.is_some() {
-            obstacles.push(document_box_rect(rect));
+            obstacles.push(document_box_rect(rect, step.document.as_deref()));
             if step.document_style == DocumentStyle::Multiple {
-                obstacles.push(document_stack_back_rect(rect));
+                obstacles.push(document_stack_back_rect(rect, step.document.as_deref()));
             }
         }
     }

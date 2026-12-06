@@ -436,9 +436,9 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
             && step.document.is_some()
             && let Some(rect) = layout.step_rect(&step.id)
         {
-            doc_rects.push(document_box_rect(rect));
+            doc_rects.push(document_box_rect(rect, step.document.as_deref()));
             if step.document_style == DocumentStyle::Multiple {
-                doc_rects.push(document_stack_back_rect(rect));
+                doc_rects.push(document_stack_back_rect(rect, step.document.as_deref()));
             }
         }
     }

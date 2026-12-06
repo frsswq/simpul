@@ -370,7 +370,7 @@ pub(crate) fn hit_step<'a>(
         rect.contains(world_pt)
             || (step.kind.allows_document()
                 && step.document.is_some()
-                && document_box_rect(rect).contains(world_pt))
+                && document_box_rect(rect, step.document.as_deref()).contains(world_pt))
     })
 }
 

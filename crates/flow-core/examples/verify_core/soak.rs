@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use flow_core::{
-    FlowLogo, GridSlot, History, Side, StepKind, add_lane, add_line, chain_step, compact_grid,
-    import_logo_bytes, layout_flow, line_hops, load_flow_bytes, move_step_to_slot, renumber,
-    reorder_lane, sample_flow, set_document, set_logo, update_step_text, write_drawio, write_svg,
-    write_vsdx,
+    DocumentStyle, FlowLogo, GridSlot, History, Side, StepKind, add_lane, add_line, chain_step,
+    compact_grid, document_box_rect, import_logo_bytes, layout_flow, line_hops, load_flow_bytes,
+    move_step_to_slot, renumber, reorder_lane, sample_flow, set_document, set_document_style,
+    set_logo, step_visual_bottom_rect, step_visual_right_rect, update_step_text, write_drawio,
+    write_pdf, write_svg, write_vsdx,
 };
 
 use crate::properties::Rng;
@@ -212,5 +213,122 @@ pub(crate) fn verify_edit_undo_layout_export_soak() -> Result<(), String> {
         format!("soak redo count ({redo_steps}) != undo count ({undo_steps})"),
     )?;
 
+    verify_multiline_document_callouts()?;
+
+    Ok(())
+}
+
+/// Verify multi-line / bulleted document callouts auto-size beyond the 88x50 baseline,
+/// preserve lane/column clearances without overlapping neighboring steps, and round-trip
+/// losslessly across `.drawio`, `.vsdx`, `.svg`, and `.pdf`.
+fn verify_multiline_document_callouts() -> Result<(), String> {
+    let base = sample_flow();
+    let step_id = base
+        .steps
+        .iter()
+        .find(|s| s.kind.allows_document())
+        .map(|s| s.id.clone())
+        .ok_or_else(|| "sample_flow missing process step for multi-line doc check".to_owned())?;
+
+    let bullet_text = "• Purchase Requisition Form\n• Vendor Quotation Summary\n• Budget Approval Memo\n• Signed PO Copy";
+    let with_doc = set_document(&base, &step_id, Some(bullet_text.to_owned()));
+    let with_doc = set_document_style(&with_doc, &step_id, DocumentStyle::Multiple);
+    with_doc.check_invariants()?;
+
+    let layout = layout_flow(&with_doc);
+    let step = with_doc
+        .steps
+        .iter()
+        .find(|s| s.id == step_id)
+        .ok_or_else(|| "missing target step".to_owned())?;
+    let step_rect = layout
+        .step_rect(&step_id)
+        .ok_or_else(|| "missing step rect".to_owned())?;
+
+    let baseline_box = document_box_rect(step_rect, Some("Document"));
+    let multi_box = document_box_rect(step_rect, step.document.as_deref());
+    check(
+        (baseline_box.width - 88.0).abs() < 0.01 && (baseline_box.height - 50.0).abs() < 0.01,
+        format!("short doc box drifted from 88x50 baseline: {baseline_box:?}"),
+    )?;
+    check(
+        multi_box.width > baseline_box.width && multi_box.height > baseline_box.height,
+        format!(
+            "multi-line bulleted doc did not auto-size beyond baseline: {multi_box:?} vs {baseline_box:?}"
+        ),
+    )?;
+    check(
+        multi_box.width <= 152.0 && multi_box.height <= 120.0,
+        format!("multi-line doc exceeded max bounds: {multi_box:?}"),
+    )?;
+
+    // Lane height and next column gap must accommodate the enlarged multi-line document callout.
+    let lane = layout
+        .frame
+        .lanes
+        .iter()
+        .find(|l| l.id == step.lane)
+        .ok_or_else(|| "missing lane for multi-line doc step".to_owned())?;
+    check(
+        step_visual_bottom_rect(step, step_rect) <= lane.rect.bottom() + 0.01,
+        format!(
+            "multi-line doc overflowed lane bottom: {:.2} > {:.2}",
+            step_visual_bottom_rect(step, step_rect),
+            lane.rect.bottom()
+        ),
+    )?;
+    for other in &with_doc.steps {
+        if other.id == step.id {
+            continue;
+        }
+        if let Some(other_rect) = layout.step_rect(&other.id) {
+            check(
+                !multi_box.intersects(other_rect),
+                format!(
+                    "multi-line doc box {multi_box:?} overlapped neighbor step {} {other_rect:?}",
+                    other.id
+                ),
+            )?;
+        }
+    }
+    check(
+        step_visual_right_rect(step, step_rect) <= layout.frame.width + 0.01,
+        "multi-line doc overflowed diagram frame right edge",
+    )?;
+
+    // Lossless round-trip across .drawio and .vsdx, plus valid .svg and .pdf exports.
+    let drawio = write_drawio(&with_doc);
+    let from_drawio = load_flow_bytes(drawio.as_bytes())
+        .map_err(|e| format!("multi-line doc load drawio: {e}"))?;
+    check(
+        from_drawio == with_doc,
+        format!(
+            "multi-line doc draw.io round-trip mismatch: {:?} vs {:?}",
+            from_drawio
+                .steps
+                .iter()
+                .find(|s| s.id == step_id)
+                .and_then(|s| s.document.as_deref()),
+            step.document.as_deref()
+        ),
+    )?;
+
+    let vsdx = write_vsdx(&with_doc).map_err(|e| format!("multi-line doc write vsdx: {e}"))?;
+    let from_vsdx = load_flow_bytes(&vsdx).map_err(|e| format!("multi-line doc load vsdx: {e}"))?;
+    check(
+        from_vsdx == with_doc,
+        "multi-line doc VSDX round-trip mismatch",
+    )?;
+
+    let svg = write_svg(&with_doc);
+    check(
+        svg.contains("Purchase Requisition Form") && svg.contains("Signed PO Copy"),
+        "multi-line doc SVG missing bullet lines",
+    )?;
+    let pdf = write_pdf(&with_doc).map_err(|e| format!("multi-line doc write pdf: {e}"))?;
+    check(
+        pdf.starts_with(b"%PDF-1.4\n"),
+        "multi-line doc PDF header invalid",
+    )?;
     Ok(())
 }
