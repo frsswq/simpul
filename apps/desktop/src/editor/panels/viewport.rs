@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use flow_core::{
-    Rect, StepKind, document_box_rect, line_label_point, set_column_gap, set_line_via, set_row_gap,
+    Point, Rect, StepKind, document_box_rect, line_label_point, set_line_via, set_row_gap,
     set_step_lane_span, step_at_slot, step_toward,
 };
 use gpui::{
@@ -16,7 +16,7 @@ use gpui_component::input::Textarea;
 use super::super::FlowchartEditor;
 use super::super::pointer::mode_cursor;
 use super::super::state::{
-    EditorMode, HeaderSelection, HoveredGap, InlineEditTarget, PageViewMode,
+    EditorMode, HeaderSelection, HorizontalGap, HoveredGap, InlineEditTarget, PageViewMode,
 };
 use crate::canvas_geom::GridDropTarget;
 use crate::paint::{CanvasPaintState, GapIndicator, SlotDropPreview, paint_canvas};
@@ -54,10 +54,12 @@ impl FlowchartEditor {
             is_live_preview = true;
         }
         if let EditorMode::ResizingColumnGap {
-            col, current_gap, ..
+            target,
+            current_gap,
+            ..
         } = self.mode
         {
-            live = set_column_gap(&live, col, Some(current_gap));
+            live = Self::apply_horizontal_gap_to_flow(&live, target, Some(current_gap));
             is_live_preview = true;
         }
         if let EditorMode::ResizingRowGap {
@@ -103,14 +105,29 @@ impl FlowchartEditor {
             } => Some(id.clone()),
             _ => None,
         };
+        let horizontal_gap_indicator =
+            |target: HorizontalGap, gap_px: u16, active: bool| match target {
+                HorizontalGap::LeftMargin => GapIndicator::LeftMargin { gap_px, active },
+                HorizontalGap::Column(col) => GapIndicator::Column {
+                    col,
+                    gap_px,
+                    active,
+                },
+                HorizontalGap::RightMargin => GapIndicator::RightMargin { gap_px, active },
+            };
         let gap_indicator = match &self.mode {
             EditorMode::ResizingColumnGap {
-                col, current_gap, ..
-            } => Some(GapIndicator::Column {
-                col: *col,
-                gap_px: *current_gap,
-                active: true,
-            }),
+                target,
+                current_gap,
+                ..
+            } => Some(horizontal_gap_indicator(*target, *current_gap, true)),
+            EditorMode::InlineEditing {
+                target: InlineEditTarget::HorizontalGap(target),
+            } => Some(horizontal_gap_indicator(
+                *target,
+                Self::effective_horizontal_gap(&live, *target),
+                true,
+            )),
             EditorMode::ResizingRowGap {
                 lane_id,
                 track,
@@ -125,11 +142,11 @@ impl FlowchartEditor {
                 active: true,
             }),
             EditorMode::Idle => self.hovered_gap().map(|hg| match hg {
-                HoveredGap::Column { col } => GapIndicator::Column {
-                    col,
-                    gap_px: live.spacing.effective_col_gap_px(col),
-                    active: false,
-                },
+                HoveredGap::Horizontal(target) => horizontal_gap_indicator(
+                    target,
+                    Self::effective_horizontal_gap(&live, target),
+                    false,
+                ),
                 HoveredGap::Row {
                     lane_id,
                     track,
@@ -355,6 +372,40 @@ impl FlowchartEditor {
                         local.height.max(40.0),
                     ))
                 }
+            }
+            InlineEditTarget::HorizontalGap(target) => {
+                let first_lane = layout.lanes.first()?;
+                let mid_x = match *target {
+                    HorizontalGap::LeftMargin => {
+                        let left_x = first_lane.header.right();
+                        let right_x = layout
+                            .columns
+                            .first()
+                            .map_or(left_x + live.spacing.pad_left(), |c| c.x);
+                        f64::midpoint(left_x, right_x)
+                    }
+                    HorizontalGap::Column(col) => {
+                        let idx = usize::from(col);
+                        let left_col = layout.columns.get(idx)?;
+                        let right_col = layout.columns.get(idx + 1)?;
+                        f64::midpoint(left_col.right(), right_col.x)
+                    }
+                    HorizontalGap::RightMargin => {
+                        let right_x = first_lane.rect.right();
+                        let left_x =
+                            (right_x - live.spacing.margin_right()).max(first_lane.header.right());
+                        f64::midpoint(left_x, right_x)
+                    }
+                };
+                let local = camera.world_to_local(Point::new(mid_x, first_lane.rect.y + 18.0));
+                let box_w = 88.0;
+                let box_h = 38.0;
+                Some(Rect::new(
+                    (local.x - box_w / 2.0).max(8.0),
+                    (local.y - box_h / 2.0).max(8.0),
+                    box_w,
+                    box_h,
+                ))
             }
             InlineEditTarget::SheetTab(_) => None,
         });

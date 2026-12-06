@@ -63,6 +63,9 @@ pub const DEFAULT_HORIZONTAL_SPACING: u16 = 80;
 pub const MIN_VERTICAL_SPACING: u16 = 24;
 pub const MAX_VERTICAL_SPACING: u16 = 160;
 pub const DEFAULT_VERTICAL_SPACING: u16 = 56;
+/// Bounds for independent leftmost/rightmost diagram margin overrides (CSS px).
+pub const MIN_MARGIN_SPACING: u16 = 16;
+pub const MAX_MARGIN_SPACING: u16 = 240;
 
 /// Bounds and defaults for logo scale percentage (`40%` to `160%`, default `100%`).
 pub const MIN_LOGO_SCALE_PCT: u16 = 40;
@@ -79,6 +82,12 @@ pub struct LayoutSpacing {
     /// Global vertical gap between stacked rows in CSS px (also scales top/bottom swimlane margin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical: Option<u16>,
+    /// Optional override for the leftmost margin between the swimlane header and column 0 (CSS px).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_margin: Option<u16>,
+    /// Optional override for the rightmost margin past the rightmost shape/connector (CSS px).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_margin: Option<u16>,
     /// Optional per-column horizontal gap overrides (key = column index, gap after that column).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub col_gaps: BTreeMap<u16, u16>,
@@ -91,6 +100,8 @@ impl LayoutSpacing {
     pub fn is_default(&self) -> bool {
         self.horizontal.is_none()
             && self.vertical.is_none()
+            && self.left_margin.is_none()
+            && self.right_margin.is_none()
             && self.col_gaps.is_empty()
             && self.row_gaps.is_empty()
     }
@@ -107,6 +118,38 @@ impl LayoutSpacing {
             Some(v) => v,
             None => DEFAULT_VERTICAL_SPACING,
         }
+    }
+
+    /// Derived default leftmost margin for a given global horizontal spacing (`48 px` at `80 px`).
+    pub fn default_left_margin_for(horizontal: u16) -> u16 {
+        (f64::from(horizontal) * 0.6).round().clamp(24.0, 96.0) as u16
+    }
+
+    /// Derived default rightmost margin for a given global horizontal spacing (`60 px` at `80 px`).
+    pub fn default_right_margin_for(horizontal: u16) -> u16 {
+        (f64::from(horizontal) * 0.75).round().clamp(28.0, 120.0) as u16
+    }
+
+    pub fn effective_left_margin_px(&self) -> u16 {
+        self.left_margin
+            .unwrap_or_else(|| Self::default_left_margin_for(self.effective_horizontal()))
+    }
+
+    pub fn effective_right_margin_px(&self) -> u16 {
+        self.right_margin
+            .unwrap_or_else(|| Self::default_right_margin_for(self.effective_horizontal()))
+    }
+
+    pub const fn has_left_margin_override(&self) -> bool {
+        self.left_margin.is_some()
+    }
+
+    pub const fn has_right_margin_override(&self) -> bool {
+        self.right_margin.is_some()
+    }
+
+    pub const fn has_outer_margin_override(&self) -> bool {
+        self.left_margin.is_some() || self.right_margin.is_some()
     }
 
     pub fn effective_col_gap_px(&self, col: u16) -> u16 {
@@ -145,6 +188,16 @@ impl LayoutSpacing {
             .filter(|&v| v != DEFAULT_VERTICAL_SPACING);
         let base_h = horizontal.unwrap_or(DEFAULT_HORIZONTAL_SPACING);
         let base_v = vertical.unwrap_or(DEFAULT_VERTICAL_SPACING);
+        let default_left = Self::default_left_margin_for(base_h);
+        let default_right = Self::default_right_margin_for(base_h);
+        let left_margin = self
+            .left_margin
+            .map(|v| v.clamp(MIN_MARGIN_SPACING, MAX_MARGIN_SPACING))
+            .filter(|&v| v != default_left);
+        let right_margin = self
+            .right_margin
+            .map(|v| v.clamp(MIN_MARGIN_SPACING, MAX_MARGIN_SPACING))
+            .filter(|&v| v != default_right);
 
         let col_gaps: BTreeMap<u16, u16> = self
             .col_gaps
@@ -175,6 +228,8 @@ impl LayoutSpacing {
         Self {
             horizontal,
             vertical,
+            left_margin,
+            right_margin,
             col_gaps,
             row_gaps,
         }
@@ -193,6 +248,20 @@ impl LayoutSpacing {
         {
             return Err(format!(
                 "ValidLayoutSpacing violated: vertical spacing {v} outside {MIN_VERTICAL_SPACING}..={MAX_VERTICAL_SPACING}"
+            ));
+        }
+        if let Some(left) = self.left_margin
+            && !(MIN_MARGIN_SPACING..=MAX_MARGIN_SPACING).contains(&left)
+        {
+            return Err(format!(
+                "ValidLayoutSpacing violated: left margin {left} outside {MIN_MARGIN_SPACING}..={MAX_MARGIN_SPACING}"
+            ));
+        }
+        if let Some(right) = self.right_margin
+            && !(MIN_MARGIN_SPACING..=MAX_MARGIN_SPACING).contains(&right)
+        {
+            return Err(format!(
+                "ValidLayoutSpacing violated: right margin {right} outside {MIN_MARGIN_SPACING}..={MAX_MARGIN_SPACING}"
             ));
         }
         for (&col, &gap) in &self.col_gaps {
@@ -329,16 +398,12 @@ impl LayoutSpacing {
 
     /// Left inset from swimlane header to column 0 (`48 px` at default `80 px` horizontal spacing).
     pub fn pad_left(&self) -> f64 {
-        (f64::from(self.effective_horizontal()) * 0.6)
-            .round()
-            .clamp(24.0, 96.0)
+        f64::from(self.effective_left_margin_px())
     }
 
     /// Right margin past the rightmost shape/connector (`60 px` at default `80 px` horizontal spacing).
     pub fn margin_right(&self) -> f64 {
-        (f64::from(self.effective_horizontal()) * 0.75)
-            .round()
-            .clamp(28.0, 120.0)
+        f64::from(self.effective_right_margin_px())
     }
 
     /// Vertical corridor gap between stacked tracks inside a swimlane (global fallback).

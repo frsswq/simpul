@@ -42,7 +42,7 @@ LineTo(e) == "s2"
 StepTargetModes == {"inline_editing", "edit_doc", "move_steps", "connect", "connect_kb"}
 LaneTargetModes == {"edit_lane", "reorder_lane", "palette_shape", "resize_row_gap"}
 LineTargetModes == {"edit_line", "drag_segment"}
-TargetFreeModes == {"idle", "pan", "marquee", "drag_zoom", "resize_col_gap"}
+TargetFreeModes == {"idle", "pan", "marquee", "drag_zoom", "resize_col_gap", "edit_gap"}
 
 Init ==
     /\ lanes = {"l1", "l2"}
@@ -196,9 +196,24 @@ BeginInlineDocumentEdit(s) ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
+\* editor/actions.rs::begin_inline_gap_edit (click outer margin or column gap corridor)
+BeginInlineGapEdit ==
+    /\ mode = "idle"
+    /\ mode' = "edit_gap"
+    /\ modeTarget' = None
+    /\ modeLane' = None
+    /\ modeLine' = None
+    /\ hoverKind' = "hidden"
+    /\ hoverStep' = None
+    /\ hoverToken' = 0
+    /\ UNCHANGED <<lanes, steps, stepLane, lines, selection, selectedLane,
+                   nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
 \* editor/actions.rs::commit_inline_edit (Enter / Blur / Escape)
 CommitInlineEdit ==
-    /\ mode \in {"inline_editing", "edit_doc", "edit_lane", "edit_line"}
+    /\ mode \in {"inline_editing", "edit_doc", "edit_lane", "edit_line", "edit_gap"}
     /\ mode' = "idle"
     /\ modeTarget' = None
     /\ modeLane' = None
@@ -335,7 +350,7 @@ FinishCanvasGesture ==
 \* editor/state.rs::HoverState::enter_step
 HoverEnterStep(s) ==
     /\ s \in steps
-    /\ mode \notin {"inline_editing", "edit_doc", "edit_lane", "edit_line", "connect_kb"}
+    /\ mode \notin {"inline_editing", "edit_doc", "edit_lane", "edit_line", "edit_gap", "connect_kb"}
     /\ hoverKind' = "on_step"
     /\ hoverStep' = s
     /\ hoverToken' = 0
@@ -553,6 +568,7 @@ Next ==
     \/ \E s \in StepIds : BeginInlineDocumentEdit(s)
     \/ \E l \in LaneIds : BeginInlineLaneEdit(l)
     \/ \E e \in LineIds : BeginInlineLineEdit(e)
+    \/ BeginInlineGapEdit
     \/ CommitInlineEdit
     \/ \E m \in {"move_steps", "connect", "connect_kb"}, s \in StepIds : StartStepInteraction(m, s)
     \/ \E m \in {"reorder_lane", "palette_shape", "resize_row_gap"}, l \in LaneIds : StartLaneInteraction(m, l)
@@ -628,7 +644,7 @@ HoverTargetExistsInFlow ==
     hoverKind /= "hidden" => hoverStep \in steps
 
 HoverHiddenDuringExclusiveModes ==
-    (mode \in {"inline_editing", "edit_doc", "edit_lane", "edit_line", "connect_kb"}) => (hoverKind = "hidden")
+    (mode \in {"inline_editing", "edit_doc", "edit_lane", "edit_line", "edit_gap", "connect_kb"}) => (hoverKind = "hidden")
 
 NoStaleGraceHide ==
     ~staleGraceHide

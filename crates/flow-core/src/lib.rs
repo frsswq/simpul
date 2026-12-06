@@ -33,10 +33,10 @@ pub use edits::{
     remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_layout_spacing,
     reset_line_routing, reset_line_sides, reset_line_via, reset_page_breaks,
     resolve_all_line_sides, set_column_gap, set_document, set_document_style, set_field, set_label,
-    set_lanes, set_layout_spacing, set_line_sides, set_line_via, set_logo, set_logo_scale_pct,
-    set_page_breaks, set_row_gap, set_step_end_lane, set_step_lane_span, step_at_slot, step_toward,
-    toggle_page_break, toggle_step_number, update_step_kind, update_step_number, update_step_text,
-    update_steps_kind,
+    set_lanes, set_layout_spacing, set_left_margin, set_line_sides, set_line_via, set_logo,
+    set_logo_scale_pct, set_page_breaks, set_right_margin, set_row_gap, set_step_end_lane,
+    set_step_lane_span, step_at_slot, step_toward, toggle_page_break, toggle_step_number,
+    update_step_kind, update_step_number, update_step_text, update_steps_kind,
 };
 pub use export::drawio::{
     read_drawio, read_drawio_with_info, read_workbook_drawio, write_drawio, write_workbook_drawio,
@@ -75,9 +75,9 @@ pub use model::{
     DEFAULT_HORIZONTAL_SPACING, DEFAULT_LOGO_SCALE_PCT, DEFAULT_VERTICAL_SPACING, DocumentStyle,
     End, FONT_PRESETS, FONT_SIZE_PRESETS, Flow, FlowLogo, GridSlot, LOGO_SCALE_STEP_PCT, Lane,
     LayoutSpacing, Line, MAX_FONT_SIZE, MAX_HORIZONTAL_SPACING, MAX_LINE_WAYPOINTS,
-    MAX_LOGO_SCALE_PCT, MAX_VERTICAL_SPACING, MIN_FONT_SIZE, MIN_HORIZONTAL_SPACING,
-    MIN_LOGO_SCALE_PCT, MIN_VERTICAL_SPACING, Point, Rect, Side, Step, StepKind, TextStyle,
-    Waypoint,
+    MAX_LOGO_SCALE_PCT, MAX_MARGIN_SPACING, MAX_VERTICAL_SPACING, MIN_FONT_SIZE,
+    MIN_HORIZONTAL_SPACING, MIN_LOGO_SCALE_PCT, MIN_MARGIN_SPACING, MIN_VERTICAL_SPACING, Point,
+    Rect, Side, Step, StepKind, TextStyle, Waypoint,
 };
 pub use pagination::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowPage, OPC_BADGE_HEIGHT, OPC_BADGE_TIP, OPC_BADGE_WIDTH,

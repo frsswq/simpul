@@ -135,6 +135,16 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 {
                     spacing.vertical = Some(v);
                 }
+                if let Some(raw_ml) = cell.object_attrs.get("simpulMarginL")
+                    && let Ok(ml) = raw_ml.trim().parse::<u16>()
+                {
+                    spacing.left_margin = Some(ml);
+                }
+                if let Some(raw_mr) = cell.object_attrs.get("simpulMarginR")
+                    && let Ok(mr) = raw_mr.trim().parse::<u16>()
+                {
+                    spacing.right_margin = Some(mr);
+                }
                 if let Some(raw_cg) = cell.object_attrs.get("simpulColGaps") {
                     spacing.col_gaps = LayoutSpacing::decode_col_gaps(raw_cg);
                 }

@@ -638,6 +638,20 @@ pub fn set_column_gap(flow: &Flow, col: u16, gap: Option<u16>) -> Flow {
     set_layout_spacing(flow, spacing)
 }
 
+/// Set or clear (`None`) the leftmost margin override between the swimlane header and column 0.
+pub fn set_left_margin(flow: &Flow, margin: Option<u16>) -> Flow {
+    let mut spacing = flow.spacing.clone();
+    spacing.left_margin = margin;
+    set_layout_spacing(flow, spacing)
+}
+
+/// Set or clear (`None`) the rightmost margin override past the rightmost shape/connector.
+pub fn set_right_margin(flow: &Flow, margin: Option<u16>) -> Flow {
+    let mut spacing = flow.spacing.clone();
+    spacing.right_margin = margin;
+    set_layout_spacing(flow, spacing)
+}
+
 /// Set or clear (`None`) a per-row / per-lane vertical gap override for `(lane_id, track)`.
 pub fn set_row_gap(flow: &Flow, lane_id: &str, track: u16, gap: Option<u16>) -> Flow {
     if !has_lane(flow, lane_id) {

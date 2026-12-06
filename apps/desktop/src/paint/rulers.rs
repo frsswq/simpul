@@ -413,11 +413,19 @@ pub(super) fn paint_connect_source_ring(
     ));
 }
 
-/// Active or hovered spacing corridor indicator drawn during column/row gap hover or drag.
+/// Active or hovered spacing corridor indicator drawn during margin/column/row gap hover or drag.
 #[derive(Debug, Clone)]
 pub enum GapIndicator {
+    LeftMargin {
+        gap_px: u16,
+        active: bool,
+    },
     Column {
         col: u16,
+        gap_px: u16,
+        active: bool,
+    },
+    RightMargin {
         gap_px: u16,
         active: bool,
     },
@@ -430,8 +438,49 @@ pub enum GapIndicator {
     },
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_vertical_gap_band(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    left_x: f64,
+    right_x: f64,
+    top_y: f64,
+    bot_y: f64,
+    gap_px: u16,
+    active: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let band_rect = Rect::new(left_x, top_y, (right_x - left_x).max(2.0), bot_y - top_y);
+    let alpha = if active { 0x1E } else { 0x0F };
+    window.paint_quad(fill(
+        rect_to_screen(viewport, camera, band_rect),
+        rgba((PRIMARY << 8) | alpha),
+    ));
+    let mid_x = f64::midpoint(left_x, right_x);
+    let top_sp = to_screen(viewport, camera, Point::new(mid_x, top_y));
+    let bot_sp = to_screen(viewport, camera, Point::new(mid_x, bot_y));
+    window.paint_quad(fill(
+        Bounds::new(
+            point(top_sp.x - px(0.75), top_sp.y),
+            size(px(1.5), (bot_sp.y - top_sp.y).max(px(2.0))),
+        ),
+        rgb(PRIMARY),
+    ));
+    let label = format!("{gap_px} px");
+    paint_pill_badge(
+        viewport,
+        camera,
+        Point::new(mid_x, top_y + 18.0),
+        &label,
+        PRIMARY,
+        window,
+        cx,
+    );
+}
+
 /// Paint a subtle Figma-style spacing corridor highlight and numeric badge when hovering or
-/// dragging an individual column or row gap directly on the canvas.
+/// dragging an outer margin, column gap, or row gap directly on the canvas.
 pub(super) fn paint_gap_indicator(
     viewport: Bounds<Pixels>,
     camera: Camera,
@@ -441,6 +490,29 @@ pub(super) fn paint_gap_indicator(
     cx: &mut App,
 ) {
     match indicator {
+        GapIndicator::LeftMargin { gap_px, active } => {
+            let (Some(first_lane), Some(last_lane)) = (layout.lanes.first(), layout.lanes.last())
+            else {
+                return;
+            };
+            let left_x = first_lane.header.right();
+            let right_x = layout
+                .columns
+                .first()
+                .map_or(left_x + f64::from(*gap_px), |c| c.x);
+            paint_vertical_gap_band(
+                viewport,
+                camera,
+                left_x,
+                right_x,
+                first_lane.rect.y,
+                last_lane.rect.bottom(),
+                *gap_px,
+                *active,
+                window,
+                cx,
+            );
+        }
         GapIndicator::Column {
             col,
             gap_px,
@@ -456,36 +528,35 @@ pub(super) fn paint_gap_indicator(
             else {
                 return;
             };
-            let top_y = first_lane.rect.y;
-            let bot_y = last_lane.rect.bottom();
-            let band_rect = Rect::new(
-                left_col.right(),
-                top_y,
-                (right_col.x - left_col.right()).max(2.0),
-                bot_y - top_y,
-            );
-            let alpha = if *active { 0x1E } else { 0x0F };
-            window.paint_quad(fill(
-                rect_to_screen(viewport, camera, band_rect),
-                rgba((PRIMARY << 8) | alpha),
-            ));
-            let mid_x = f64::midpoint(left_col.right(), right_col.x);
-            let top_sp = to_screen(viewport, camera, Point::new(mid_x, top_y));
-            let bot_sp = to_screen(viewport, camera, Point::new(mid_x, bot_y));
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(top_sp.x - px(0.75), top_sp.y),
-                    size(px(1.5), (bot_sp.y - top_sp.y).max(px(2.0))),
-                ),
-                rgb(PRIMARY),
-            ));
-            let label = format!("{gap_px} px");
-            paint_pill_badge(
+            paint_vertical_gap_band(
                 viewport,
                 camera,
-                Point::new(mid_x, top_y + 18.0),
-                &label,
-                PRIMARY,
+                left_col.right(),
+                right_col.x,
+                first_lane.rect.y,
+                last_lane.rect.bottom(),
+                *gap_px,
+                *active,
+                window,
+                cx,
+            );
+        }
+        GapIndicator::RightMargin { gap_px, active } => {
+            let (Some(first_lane), Some(last_lane)) = (layout.lanes.first(), layout.lanes.last())
+            else {
+                return;
+            };
+            let right_x = first_lane.rect.right();
+            let left_x = (right_x - f64::from(*gap_px)).max(first_lane.header.right());
+            paint_vertical_gap_band(
+                viewport,
+                camera,
+                left_x,
+                right_x,
+                first_lane.rect.y,
+                last_lane.rect.bottom(),
+                *gap_px,
+                *active,
                 window,
                 cx,
             );

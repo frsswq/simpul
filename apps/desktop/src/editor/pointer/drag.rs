@@ -3,12 +3,12 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, MAX_HORIZONTAL_SPACING, MAX_VERTICAL_SPACING,
-    MIN_HORIZONTAL_SPACING, MIN_VERTICAL_SPACING, Point, Rect, Side, add_line, drag_path_segment,
-    insert_lane_at, move_page_break, move_step_to_new_column, move_step_to_new_track,
-    move_step_to_slot, move_steps_by_delta, nearest_side_rect, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, reorder_lane,
-    set_column_gap, set_document, set_line_via, set_row_gap, set_step_lane_span, step_at_slot,
+    ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, MAX_VERTICAL_SPACING, MIN_VERTICAL_SPACING,
+    Point, Rect, Side, add_line, drag_path_segment, insert_lane_at, move_page_break,
+    move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
+    nearest_side_rect, place_step, place_step_in_new_column, place_step_in_new_track,
+    reconnect_line, reorder_lane, set_document, set_line_via, set_row_gap, set_step_lane_span,
+    step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, Window};
 
@@ -180,20 +180,20 @@ impl FlowchartEditor {
                 cx.notify();
             }
             EditorMode::ResizingColumnGap {
+                target,
                 start_world_x,
                 initial_gap,
                 current_gap,
                 moved,
-                ..
             } => {
                 let delta = world_pt.x - *start_world_x;
                 if delta.abs() > 2.0 {
                     *moved = true;
                 }
-                let next = (f64::from(*initial_gap) + delta).round().clamp(
-                    f64::from(MIN_HORIZONTAL_SPACING),
-                    f64::from(MAX_HORIZONTAL_SPACING),
-                ) as u16;
+                let (min_px, max_px) = Self::horizontal_gap_bounds(*target);
+                let next = (f64::from(*initial_gap) + delta)
+                    .round()
+                    .clamp(f64::from(min_px), f64::from(max_px)) as u16;
                 if *current_gap != next {
                     *current_gap = next;
                     cx.notify();
@@ -676,23 +676,18 @@ impl FlowchartEditor {
                 }
             }
             EditorMode::ResizingColumnGap {
-                col,
+                target,
                 initial_gap,
                 current_gap,
                 moved,
                 ..
             } => {
-                if moved && current_gap != initial_gap {
-                    self.apply_edit_and_sync(
-                        |f| set_column_gap(f, col, Some(current_gap)),
-                        window,
-                        cx,
-                    );
-                    self.set_status(
-                        format!("Column {} gap set to {} px.", col + 1, current_gap),
-                        false,
-                        cx,
-                    );
+                if moved {
+                    if current_gap != initial_gap {
+                        self.commit_horizontal_gap(target, Some(current_gap), window, cx);
+                    }
+                } else {
+                    self.begin_inline_gap_edit(target, window, cx);
                 }
             }
             EditorMode::ResizingRowGap {

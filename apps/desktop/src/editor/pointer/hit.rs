@@ -11,7 +11,7 @@ use gpui::{CursorStyle, Pixels, Point as GpuiPoint};
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
-use super::super::state::{EditorMode, HoveredGap, PageViewMode};
+use super::super::state::{EditorMode, HorizontalGap, HoveredGap, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
     hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
@@ -69,9 +69,7 @@ pub(in crate::editor) enum CanvasHit {
     HeaderTitle,
     HeaderCode,
     PageBreak(u16),
-    ColumnGap {
-        col: u16,
-    },
+    HorizontalGap(HorizontalGap),
     RowGap {
         lane_id: String,
         track: u16,
@@ -96,7 +94,7 @@ impl CanvasHit {
             | Self::Line(_)
             | Self::HeaderLogo => CursorStyle::PointingHand,
             Self::HeaderTitle | Self::HeaderCode | Self::StepDocument(_) => CursorStyle::IBeam,
-            Self::PageBreak(_) | Self::ColumnGap { .. } => CursorStyle::ResizeLeftRight,
+            Self::PageBreak(_) | Self::HorizontalGap(_) => CursorStyle::ResizeLeftRight,
             Self::RowGap { .. } | Self::StepSpanHandle { .. } => CursorStyle::ResizeUpDown,
             Self::LineSegmentHandle { horizontal, .. } => {
                 if *horizontal {
@@ -333,42 +331,75 @@ impl FlowchartEditor {
                 }
             }
 
-            // Direct drag-to-resize gap handles in empty swimlane body corridors.
+            // Direct drag-to-resize gap handles in empty swimlane body corridors & outer margins.
             let body_left = first_lane.header.right();
             let body_right = first_lane.rect.right();
-            if world_pt.x >= body_left && world_pt.x <= body_right {
-                let border_tol = (6.0 / zoom).clamp(4.0, 10.0);
-                for lane in &layout.lanes {
-                    if (world_pt.y - lane.rect.bottom()).abs() <= border_tol {
-                        let last_track = lane.track_ys.len().saturating_sub(1) as u16;
-                        return CanvasHit::RowGap {
-                            lane_id: lane.id.clone(),
-                            track: last_track,
-                            is_lane_bottom: true,
-                        };
-                    }
-                    if world_pt.y >= lane.rect.y && world_pt.y <= lane.rect.bottom() {
-                        for t in 0..lane.track_ys.len().saturating_sub(1) {
-                            let gap_top = lane.track_ys[t] + CELL_HEIGHT + 6.0;
-                            let gap_bot = lane.track_ys[t + 1] - 6.0;
-                            if gap_bot > gap_top && world_pt.y >= gap_top && world_pt.y <= gap_bot {
-                                return CanvasHit::RowGap {
-                                    lane_id: lane.id.clone(),
-                                    track: t as u16,
-                                    is_lane_bottom: false,
-                                };
+            let border_tol = (6.0 / zoom).clamp(4.0, 10.0);
+            if world_pt.x >= body_left && world_pt.x <= body_right + border_tol {
+                // Right frame border handle (drag anywhere along the right edge of the lanes).
+                if world_pt.y >= top_y
+                    && world_pt.y <= bot_y
+                    && (world_pt.x - body_right).abs() <= border_tol
+                {
+                    return CanvasHit::HorizontalGap(HorizontalGap::RightMargin);
+                }
+                if world_pt.x <= body_right {
+                    for lane in &layout.lanes {
+                        if (world_pt.y - lane.rect.bottom()).abs() <= border_tol {
+                            let last_track = lane.track_ys.len().saturating_sub(1) as u16;
+                            return CanvasHit::RowGap {
+                                lane_id: lane.id.clone(),
+                                track: last_track,
+                                is_lane_bottom: true,
+                            };
+                        }
+                        if world_pt.y >= lane.rect.y && world_pt.y <= lane.rect.bottom() {
+                            for t in 0..lane.track_ys.len().saturating_sub(1) {
+                                let gap_top = lane.track_ys[t] + CELL_HEIGHT + 6.0;
+                                let gap_bot = lane.track_ys[t + 1] - 6.0;
+                                if gap_bot > gap_top
+                                    && world_pt.y >= gap_top
+                                    && world_pt.y <= gap_bot
+                                {
+                                    return CanvasHit::RowGap {
+                                        lane_id: lane.id.clone(),
+                                        track: t as u16,
+                                        is_lane_bottom: false,
+                                    };
+                                }
                             }
                         }
                     }
                 }
-                if world_pt.y >= top_y && world_pt.y <= bot_y && layout.columns.len() >= 2 {
-                    for c in 0..(layout.columns.len() - 1) {
+                if world_pt.y >= top_y && world_pt.y <= bot_y {
+                    // Leftmost margin corridor (between swimlane header and column 0; works with 1+ cols).
+                    if let Some(first_col) = layout.columns.first() {
+                        let left_w = first_col.x - body_left;
+                        let inset_r = (left_w - 8.0).clamp(2.0, 6.0);
+                        let gap_right = first_col.x - inset_r;
+                        if gap_right > body_left
+                            && world_pt.x >= body_left
+                            && world_pt.x <= gap_right
+                        {
+                            return CanvasHit::HorizontalGap(HorizontalGap::LeftMargin);
+                        }
+                    }
+                    // Interior column gap corridors (between column c and column c + 1).
+                    for c in 0..layout.columns.len().saturating_sub(1) {
                         let gap_left = layout.columns[c].right() + 6.0;
                         let gap_right = layout.columns[c + 1].x - 6.0;
                         if gap_right > gap_left && world_pt.x >= gap_left && world_pt.x <= gap_right
                         {
-                            return CanvasHit::ColumnGap { col: c as u16 };
+                            return CanvasHit::HorizontalGap(HorizontalGap::Column(c as u16));
                         }
+                    }
+                    // Rightmost margin corridor (between content right edge and right frame border).
+                    let margin_r = flow.spacing.margin_right();
+                    let band_left = body_right - margin_r;
+                    let inset_l = (margin_r - 8.0).clamp(0.0, 6.0);
+                    let gap_left = band_left + inset_l;
+                    if world_pt.x >= gap_left && world_pt.x <= body_right + border_tol {
+                        return CanvasHit::HorizontalGap(HorizontalGap::RightMargin);
                     }
                 }
             }
@@ -387,7 +418,7 @@ impl FlowchartEditor {
         let next = HoverCursor(hit.cursor(connecting_kb));
         let next_logo_hover = matches!(hit, CanvasHit::HeaderLogo);
         let next_gap = match hit {
-            CanvasHit::ColumnGap { col } => Some(HoveredGap::Column { col }),
+            CanvasHit::HorizontalGap(target) => Some(HoveredGap::Horizontal(target)),
             CanvasHit::RowGap {
                 lane_id,
                 track,

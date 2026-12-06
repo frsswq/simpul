@@ -403,13 +403,14 @@ impl FlowchartEditor {
     }
 
     fn spacing_reset_btn_width(&self) -> f32 {
-        let col_override = self
-            .selected_spacing_column()
-            .is_some_and(|c| self.flow().spacing.has_col_gap_override(c));
+        let scoped_col = self.selected_spacing_column();
+        let col_override = scoped_col.is_some_and(|c| self.flow().spacing.has_col_gap_override(c));
+        let outer_margin_override =
+            scoped_col.is_none() && self.flow().spacing.has_outer_margin_override();
         let row_override = self
             .selected_spacing_row()
             .is_some_and(|(lid, t)| self.flow().spacing.has_row_gap_override(&lid, t));
-        if col_override || row_override {
+        if col_override || row_override || outer_margin_override {
             24.0 + SPACE_1
         } else {
             0.0

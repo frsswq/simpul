@@ -169,6 +169,8 @@ fn write_title_object(
     let page_breaks_attr = encode_page_breaks(flow.page_breaks.as_deref());
     let spacing_h_attr = flow.spacing.horizontal.map(|h| h.to_string());
     let spacing_v_attr = flow.spacing.vertical.map(|v| v.to_string());
+    let margin_l_attr = flow.spacing.left_margin.map(|m| m.to_string());
+    let margin_r_attr = flow.spacing.right_margin.map(|m| m.to_string());
     let col_gaps_attr = flow.spacing.encode_col_gaps();
     let row_gaps_attr = flow.spacing.encode_row_gaps();
     let logo_scale_attr = flow.logo_scale_pct.map(|p| p.to_string());
@@ -181,6 +183,12 @@ fn write_title_object(
     }
     if let Some(ref v) = spacing_v_attr {
         extra_attrs.push(("simpulSpacingV".to_owned(), v.as_str()));
+    }
+    if let Some(ref ml) = margin_l_attr {
+        extra_attrs.push(("simpulMarginL".to_owned(), ml.as_str()));
+    }
+    if let Some(ref mr) = margin_r_attr {
+        extra_attrs.push(("simpulMarginR".to_owned(), mr.as_str()));
     }
     if let Some(ref cg) = col_gaps_attr {
         extra_attrs.push(("simpulColGaps".to_owned(), cg.as_str()));

@@ -468,6 +468,8 @@ pub fn large_sample_flow() -> Flow {
         spacing: LayoutSpacing {
             horizontal: None,
             vertical: None,
+            left_margin: None,
+            right_margin: None,
             col_gaps,
             row_gaps,
         },

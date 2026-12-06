@@ -168,6 +168,16 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             {
                 spacing.vertical = Some(v);
             }
+            if let Some(raw_ml) = shape.raw.props.get("SimpulMarginL")
+                && let Ok(ml) = raw_ml.trim().parse::<u16>()
+            {
+                spacing.left_margin = Some(ml);
+            }
+            if let Some(raw_mr) = shape.raw.props.get("SimpulMarginR")
+                && let Ok(mr) = raw_mr.trim().parse::<u16>()
+            {
+                spacing.right_margin = Some(mr);
+            }
             if let Some(raw_cg) = shape.raw.props.get("SimpulColGaps") {
                 spacing.col_gaps = LayoutSpacing::decode_col_gaps(raw_cg);
             }

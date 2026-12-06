@@ -1,7 +1,7 @@
 //! Row 2 of the top ribbon: Figma-style Font Family/Size/Bold controls, Horizontal & Vertical
 //! Margin/Spacing inputs, and contextual Shape, Connector, Multi-select, and Swimlane actions.
 
-use flow_core::{TextStylePatch, set_column_gap, set_row_gap};
+use flow_core::{TextStylePatch, set_column_gap, set_left_margin, set_right_margin, set_row_gap};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
@@ -248,16 +248,25 @@ impl FlowchartEditor {
         // 4. Context-aware Horizontal & Vertical Margin Spacing controls (per-column/row or global)
         let scoped_col = self.selected_spacing_column();
         let scoped_row = self.selected_spacing_row();
-        let col_override = scoped_col.is_some_and(|c| self.flow().spacing.has_col_gap_override(c));
+        let spacing = &self.flow().spacing;
+        let col_override = scoped_col.is_some_and(|c| spacing.has_col_gap_override(c));
+        let outer_margin_override = scoped_col.is_none() && spacing.has_outer_margin_override();
+        let h_highlighted = col_override || outer_margin_override;
         let row_override = scoped_row
             .as_ref()
-            .is_some_and(|(lid, t)| self.flow().spacing.has_row_gap_override(lid, *t));
+            .is_some_and(|(lid, t)| spacing.has_row_gap_override(lid, *t));
         let h_tooltip = match scoped_col {
             Some(c) => format!(
                 "Column {} Gap (px, 32-200) · Drag gap on canvas or type",
                 c + 1
             ),
-            None => "Global Column Spacing & Margin (px, 32-200)".to_owned(),
+            None if outer_margin_override => format!(
+                "Global Column Spacing (px, 32-200) · Left margin {} px, Right margin {} px",
+                spacing.effective_left_margin_px(),
+                spacing.effective_right_margin_px(),
+            ),
+            None => "Global Column Spacing & Margin (px, 32-200) · Drag margins or gaps on canvas"
+                .to_owned(),
         };
         let v_tooltip = match &scoped_row {
             Some(_) => {
@@ -274,15 +283,15 @@ impl FlowchartEditor {
             .pr(px(SPACE_0_5))
             .rounded(px(RADIUS_SM))
             .border_1()
-            .border_color(rgb(if col_override { ACCENT_BORDER } else { BORDER }))
-            .bg(rgb(if col_override { ACCENT } else { CARD }))
+            .border_color(rgb(if h_highlighted { ACCENT_BORDER } else { BORDER }))
+            .bg(rgb(if h_highlighted { ACCENT } else { CARD }))
             .items_center()
             .gap(px(SPACE_0_5))
             .tooltip(move |window, cx| Tooltip::new(h_tooltip.clone()).build(window, cx))
             .child(svg_icon(
                 ICON_SPACING_H,
                 ICON_SM,
-                if col_override {
+                if h_highlighted {
                     ACCENT_FOREGROUND
                 } else {
                     MUTED_FOREGROUND
@@ -332,9 +341,15 @@ impl FlowchartEditor {
                     .child(Input::new(&self.spacing_v_input).appearance(false).xsmall()),
             );
 
-        let reset_gap_btn = (col_override || row_override).then(|| {
+        let reset_gap_btn = (col_override || row_override || outer_margin_override).then(|| {
             let col_to_clear = scoped_col;
             let row_to_clear = scoped_row.clone();
+            let clear_outer = outer_margin_override;
+            let reset_tip = if clear_outer && !col_override && !row_override {
+                "Reset left/right margins to global spacing"
+            } else {
+                "Reset selected column/row spacing to global"
+            };
             div()
                 .id("rb-spacing-reset-local")
                 .w(px(24.0))
@@ -348,9 +363,7 @@ impl FlowchartEditor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(|window, cx| {
-                    Tooltip::new("Reset selected column/row spacing to global").build(window, cx)
-                })
+                .tooltip(move |window, cx| Tooltip::new(reset_tip).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let c = col_to_clear;
                     let r = row_to_clear.clone();
@@ -359,6 +372,9 @@ impl FlowchartEditor {
                             let mut next = f.clone();
                             if let Some(col) = c {
                                 next = set_column_gap(&next, col, None);
+                            } else if clear_outer {
+                                next = set_left_margin(&next, None);
+                                next = set_right_margin(&next, None);
                             }
                             if let Some((ref lid, track)) = r {
                                 next = set_row_gap(&next, lid, track, None);

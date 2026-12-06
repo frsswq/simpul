@@ -380,6 +380,12 @@ fn build_vsdx_page_xml(
     if let Some(v) = flow.spacing.vertical {
         cff_prop_storage.push(("SimpulSpacingV".to_owned(), v.to_string()));
     }
+    if let Some(ml) = flow.spacing.left_margin {
+        cff_prop_storage.push(("SimpulMarginL".to_owned(), ml.to_string()));
+    }
+    if let Some(mr) = flow.spacing.right_margin {
+        cff_prop_storage.push(("SimpulMarginR".to_owned(), mr.to_string()));
+    }
     if let Some(cg) = flow.spacing.encode_col_gaps() {
         cff_prop_storage.push(("SimpulColGaps".to_owned(), cg));
     }

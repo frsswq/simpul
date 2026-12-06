@@ -12,8 +12,8 @@ use gpui::{Context, KeyDownEvent, Window, actions};
 
 use super::FlowchartEditor;
 use super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, DRAFT_SLOT, DiscardIntent, EditorMode, HoverEvent,
-    InlineEditTarget, ToolbarMenu,
+    CONTEXT_MENU_SLOT, ContextMenuState, DRAFT_SLOT, DiscardIntent, EditorMode, HorizontalGap,
+    HoverEvent, InlineEditTarget, ToolbarMenu,
 };
 
 actions!(
@@ -594,6 +594,19 @@ impl FlowchartEditor {
         self.focus_inline_editor(value, window, cx);
     }
 
+    pub(super) fn begin_inline_gap_edit(
+        &mut self,
+        target: HorizontalGap,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = Self::effective_horizontal_gap(self.flow(), target).to_string();
+        self.mode = EditorMode::InlineEditing {
+            target: InlineEditTarget::HorizontalGap(target),
+        };
+        self.focus_inline_editor(value, window, cx);
+    }
+
     fn focus_inline_editor(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.inline_editor.update(cx, |state, cx| {
@@ -656,6 +669,16 @@ impl FlowchartEditor {
                         window,
                         cx,
                     );
+                }
+                InlineEditTarget::HorizontalGap(target) => {
+                    let digits = trimmed.trim_end_matches("px").trim_end_matches("PX").trim();
+                    if digits.is_empty() {
+                        self.commit_horizontal_gap(target, None, window, cx);
+                    } else if let Ok(parsed) = digits.parse::<u16>()
+                        && parsed != Self::effective_horizontal_gap(self.flow(), target)
+                    {
+                        self.commit_horizontal_gap(target, Some(parsed), window, cx);
+                    }
                 }
                 InlineEditTarget::SheetTab(index) => {
                     self.apply_sheet_rename(index, trimmed, cx);

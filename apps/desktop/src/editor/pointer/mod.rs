@@ -8,14 +8,18 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use flow_core::{
-    End, Point, Side, add_line, frame_of, place_step, place_step_in_new_column,
-    place_step_in_new_track, set_column_gap, set_row_gap, step_at_slot,
+    End, Flow, MAX_HORIZONTAL_SPACING, MAX_MARGIN_SPACING, MIN_HORIZONTAL_SPACING,
+    MIN_MARGIN_SPACING, Point, Side, add_line, frame_of, place_step, place_step_in_new_column,
+    place_step_in_new_track, set_column_gap, set_left_margin, set_right_margin, set_row_gap,
+    step_at_slot,
 };
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
 pub(super) use self::hit::{CanvasHit, mode_cursor, nearest_page_break_column};
 use super::FlowchartEditor;
-use super::state::{EditorMode, HeaderSelection, HoverEffect, HoverEvent, PageViewMode};
+use super::state::{
+    EditorMode, HeaderSelection, HorizontalGap, HoverEffect, HoverEvent, PageViewMode,
+};
 use crate::canvas_geom::{
     GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
     is_side_occupied,
@@ -26,6 +30,71 @@ use crate::paint::minimap_transform;
 const AUTOCONNECT_GRACE_MS: u64 = 500;
 
 impl FlowchartEditor {
+    pub(in crate::editor) fn effective_horizontal_gap(flow: &Flow, target: HorizontalGap) -> u16 {
+        match target {
+            HorizontalGap::LeftMargin => flow.spacing.effective_left_margin_px(),
+            HorizontalGap::Column(col) => flow.spacing.effective_col_gap_px(col),
+            HorizontalGap::RightMargin => flow.spacing.effective_right_margin_px(),
+        }
+    }
+
+    pub(super) const fn horizontal_gap_bounds(target: HorizontalGap) -> (u16, u16) {
+        match target {
+            HorizontalGap::LeftMargin | HorizontalGap::RightMargin => {
+                (MIN_MARGIN_SPACING, MAX_MARGIN_SPACING)
+            }
+            HorizontalGap::Column(_) => (MIN_HORIZONTAL_SPACING, MAX_HORIZONTAL_SPACING),
+        }
+    }
+
+    pub(in crate::editor) fn apply_horizontal_gap_to_flow(
+        flow: &Flow,
+        target: HorizontalGap,
+        px: Option<u16>,
+    ) -> Flow {
+        match target {
+            HorizontalGap::LeftMargin => set_left_margin(flow, px),
+            HorizontalGap::Column(col) => set_column_gap(flow, col, px),
+            HorizontalGap::RightMargin => set_right_margin(flow, px),
+        }
+    }
+
+    pub(in crate::editor) fn commit_horizontal_gap(
+        &mut self,
+        target: HorizontalGap,
+        px: Option<u16>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_edit_and_sync(
+            |f| Self::apply_horizontal_gap_to_flow(f, target, px),
+            window,
+            cx,
+        );
+        let msg = match (target, px) {
+            (HorizontalGap::LeftMargin, None) => "Reset left margin to global spacing.".to_owned(),
+            (HorizontalGap::RightMargin, None) => {
+                "Reset right margin to global spacing.".to_owned()
+            }
+            (HorizontalGap::Column(col), None) => {
+                format!("Reset column {} gap to global spacing.", col + 1)
+            }
+            (HorizontalGap::LeftMargin, Some(_)) => {
+                let effective = self.flow().spacing.effective_left_margin_px();
+                format!("Left margin set to {effective} px.")
+            }
+            (HorizontalGap::RightMargin, Some(_)) => {
+                let effective = self.flow().spacing.effective_right_margin_px();
+                format!("Right margin set to {effective} px.")
+            }
+            (HorizontalGap::Column(col), Some(_)) => {
+                let effective = self.flow().spacing.effective_col_gap_px(col);
+                format!("Column {} gap set to {effective} px.", col + 1)
+            }
+        };
+        self.set_status(msg, false, cx);
+    }
+
     pub(super) fn dispatch_hover(&mut self, event: HoverEvent, cx: &mut Context<Self>) {
         let effects = self.hover.step(&mut self.hover_seq, event);
         for effect in effects {
@@ -334,19 +403,14 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
-            CanvasHit::ColumnGap { col } => {
+            CanvasHit::HorizontalGap(target) => {
                 if event.click_count >= 2 {
-                    self.apply_edit_and_sync(|f| set_column_gap(f, col, None), window, cx);
-                    self.set_status(
-                        format!("Reset column {} gap to global spacing.", col + 1),
-                        false,
-                        cx,
-                    );
+                    self.commit_horizontal_gap(target, None, window, cx);
                     return;
                 }
-                let initial_gap = self.flow().spacing.effective_col_gap_px(col);
+                let initial_gap = Self::effective_horizontal_gap(self.flow(), target);
                 self.mode = EditorMode::ResizingColumnGap {
-                    col,
+                    target,
                     start_world_x: world_pt.x,
                     initial_gap,
                     current_gap: initial_gap,

@@ -18,8 +18,8 @@ pub(super) use self::io_machine::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DiscardEffect,
     DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, HeaderSelection,
-    HoveredGap, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect, SaveEvent,
-    SaveFileState, StatusMessage, ToolbarMenu,
+    HorizontalGap, HoveredGap, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect,
+    SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
 };
 pub use self::verify::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::canvas_geom::GridDropTarget;
@@ -32,6 +32,7 @@ pub(super) enum InlineEditTarget {
     Lane(String),
     Line(String),
     HeaderField(String),
+    HorizontalGap(HorizontalGap),
     SheetTab(usize),
 }
 
@@ -115,9 +116,9 @@ pub(super) enum EditorMode {
         cursor_world: Option<Point>,
         dragged: bool,
     },
-    /// Dragging the horizontal gap corridor after column `col` to adjust per-column spacing.
+    /// Dragging a horizontal margin or per-column gap corridor to adjust spacing.
     ResizingColumnGap {
-        col: u16,
+        target: HorizontalGap,
         start_world_x: f64,
         initial_gap: u16,
         current_gap: u16,
@@ -287,7 +288,9 @@ impl EditorMode {
                     .any(|s| s.id == *step_id && s.kind.allows_document()),
                 InlineEditTarget::Lane(lane_id) => valid_lanes.contains(lane_id.as_str()),
                 InlineEditTarget::Line(line_id) => valid_lines.contains(line_id.as_str()),
-                InlineEditTarget::HeaderField(_) | InlineEditTarget::SheetTab(_) => true,
+                InlineEditTarget::HeaderField(_)
+                | InlineEditTarget::HorizontalGap(_)
+                | InlineEditTarget::SheetTab(_) => true,
             },
             Self::MovingSteps {
                 anchor_id,
@@ -591,7 +594,9 @@ pub(super) fn check_editor_invariants(
                     ));
                 }
             }
-            InlineEditTarget::HeaderField(_) | InlineEditTarget::SheetTab(_) => {}
+            InlineEditTarget::HeaderField(_)
+            | InlineEditTarget::HorizontalGap(_)
+            | InlineEditTarget::SheetTab(_) => {}
         },
         EditorMode::ReorderingLane { lane_id, .. } => {
             if !valid_lanes.contains(lane_id.as_str()) {

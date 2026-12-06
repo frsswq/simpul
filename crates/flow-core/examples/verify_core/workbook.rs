@@ -4,14 +4,15 @@
 use std::collections::{HashMap, HashSet};
 
 use flow_core::{
-    End, GridSlot, LayoutSpacing, OffPageDirection, StepKind, TextStylePatch, Workbook, add_lane,
-    add_line, apply_text_style_to_code, apply_text_style_to_title, compact_grid,
-    compute_opc_layouts, delete_column, insert_column, layout_flow, load_workbook_bytes,
-    move_step_to_new_column, move_step_to_new_track, new_flow, opc_gutters, parse_flow_json,
-    place_step, place_step_in_new_track, remove_items, remove_lane, sample_flow, set_column_gap,
-    set_logo_scale_pct, set_page_breaks, set_row_gap, split_flow_pages, template_for,
-    update_step_text, write_flow_json, write_svg, write_workbook_drawio, write_workbook_json,
-    write_workbook_pdf, write_workbook_vsdx,
+    End, GridSlot, LayoutSpacing, MAX_MARGIN_SPACING, MIN_MARGIN_SPACING, OffPageDirection,
+    StepKind, TextStylePatch, Workbook, add_lane, add_line, apply_text_style_to_code,
+    apply_text_style_to_title, compact_grid, compute_opc_layouts, delete_column, insert_column,
+    layout_flow, load_workbook_bytes, move_step_to_new_column, move_step_to_new_track, new_flow,
+    opc_gutters, parse_flow_json, place_step, place_step_in_new_track, remove_items, remove_lane,
+    sample_flow, set_column_gap, set_left_margin, set_logo_scale_pct, set_page_breaks,
+    set_right_margin, set_row_gap, split_flow_pages, template_for, update_step_text,
+    write_flow_json, write_svg, write_workbook_drawio, write_workbook_json, write_workbook_pdf,
+    write_workbook_vsdx,
 };
 
 use crate::{check, is_orthogonal};
@@ -128,10 +129,19 @@ fn verify_per_column_and_row_spacing() -> Result<(), String> {
     let l_default = layout_flow(&f3);
     let f_spaced = set_column_gap(&f3, 0, Some(140));
     let f_spaced = set_row_gap(&f_spaced, &lane_id, 0, Some(108));
+    let f_spaced = set_left_margin(&f_spaced, Some(92));
+    let f_spaced = set_right_margin(&f_spaced, Some(124));
     f_spaced.check_invariants()?;
     let l_spaced = layout_flow(&f_spaced);
 
     let default_spacing = LayoutSpacing::default();
+    let dl_expected = f64::from(92_i32 - i32::from(default_spacing.effective_left_margin_px()));
+    let dl_actual = l_spaced.columns[0].x - l_default.columns[0].x;
+    check(
+        (dl_actual - dl_expected).abs() < 1.0,
+        format!("left_margin override shift mismatch: expected {dl_expected}, got {dl_actual}"),
+    )?;
+
     let dx_expected = f64::from(140_i32 - i32::from(default_spacing.effective_col_gap_px(0)));
     let dx_actual = (l_spaced.step_rects[&s2].x - l_spaced.step_rects[&s1].x)
         - (l_default.step_rects[&s2].x - l_default.step_rects[&s1].x);
@@ -147,6 +157,51 @@ fn verify_per_column_and_row_spacing() -> Result<(), String> {
     check(
         (dy_actual - dy_expected).abs() < 1.0,
         format!("per-row gap override shift mismatch: expected {dy_expected}, got {dy_actual}"),
+    )?;
+
+    // Single-column left/right margin geometry, clamping, normalization, and column-edit preservation.
+    let single_base = f1.clone();
+    let single_l0 = layout_flow(&single_base);
+    let single_m = set_left_margin(&single_base, Some(4)); // clamps to MIN_MARGIN_SPACING
+    let single_m = set_right_margin(&single_m, Some(999)); // clamps to MAX_MARGIN_SPACING
+    single_m.check_invariants()?;
+    check(
+        single_m.spacing.left_margin == Some(MIN_MARGIN_SPACING)
+            && single_m.spacing.right_margin == Some(MAX_MARGIN_SPACING),
+        format!(
+            "outer margin clamping failed: {:?}",
+            (single_m.spacing.left_margin, single_m.spacing.right_margin)
+        ),
+    )?;
+    let single_lm = layout_flow(&single_m);
+    let single_dr_expected = f64::from(
+        i32::from(MAX_MARGIN_SPACING) - i32::from(default_spacing.effective_right_margin_px()),
+    );
+    let single_dr_actual = single_lm.frame.width - single_l0.frame.width;
+    check(
+        (single_dr_actual - single_dr_expected).abs() < 1.0,
+        format!(
+            "1-col right_margin width delta mismatch: expected {single_dr_expected}, got {single_dr_actual}"
+        ),
+    )?;
+    let single_ins = insert_column(&single_m, 0);
+    let single_del = delete_column(&single_ins, 0);
+    let single_cmp = compact_grid(&single_del);
+    check(
+        single_cmp.spacing.left_margin == Some(MIN_MARGIN_SPACING)
+            && single_cmp.spacing.right_margin == Some(MAX_MARGIN_SPACING),
+        "outer margins lost across insert_column/delete_column/compact_grid",
+    )?;
+    let single_reset = set_right_margin(
+        &set_left_margin(&single_m, Some(default_spacing.effective_left_margin_px())),
+        Some(default_spacing.effective_right_margin_px()),
+    );
+    check(
+        single_reset.spacing.is_default(),
+        format!(
+            "default outer margins did not normalize back to None: {:?}",
+            single_reset.spacing
+        ),
     )?;
 
     let wb = Workbook::from_single_flow(f_spaced, Some("Spacing".to_owned()));
@@ -166,6 +221,13 @@ fn verify_per_column_and_row_spacing() -> Result<(), String> {
         let parsed = load_workbook_bytes(&bytes)
             .map_err(|e| format!("load_workbook_bytes({ext}) failed: {e}"))?;
         let round = &parsed.sheets[0].flow;
+        check(
+            round.spacing.left_margin == Some(92) && round.spacing.right_margin == Some(124),
+            format!(
+                "{ext}: outer margins lost on round-trip: {:?}",
+                (round.spacing.left_margin, round.spacing.right_margin)
+            ),
+        )?;
         check(
             round.spacing.col_gaps.get(&0) == Some(&140),
             format!(

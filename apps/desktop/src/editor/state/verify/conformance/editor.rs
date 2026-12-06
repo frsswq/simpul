@@ -15,8 +15,8 @@ use simpul_kernel::{Seq, Token};
 use super::{JsonlTrace, fmt_pairs};
 use crate::canvas_geom::GridDropTarget;
 use crate::editor::state::{
-    EditorMode, HoverEffect, HoverEvent, HoverState, InlineEditTarget, OpenEffect, OpenEvent,
-    OpenFileState, check_editor_invariants, reconcile_editor_state,
+    EditorMode, HorizontalGap, HoverEffect, HoverEvent, HoverState, InlineEditTarget, OpenEffect,
+    OpenEvent, OpenFileState, check_editor_invariants, reconcile_editor_state,
 };
 
 fn fmt_str_set<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
@@ -141,6 +141,9 @@ impl EditorDriver {
             EditorMode::InlineEditing {
                 target: InlineEditTarget::Line(e),
             } => ("edit_line", "none", "none", e.as_str()),
+            EditorMode::InlineEditing {
+                target: InlineEditTarget::HorizontalGap(_),
+            } => ("edit_gap", "none", "none", "none"),
             EditorMode::ResizingColumnGap { .. } => ("resize_col_gap", "none", "none", "none"),
             EditorMode::ResizingRowGap { lane_id, .. } => {
                 ("resize_row_gap", "none", lane_id.as_str(), "none")
@@ -336,17 +339,32 @@ pub(super) fn record_editor_state_machine(path: &Path) -> Result<(), String> {
     ed.doc_gen += 1;
     trace.action("CommitInlineEdit", None, &ed.state_json()?)?;
 
-    ed.mode = EditorMode::ResizingColumnGap {
-        col: 0,
-        start_world_x: 200.0,
-        initial_gap: 80,
-        current_gap: 96,
-        moved: true,
+    for target in [
+        HorizontalGap::LeftMargin,
+        HorizontalGap::Column(0),
+        HorizontalGap::RightMargin,
+    ] {
+        ed.mode = EditorMode::ResizingColumnGap {
+            target,
+            start_world_x: 200.0,
+            initial_gap: 60,
+            current_gap: 96,
+            moved: true,
+        };
+        trace.action("StartColumnGapResize", None, &ed.state_json()?)?;
+        ed.mode = EditorMode::Idle;
+        ed.doc_gen += 1;
+        trace.action("FinishEditInteraction", None, &ed.state_json()?)?;
+    }
+
+    ed.mode = EditorMode::InlineEditing {
+        target: InlineEditTarget::HorizontalGap(HorizontalGap::LeftMargin),
     };
-    trace.action("StartColumnGapResize", None, &ed.state_json()?)?;
-    ed.mode = EditorMode::Idle;
+    ed.clear_hover();
+    trace.action("BeginInlineGapEdit", None, &ed.state_json()?)?;
+    let _ = ed.mode.take_inline_editing();
     ed.doc_gen += 1;
-    trace.action("FinishEditInteraction", None, &ed.state_json()?)?;
+    trace.action("CommitInlineEdit", None, &ed.state_json()?)?;
 
     ed.mode = EditorMode::ResizingRowGap {
         lane_id: "l1".to_owned(),

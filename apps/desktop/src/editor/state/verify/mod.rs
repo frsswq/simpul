@@ -15,9 +15,9 @@ use flow_core::{
 use simpul_kernel::{Seq, Token};
 
 use super::{
-    CommandPaletteState, ContextMenuState, ContextMenuTarget, EditorMode, HoverEffect, HoverEvent,
-    HoverState, InlineEditTarget, PageViewMode, ToolbarMenu, check_editor_invariants,
-    reconcile_editor_state,
+    CommandPaletteState, ContextMenuState, ContextMenuTarget, EditorMode, HorizontalGap,
+    HoverEffect, HoverEvent, HoverState, InlineEditTarget, PageViewMode, ToolbarMenu,
+    check_editor_invariants, reconcile_editor_state,
 };
 use crate::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::canvas_geom::{GridDropTarget, hit_drop_target};
@@ -142,7 +142,7 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             step_id: s2.clone(),
         };
 
-        let mut mode = match trial % 12 {
+        let mut mode = match trial % 14 {
             0 => EditorMode::MovingSteps {
                 anchor_id: s1.clone(),
                 step_ids: HashSet::new(),
@@ -193,13 +193,20 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
                 dragged: true,
             },
             9 => EditorMode::ResizingColumnGap {
-                col: 0,
+                target: match rng.usize(3) {
+                    0 => HorizontalGap::LeftMargin,
+                    1 => HorizontalGap::Column(0),
+                    _ => HorizontalGap::RightMargin,
+                },
                 start_world_x: 180.0,
                 initial_gap: 80,
                 current_gap: 92,
                 moved: true,
             },
-            10 => EditorMode::ResizingRowGap {
+            10 => EditorMode::InlineEditing {
+                target: InlineEditTarget::HorizontalGap(HorizontalGap::RightMargin),
+            },
+            11 => EditorMode::ResizingRowGap {
                 lane_id: l1.clone(),
                 track: 0,
                 is_lane_bottom: false,
@@ -208,7 +215,7 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
                 current_gap: 70,
                 moved: true,
             },
-            11 => EditorMode::ResizingStepSpan {
+            12 => EditorMode::ResizingStepSpan {
                 step_id: s1.clone(),
                 dragging_bottom: true,
                 start_lane: l0.clone(),

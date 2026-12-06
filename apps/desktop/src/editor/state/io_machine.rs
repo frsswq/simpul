@@ -52,12 +52,18 @@ pub(in crate::editor) enum HeaderSelection {
     Code,
 }
 
+/// Horizontal spacing corridor on the canvas: leftmost margin, gap after `col`, or rightmost margin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum HorizontalGap {
+    LeftMargin,
+    Column(u16),
+    RightMargin,
+}
+
 /// Highlighted gap corridor hovered on the canvas for direct drag-to-resize spacing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::editor) enum HoveredGap {
-    Column {
-        col: u16,
-    },
+    Horizontal(HorizontalGap),
     Row {
         lane_id: String,
         track: u16,
