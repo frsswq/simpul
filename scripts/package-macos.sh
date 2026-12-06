@@ -60,6 +60,10 @@ if [[ -f "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" ]]; then
     cp "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" "$APP_DIR/Contents/Resources/Inter-LICENSE.txt"
 fi
 
+if [[ "$ARCH" == "universal" ]]; then
+    lipo -verify_arch arm64 x86_64 "$APP_DIR/Contents/MacOS/simpul"
+fi
+
 cat <<PLIST > "$APP_DIR/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -112,13 +116,72 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
 </plist>
 PLIST
 
-SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
-if [[ "$SIGN_IDENTITY" != "-" ]]; then
-    codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
+# Signing modes:
+# - adhoc:     no APPLE_SIGNING_IDENTITY. Local use only. Gatekeeper blocks a downloaded copy.
+# - signed:    Developer ID signature without notarization. Gatekeeper still blocks a downloaded copy.
+# - notarized: Developer ID signature, notarized and stapled. Opens normally after download.
+SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_MODE="adhoc"
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+    SIGN_MODE="notarized"
 else
-    codesign --force --deep --sign - "$APP_DIR"
+    SIGN_MODE="signed"
 fi
-codesign --verify --deep --strict "$APP_DIR"
+
+warn() {
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        echo "::warning title=macOS packaging::$1"
+    else
+        echo "WARNING: $1" >&2
+    fi
+}
+
+# Submit one file to the Apple notary service and fail when Apple does not accept it.
+notarize() {
+    local target="$1"
+    local result_json submission_id status
+    result_json="$(xcrun notarytool submit "$target" \
+        --apple-id "$APPLE_ID" \
+        --team-id "$APPLE_TEAM_ID" \
+        --password "$APPLE_APP_PASSWORD" \
+        --output-format json \
+        --wait)"
+    submission_id="$(plutil -extract id raw -o - - <<< "$result_json")"
+    status="$(plutil -extract status raw -o - - <<< "$result_json")"
+    if [[ "$status" != "Accepted" ]]; then
+        echo "Notarization of $(basename "$target") ended with status: $status" >&2
+        xcrun notarytool log "$submission_id" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" >&2 || true
+        exit 1
+    fi
+}
+
+case "$SIGN_MODE" in
+    adhoc)
+        warn "APPLE_SIGNING_IDENTITY is not set. The app has an ad-hoc signature and Gatekeeper blocks it after download."
+        codesign --force --sign - "$APP_DIR"
+        ;;
+    signed | notarized)
+        if [[ "$SIGN_MODE" == "signed" ]]; then
+            warn "APPLE_ID, APPLE_TEAM_ID, or APPLE_APP_PASSWORD is not set. The app is signed but not notarized, and Gatekeeper blocks it after download."
+        fi
+        codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
+        ;;
+esac
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+# Notarize and staple the app itself, so the zip download also opens offline on first launch.
+if [[ "$SIGN_MODE" == "notarized" ]]; then
+    APP_SUBMIT_ZIP="$STAGE_DIR/Simpul-notarize.zip"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$APP_SUBMIT_ZIP"
+    notarize "$APP_SUBMIT_ZIP"
+    xcrun stapler staple "$APP_DIR"
+    xcrun stapler validate "$APP_DIR"
+    spctl --assess --type execute --verbose=2 "$APP_DIR"
+fi
 
 ZIP_NAME="Simpul-${VERSION}-macos-${ARCH}.zip"
 DMG_NAME="Simpul-${VERSION}-macos-${ARCH}.dmg"
@@ -130,20 +193,18 @@ rm -f "$ZIP_PATH" "$DMG_PATH"
 
 DMG_STAGE="$STAGE_DIR/dmg"
 mkdir -p "$DMG_STAGE"
-cp -R "$APP_DIR" "$DMG_STAGE/Simpul.app"
+/usr/bin/ditto "$APP_DIR" "$DMG_STAGE/Simpul.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "Simpul ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
 
-if [[ "$SIGN_IDENTITY" != "-" ]]; then
+if [[ "$SIGN_MODE" != "adhoc" ]]; then
     codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
-    if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
-        xcrun notarytool submit "$DMG_PATH" \
-            --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD" \
-            --wait
-        xcrun stapler staple "$DMG_PATH"
-    fi
+fi
+if [[ "$SIGN_MODE" == "notarized" ]]; then
+    notarize "$DMG_PATH"
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG_PATH"
 fi
 
 (

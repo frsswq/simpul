@@ -56,6 +56,26 @@ function Resolve-BuildVersion {
     return $BaseVersion
 }
 
+function Find-SignTool {
+    $OnPath = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($OnPath) {
+        return $OnPath.Source
+    }
+
+    # The Windows SDK installs signtool.exe under a versioned folder that is not on PATH.
+    $KitsBin = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+    if (-not (Test-Path -LiteralPath $KitsBin)) {
+        return $null
+    }
+    $Candidate = Get-ChildItem -LiteralPath $KitsBin -Directory |
+        Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+        Sort-Object { [version]$_.Name } -Descending |
+        ForEach-Object { Join-Path $_.FullName "x64\signtool.exe" } |
+        Where-Object { Test-Path -LiteralPath $_ } |
+        Select-Object -First 1
+    return $Candidate
+}
+
 if (-not (Test-Path -LiteralPath $BinaryPath)) {
     throw "Missing binary: $BinaryPath"
 }
@@ -73,13 +93,21 @@ try {
     $ExeOut = Join-Path $ResolvedOut $ExeName
     Copy-Item -LiteralPath $BinaryPath -Destination $ExeOut -Force
 
-    if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_PATH) -and (Test-Path -LiteralPath $env:WINDOWS_CERT_PFX_PATH)) {
-        $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
-        if ($SignTool) {
-            & $SignTool.Source sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $env:WINDOWS_CERT_PFX_PATH /p $env:WINDOWS_CERT_PASSWORD $ExeOut
-            if ($LASTEXITCODE -ne 0) {
-                throw "Authenticode signing failed with exit code $LASTEXITCODE"
-            }
+    if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_PATH)) {
+        if (-not (Test-Path -LiteralPath $env:WINDOWS_CERT_PFX_PATH)) {
+            throw "WINDOWS_CERT_PFX_PATH is set but the file does not exist: $env:WINDOWS_CERT_PFX_PATH"
+        }
+        $SignToolPath = Find-SignTool
+        if (-not $SignToolPath) {
+            throw "A signing certificate was supplied but signtool.exe was not found. Install the Windows SDK."
+        }
+        & $SignToolPath sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $env:WINDOWS_CERT_PFX_PATH /p $env:WINDOWS_CERT_PASSWORD $ExeOut
+        if ($LASTEXITCODE -ne 0) {
+            throw "Authenticode signing failed with exit code $LASTEXITCODE"
+        }
+        & $SignToolPath verify /pa $ExeOut
+        if ($LASTEXITCODE -ne 0) {
+            throw "Authenticode signature verification failed with exit code $LASTEXITCODE"
         }
     }
 

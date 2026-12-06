@@ -1,5 +1,21 @@
 name: Build Desktop
 
+# Optional repository secrets for signed release builds.
+# When a secret set is missing, the job still builds and packages, but it
+# writes a warning and the output is unsigned.
+#
+# macOS (Developer ID signing and notarization):
+#   APPLE_CERTIFICATE_P12_BASE64  Base64 of the "Developer ID Application" .p12 export.
+#   APPLE_CERTIFICATE_PASSWORD    Password of the .p12 file.
+#   APPLE_SIGNING_IDENTITY        For example "Developer ID Application: Name (TEAMID)".
+#   APPLE_ID                      Apple ID email for notarytool.
+#   APPLE_TEAM_ID                 10-character Apple Developer Team ID.
+#   APPLE_APP_PASSWORD            App-specific password for the Apple ID.
+#
+# Windows (Authenticode signing):
+#   WINDOWS_CERT_PFX_BASE64       Base64 of the code-signing .pfx file.
+#   WINDOWS_CERT_PASSWORD         Password of the .pfx file.
+
 on:
   push:
     tags: ["v*"]
@@ -11,8 +27,7 @@ on:
         default: windows
         options:
           - windows
-          - macos-arm64
-          - macos-all
+          - macos
           - linux-x64
           - all
 
@@ -50,9 +65,32 @@ jobs:
       - name: Build Simpul release binary
         run: cargo build --locked --profile release-thin -p simpul-desktop --bin simpul
 
+      # Secrets are exposed only to the signing steps, not to the cargo build.
+      - name: Prepare Windows signing certificate
+        id: wincert
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
+            Write-Host "::warning title=Unsigned Windows build::WINDOWS_CERT_PFX_BASE64 is not set. SmartScreen will warn users."
+            exit 0
+          }
+          $PfxPath = Join-Path $env:RUNNER_TEMP "simpul-signing.pfx"
+          [System.IO.File]::WriteAllBytes($PfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          "pfx_path=$PfxPath" >> $env:GITHUB_OUTPUT
+
       - name: Package Windows artifacts
         shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_PATH: ${{ steps.wincert.outputs.pfx_path }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: ./scripts/package-windows.ps1 -BinaryPath target/release-thin/simpul.exe -OutDir dist -Arch x64
+
+      - name: Remove Windows signing certificate
+        if: ${{ always() && steps.wincert.outputs.pfx_path != '' }}
+        shell: pwsh
+        run: Remove-Item -LiteralPath "${{ steps.wincert.outputs.pfx_path }}" -Force -ErrorAction SilentlyContinue
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -65,11 +103,11 @@ jobs:
             dist/SHA256SUMS-windows-x64.txt
           if-no-files-found: error
 
-  build-macos-arm64:
-    name: macOS (arm64 .app + .dmg)
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'macos-arm64' || inputs.target == 'macos-all' || inputs.target == 'all' }}
+  build-macos:
+    name: macOS (universal .app + .dmg)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'macos' || inputs.target == 'all' }}
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -80,67 +118,76 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-arm64-release-thin
+          key: macos-universal-release-thin
 
-      - name: Build Simpul release binary
-        run: cargo build --locked --profile release-thin --target aarch64-apple-darwin -p simpul-desktop --bin simpul
+      - name: Build Simpul release binaries (arm64 and x64)
+        run: >-
+          cargo build --locked --profile release-thin
+          --target aarch64-apple-darwin --target x86_64-apple-darwin
+          -p simpul-desktop --bin simpul
+
+      - name: Merge universal binary
+        run: |
+          mkdir -p target/universal-apple-darwin/release-thin
+          lipo -create \
+            target/aarch64-apple-darwin/release-thin/simpul \
+            target/x86_64-apple-darwin/release-thin/simpul \
+            -output target/universal-apple-darwin/release-thin/simpul
+          lipo -verify_arch arm64 x86_64 target/universal-apple-darwin/release-thin/simpul
+          lipo -info target/universal-apple-darwin/release-thin/simpul
+
+      # Secrets are exposed only to the signing steps, not to the cargo build.
+      - name: Import Apple Developer ID certificate
+        id: apple
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE_P12_BASE64" ]]; then
+            echo "::warning title=Unsigned macOS build::APPLE_CERTIFICATE_P12_BASE64 is not set. Gatekeeper will block the downloaded app."
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/simpul-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/simpul-signing.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -k "$KEYCHAIN" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # Put the signing keychain first in the user search list.
+          read -r -a EXISTING <<< "$(security list-keychains -d user | tr -d '"' | xargs)"
+          security list-keychains -d user -s "$KEYCHAIN" "${EXISTING[@]}"
+          rm -f "$CERT_PATH"
+          echo "keychain=$KEYCHAIN" >> "$GITHUB_OUTPUT"
 
       - name: Package Simpul.app and .dmg
-        run: bash ./scripts/package-macos.sh "target/aarch64-apple-darwin/release-thin/simpul" dist arm64
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.keychain != '' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: bash ./scripts/package-macos.sh "target/universal-apple-darwin/release-thin/simpul" dist universal
 
-      - name: Upload macOS arm64 artifact
+      - name: Remove signing keychain
+        if: ${{ always() && steps.apple.outputs.keychain != '' }}
+        run: security delete-keychain "${{ steps.apple.outputs.keychain }}" || true
+
+      - name: Upload macOS universal artifact
         uses: actions/upload-artifact@v4
         with:
-          name: simpul-macos-arm64
+          name: simpul-macos-universal
           retention-days: 7
           path: |
-            dist/Simpul-*-macos-arm64.zip
-            dist/Simpul-*-macos-arm64.dmg
-            dist/SHA256SUMS-macos-arm64.txt
-          if-no-files-found: error
-
-  build-macos-x64:
-    name: macOS (x64 .app + .dmg)
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'macos-all' || inputs.target == 'all' }}
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: macos-x64-release-thin
-
-      - name: Build Simpul release binary
-        run: cargo build --locked --profile release-thin --target x86_64-apple-darwin -p simpul-desktop --bin simpul
-
-      - name: Package Simpul.app and .dmg
-        run: bash ./scripts/package-macos.sh "target/x86_64-apple-darwin/release-thin/simpul" dist x64
-
-      - name: Upload macOS x64 artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: simpul-macos-x64
-          retention-days: 7
-          path: |
-            dist/Simpul-*-macos-x64.zip
-            dist/Simpul-*-macos-x64.dmg
-            dist/SHA256SUMS-macos-x64.txt
+            dist/Simpul-*-macos-universal.zip
+            dist/Simpul-*-macos-universal.dmg
+            dist/SHA256SUMS-macos-universal.txt
           if-no-files-found: error
 
   build-linux-x64:
@@ -195,7 +242,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    needs: [build-windows, build-macos-arm64, build-macos-x64, build-linux-x64]
+    needs: [build-windows, build-macos, build-linux-x64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
