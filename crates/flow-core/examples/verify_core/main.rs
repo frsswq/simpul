@@ -21,7 +21,7 @@ use flow_core::{
     DocumentStyle, End, GridSlot, History, Lane, OccupiedSegment, Point, RawPlacedStep, Rect, Side,
     StepKind, TextStyle, add_lane, add_line, chain_step, chain_step_same_lane, compact_grid,
     connect_toward, delete_column, document_box_rect, insert_column, insert_lane_at, layout_flow,
-    line_hops, load_flow_bytes, load_workbook_bytes, move_lane, move_step_to_new_column,
+    line_hops, load_flow_bytes, load_workbook_bytes, move_step_to_new_column,
     move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, path_through,
     place_step, place_step_in_new_column, place_step_in_new_track, quantize_steps_to_grid,
     reconnect_line, remove_items, remove_lane, renumber, reorder_lane, reset_line_sides,
@@ -625,7 +625,8 @@ fn verify_edits_and_history() -> Result<(), String> {
         ),
     )?;
 
-    let reordered = move_lane(&with_lane, 0, 1);
+    let first_lane_id = with_lane.lanes[0].id.clone();
+    let reordered = reorder_lane(&with_lane, &first_lane_id, 1);
     reordered.check_invariants()?;
     let mut single_lane = reordered;
     while single_lane.lanes.len() > 1 {

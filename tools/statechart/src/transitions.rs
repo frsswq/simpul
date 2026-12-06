@@ -28,7 +28,11 @@ enum Scope {
 }
 
 /// Extract all transitions from one parsed file.
-pub fn extract(file: &syn::File, rel: &str, enums: &BTreeMap<String, EnumInfo>) -> Vec<Transition> {
+pub(crate) fn extract(
+    file: &syn::File,
+    rel: &str,
+    enums: &BTreeMap<String, EnumInfo>,
+) -> Vec<Transition> {
     let mut extractor = Extractor {
         enums,
         rel,

@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use crate::edits::resolve_all_line_sides_with_geometry;
 use crate::header_layout::compute_header_metrics;
 use crate::metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
-use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
+use crate::model::{DocumentStyle, Flow, GridSlot, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
-    AstarScratch, BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, orthogonal_path, path_through,
+    AstarScratch, BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, path_through,
     route_orthogonal_avoiding_with_scratch, segment_hits_any_obstacle,
 };
 use crate::template::SOP_TEMPLATE;
@@ -17,28 +17,12 @@ use crate::template::SOP_TEMPLATE;
 pub const CELL_WIDTH: f64 = 120.0;
 /// Canonical grid cell height matching Process/Decision/Subprocess shapes.
 pub const CELL_HEIGHT: f64 = 80.0;
-/// Default horizontal corridor gap between adjacent grid columns.
-pub const COL_GAP: f64 = 80.0;
-/// Wider corridor gap after a column that contains a bottom-right document callout.
-pub const COL_GAP_WITH_DOC: f64 = 96.0;
-/// Default vertical corridor gap between stacked tracks inside a swimlane.
-pub const TRACK_GAP: f64 = 56.0;
-/// Wider vertical corridor gap below a track that contains a document callout.
-pub const TRACK_GAP_WITH_DOC: f64 = 68.0;
-/// Top padding inside each swimlane above track 0.
-pub const LANE_PAD_TOP: f64 = 36.0;
-/// Bottom padding inside each swimlane below its lowest track.
-pub const LANE_PAD_BOTTOM: f64 = 36.0;
-/// Bottom padding inside a swimlane whose lowest track contains a document callout.
-pub const LANE_PAD_BOTTOM_WITH_DOC: f64 = 52.0;
-/// Left inset from the swimlane header edge to column 0.
-pub const BODY_PAD_LEFT: f64 = 48.0;
 /// Attached document callout box width and height.
-pub const DOC_WIDTH: f64 = 88.0;
-pub const DOC_HEIGHT: f64 = 50.0;
+pub(crate) const DOC_WIDTH: f64 = 88.0;
+pub(crate) const DOC_HEIGHT: f64 = 50.0;
 /// Offset of the back sheet for stacked multi-document callouts.
-pub const DOC_STACK_DX: f64 = 4.0;
-pub const DOC_STACK_DY: f64 = -4.0;
+pub(crate) const DOC_STACK_DX: f64 = 4.0;
+pub(crate) const DOC_STACK_DY: f64 = -4.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaneBox {
@@ -704,31 +688,4 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
 /// Convenience wrapper returning only the computed frame for `flow`.
 pub fn frame_of(flow: &Flow) -> Frame {
     layout_flow(flow).frame
-}
-
-/// Convenience wrapper returning all routed orthogonal polylines for `flow`.
-pub fn route_all_lines(flow: &Flow) -> Vec<Vec<Point>> {
-    layout_flow(flow).line_paths
-}
-
-/// Simple orthogonal polyline for a single line without obstacle context.
-pub fn line_path_in_layout(
-    line: &Line,
-    resolved: (Side, Side),
-    layout: &ComputedLayout,
-) -> Vec<Point> {
-    let Some(from_rect) = layout.step_rect(&line.from.step) else {
-        return Vec::new();
-    };
-    let Some(to_rect) = layout.step_rect(&line.to.step) else {
-        return Vec::new();
-    };
-    let a = end_point_rect(from_rect, resolved.0);
-    let b = end_point_rect(to_rect, resolved.1);
-    if line.via.is_empty() {
-        orthogonal_path(a, resolved.0, b, resolved.1, None)
-    } else {
-        let via_pts: Vec<Point> = line.via.iter().copied().map(Waypoint::to_point).collect();
-        path_through(a, resolved.0, &via_pts, b, resolved.1)
-    }
 }

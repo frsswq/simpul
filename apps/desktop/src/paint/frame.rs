@@ -5,10 +5,9 @@ use std::f32::consts::FRAC_PI_2;
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex};
 
-use flow_core::style::{FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE};
 use flow_core::{
-    Flow, FlowLogo, Frame, Point, Rect, compute_header_metrics, decode_logo_png_base64,
-    logo_fit_rect_scaled,
+    FRAME_STROKE, Flow, FlowLogo, Frame, LANE_FONT, LANE_FONT_SIZE, Point, Rect,
+    compute_header_metrics, decode_logo_png_base64, logo_fit_rect_scaled,
 };
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Image, ImageFormat,
@@ -81,7 +80,7 @@ impl<K, V> BoundedLru<K, V> {
 /// GPU textures without re-uploading, and evicted textures are explicitly released from the window's
 /// GPU sprite atlas via `window.drop_image`.
 #[derive(Clone)]
-pub struct LogoImageCache {
+pub(crate) struct LogoImageCache {
     inner: Arc<Mutex<BoundedLru<Arc<str>, Arc<RenderImage>>>>,
 }
 

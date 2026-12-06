@@ -56,7 +56,7 @@ const CONNECTOR_MASTER: &str = "Dynamic connector";
 const PAGE_MARGIN_PX: f64 = 24.0;
 
 /// Clean Visio CFF + Basic Flowchart starter package embedded at compile time.
-pub const STARTER_VSDX: &[u8] = include_bytes!("../../../assets/starter.vsdx");
+pub(crate) const STARTER_VSDX: &[u8] = include_bytes!("../../../assets/starter.vsdx");
 
 #[derive(Debug, Error)]
 pub enum VsdxError {
@@ -76,8 +76,8 @@ pub enum VsdxError {
     ArchiveLimitExceeded(String),
 }
 
-pub use geometry::padded_path;
-pub use read::{read_vsdx, read_workbook_vsdx};
+pub use read::read_vsdx;
+pub(crate) use read::read_workbook_vsdx;
 
 /// Export a single flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
 pub fn write_vsdx(flow: &Flow) -> Result<Vec<u8>, VsdxError> {
@@ -149,13 +149,13 @@ fn push_text_style_props<'a>(
 }
 
 /// Export a flowchart to native Visio `.vsdx` bytes using a supplied starter `.vsdx` archive.
-pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, VsdxError> {
+pub(crate) fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, VsdxError> {
     let wb = Workbook::from_single_flow(flow.clone(), Some("Page-1".to_owned()));
     write_workbook_vsdx_with_starter(&wb, starter)
 }
 
 /// Export a multi-sheet [`Workbook`] to native Visio `.vsdx` bytes using a supplied starter archive.
-pub fn write_workbook_vsdx_with_starter(
+pub(crate) fn write_workbook_vsdx_with_starter(
     workbook: &Workbook,
     starter: &[u8],
 ) -> Result<Vec<u8>, VsdxError> {

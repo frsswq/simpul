@@ -1,10 +1,8 @@
 //! Step shape, document overlay, resize handles, ports, and `AutoConnect` painting.
 
-use flow_core::style::{
-    DOCUMENT_FONT_SIZE, FONT, NUMBER_FONT_SIZE, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
-};
 use flow_core::{
-    ComputedLayout, DocumentStyle, Flow, Rect, Side, Step, StepKind, document_box_rect,
+    ComputedLayout, DOCUMENT_FONT_SIZE, DocumentStyle, FONT, Flow, NUMBER_FONT_SIZE, Rect, STROKE,
+    SUBPROCESS_BAR, Side, Step, StepKind, TEXT_SPACING, document_box_rect,
     document_stack_back_rect, end_point_rect, number_box_rect, shows_number,
 };
 use gpui::{

@@ -28,7 +28,7 @@ const PAINT_RING_CAP: usize = 120;
 
 /// Startup configuration for performance telemetry and launch marks.
 #[derive(Debug, Clone, Copy)]
-pub struct PerfConfig {
+pub(crate) struct PerfConfig {
     pub show_hud: bool,
     pub launch_marks: bool,
     pub launch_origin: Instant,
@@ -45,7 +45,7 @@ impl Default for PerfConfig {
 }
 
 /// Emit one microsecond launch milestone line on stdout for `strobe` and startup scripts.
-pub fn emit_launch_mark(origin: Instant, name: &str) {
+pub(crate) fn emit_launch_mark(origin: Instant, name: &str) {
     let us = origin.elapsed().as_micros();
     println!("simpul-launch {name} {us}");
     let _ = io::stdout().flush();

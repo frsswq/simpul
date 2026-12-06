@@ -9,34 +9,30 @@ use serde::{Deserialize, Serialize};
 
 pub const FONT: &str = "Arial Narrow";
 pub const LANE_FONT: &str = "Calibri";
-pub const TITLE_FONT: &str = "Georgia";
+pub(crate) const TITLE_FONT: &str = "Georgia";
 
-pub const INK: &str = "#000000";
-pub const PAPER: &str = "#FFFFFF";
+pub(crate) const INK: &str = "#000000";
+pub(crate) const PAPER: &str = "#FFFFFF";
 /// Borders of the title bar and lanes.
-pub const FRAME_LINE: &str = "#D9D9D9";
+pub(crate) const FRAME_LINE: &str = "#D9D9D9";
 /// Dashed divider at the top of each lane body.
-pub const LANE_DIVIDER: &str = "#808080";
+pub(crate) const LANE_DIVIDER: &str = "#808080";
 
 pub const STROKE: f64 = 2.0;
 pub const FRAME_STROKE: f64 = 2.0;
-pub const STEP_FONT_SIZE: f64 = 12.0;
+pub(crate) const STEP_FONT_SIZE: f64 = 12.0;
 pub const NUMBER_FONT_SIZE: f64 = 8.0;
 pub const DOCUMENT_FONT_SIZE: f64 = 9.0;
 pub const LINE_FONT_SIZE: f64 = 12.0;
 pub const LANE_FONT_SIZE: f64 = 11.0;
-pub const TITLE_FONT_SIZE: f64 = 18.0;
-pub const CODE_FONT_SIZE: f64 = 17.0;
+pub(crate) const TITLE_FONT_SIZE: f64 = 18.0;
+pub(crate) const CODE_FONT_SIZE: f64 = 17.0;
 pub const TEXT_SPACING: f64 = 4.0;
 pub const ARROW_SIZE: f64 = 10.0;
-pub const JUMP_SIZE: f64 = 8.0;
+pub(crate) const JUMP_SIZE: f64 = 8.0;
 
-pub const MIN_STEP_WIDTH: f64 = 40.0;
-pub const MIN_STEP_HEIGHT: f64 = 24.0;
-pub const MIN_LANE_HEIGHT: f64 = 80.0;
 pub const SUBPROCESS_BAR: f64 = 0.14;
-pub const SNAP_GRID: f64 = 10.0;
-pub const PX_PER_INCH: f64 = 96.0;
+pub(crate) const PX_PER_INCH: f64 = 96.0;
 
 /// Minimum and maximum font sizes in CSS pixels (`96 px/in`, so `12 px == 9 pt` in Visio).
 pub const MIN_FONT_SIZE: u16 = 6;
@@ -59,10 +55,10 @@ pub const FONT_SIZE_PRESETS: [u16; 13] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 
 /// Bounds and defaults for diagram-level horizontal and vertical margin/gap spacing (CSS px).
 pub const MIN_HORIZONTAL_SPACING: u16 = 32;
 pub const MAX_HORIZONTAL_SPACING: u16 = 200;
-pub const DEFAULT_HORIZONTAL_SPACING: u16 = 80;
+pub(crate) const DEFAULT_HORIZONTAL_SPACING: u16 = 80;
 pub const MIN_VERTICAL_SPACING: u16 = 24;
 pub const MAX_VERTICAL_SPACING: u16 = 160;
-pub const DEFAULT_VERTICAL_SPACING: u16 = 56;
+pub(crate) const DEFAULT_VERTICAL_SPACING: u16 = 56;
 /// Bounds for independent leftmost/rightmost diagram margin overrides (CSS px).
 pub const MIN_MARGIN_SPACING: u16 = 16;
 pub const MAX_MARGIN_SPACING: u16 = 240;

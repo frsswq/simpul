@@ -9,7 +9,7 @@ use crate::metrics::RouteMetrics;
 use crate::model::{Point, Rect, Side};
 
 /// How far a line goes straight out of a side before turning.
-pub const STUB: f64 = 20.0;
+pub(crate) const STUB: f64 = 20.0;
 
 /// Clearance kept around step obstacles when routing corridors.
 pub(super) const OBSTACLE_CLEARANCE: f64 = 16.0;
@@ -195,7 +195,7 @@ pub fn route_orthogonal_avoiding(
 }
 
 /// Obstacle-aware orthogonal router that also accumulates deterministic [`RouteMetrics`].
-pub fn route_orthogonal_avoiding_with_metrics(
+pub(crate) fn route_orthogonal_avoiding_with_metrics(
     start: Point,
     from_side: Side,
     end: Point,

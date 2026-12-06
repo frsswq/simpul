@@ -415,7 +415,7 @@ pub(super) fn paint_connect_source_ring(
 
 /// Active or hovered spacing corridor indicator drawn during margin/column/row gap hover or drag.
 #[derive(Debug, Clone)]
-pub enum GapIndicator {
+pub(crate) enum GapIndicator {
     LeftMargin {
         gap_px: u16,
         active: bool,

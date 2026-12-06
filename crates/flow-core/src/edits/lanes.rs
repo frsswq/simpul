@@ -4,27 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{new_id, normalize_spans_for_lanes, reconcile_line_vias, remove_items};
-use crate::geometry::frame_of;
 use crate::model::{Flow, Lane, LayoutSpacing, Step, TextStyle};
 use crate::template::SOP_TEMPLATE;
-
-/// Find the lane covering vertical page coordinate `y`, or the nearest lane.
-pub fn lane_at(flow: &Flow, y: f64) -> Option<&Lane> {
-    let frame = frame_of(flow);
-    let found = frame
-        .lanes
-        .iter()
-        .find(|lane| y >= lane.rect.y && y < lane.rect.bottom());
-    let chosen = found.or_else(|| {
-        let first_top = frame.lanes.first().map_or(0.0, |l| l.rect.y);
-        if y < first_top {
-            frame.lanes.first()
-        } else {
-            frame.lanes.last()
-        }
-    })?;
-    flow.lanes.iter().find(|lane| lane.id == chosen.id)
-}
 
 /// Compact empty tracks inside every swimlane and return the per-lane `old_track -> new_track` map.
 fn compact_lane_tracks_inner(steps: &mut [Step]) -> HashMap<String, HashMap<u16, u16>> {
@@ -59,7 +40,7 @@ fn compact_lane_tracks_inner(steps: &mut [Step]) -> HashMap<String, HashMap<u16,
 
 /// Compact empty tracks inside every swimlane so track indices per lane form `0..k`
 /// without gaps while preserving top-to-bottom order and slot uniqueness.
-pub fn compact_lane_tracks(steps: &mut [Step]) {
+pub(crate) fn compact_lane_tracks(steps: &mut [Step]) {
     let _ = compact_lane_tracks_inner(steps);
 }
 
@@ -217,19 +198,6 @@ pub fn rename_lane(flow: &Flow, id: &str, name: String) -> Flow {
             next
         })
         .collect();
-    set_lanes(flow, lanes)
-}
-
-pub fn move_lane(flow: &Flow, index: usize, delta: isize) -> Flow {
-    let Some(target) = index.checked_add_signed(delta) else {
-        return flow.clone();
-    };
-    if index >= flow.lanes.len() || target >= flow.lanes.len() || index == target {
-        return flow.clone();
-    }
-    let mut lanes = flow.lanes.clone();
-    let lane = lanes.remove(index);
-    lanes.insert(target, lane);
     set_lanes(flow, lanes)
 }
 

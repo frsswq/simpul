@@ -350,12 +350,12 @@ pub struct OpcBadgeLayout {
 }
 
 /// Horizontal Off-Page Reference badge dimensions (width, height, pointed nose length).
-pub const OPC_BADGE_WIDTH: f64 = 34.0;
-pub const OPC_BADGE_HEIGHT: f64 = 26.0;
-pub const OPC_BADGE_TIP: f64 = 11.0;
+pub(crate) const OPC_BADGE_WIDTH: f64 = 34.0;
+pub(crate) const OPC_BADGE_HEIGHT: f64 = 26.0;
+pub(crate) const OPC_BADGE_TIP: f64 = 11.0;
 
 /// Return whether an Off-Page Connector belongs in the right margin (`true`) or left margin (`false`).
-pub fn is_opc_on_right(opc: &OffPageConnector) -> bool {
+pub(crate) fn is_opc_on_right(opc: &OffPageConnector) -> bool {
     (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
         || (opc.direction == OffPageDirection::Incoming && !opc.is_forward)
 }

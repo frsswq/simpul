@@ -561,6 +561,10 @@ if (( SKIP_CARGO == 0 )); then
             "FAIL: docs/statechart.md is stale. Run: cargo run -p simpul-statechart" \
             "$target_dir/debug/statechart" --check
         launch_parallel_job "$verify_batch_dir" \
+            "  -> checking workspace pub crate exports for dead code" \
+            "FAIL: Unused or stale pub crate exports detected." \
+            "$target_dir/debug/statechart" --check-exports
+        launch_parallel_job "$verify_batch_dir" \
             "  -> running verify_kernel" \
             "FAIL: simpul-kernel verify_kernel failed." \
             "$target_dir/debug/examples/verify_kernel"

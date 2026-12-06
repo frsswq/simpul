@@ -64,7 +64,7 @@ pub fn decode_logo_png_base64(data_base64: &str) -> Option<(Vec<u8>, u32, u32)> 
 }
 
 /// Read `(width, height)` directly from a PNG IHDR chunk without decoding pixels.
-pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if bytes.len() < 24 || &bytes[0..8] != SIG || &bytes[12..16] != b"IHDR" {
         return None;

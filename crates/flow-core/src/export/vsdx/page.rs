@@ -10,7 +10,7 @@ use crate::model::{Point, Rect};
 use crate::style::{FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, PAPER, PX_PER_INCH, STROKE};
 
 use super::VsdxError;
-pub use super::geometry::{Align, Margins, ShapeStyle};
+pub(super) use super::geometry::{Align, Margins, ShapeStyle};
 use super::geometry::{
     ConnectRecord, RowKind, label_point_inches, padded_path, write_box_geometry,
     write_common_style, write_connections, write_connects, write_inh_box_geometry,
@@ -19,11 +19,11 @@ use super::geometry::{
 };
 use super::package::{MasterInfo, XmlWriter, num, write_cell_num, write_cell_str};
 
-pub const SWIMLANE_LIST_GUID: &str = "{B6A5E7C1-4F3A-4E2B-8D9A-100000000001}";
+pub(super) const SWIMLANE_LIST_GUID: &str = "{B6A5E7C1-4F3A-4E2B-8D9A-100000000001}";
 
-pub use super::geometry::{Glue, GlueTarget};
+pub(super) use super::geometry::{Glue, GlueTarget};
 
-pub struct PageWriter {
+pub(super) struct PageWriter {
     shapes_writer: XmlWriter,
     connects: Vec<ConnectRecord>,
     page_height: f64,
@@ -31,7 +31,7 @@ pub struct PageWriter {
 }
 
 impl PageWriter {
-    pub fn new(page_height: f64, margin_px: f64) -> Self {
+    pub(super) fn new(page_height: f64, margin_px: f64) -> Self {
         Self {
             shapes_writer: Writer::new(Cursor::new(Vec::new())),
             connects: Vec::new(),
@@ -49,7 +49,7 @@ impl PageWriter {
     }
 
     /// Emit a native Visio `CFF Container` (`Type="Group"`) with its body and title subshapes.
-    pub fn cff_container(
+    pub(super) fn cff_container(
         &mut self,
         id: usize,
         body_sub_id: usize,
@@ -180,7 +180,7 @@ impl PageWriter {
     }
 
     /// Emit a native Visio `Swimlane List` (`Type="Shape"`, `LocPinX=0`, `LocPinY=Height`).
-    pub fn swimlane_list(
+    pub(super) fn swimlane_list(
         &mut self,
         id: usize,
         master: &MasterInfo,
@@ -226,7 +226,7 @@ impl PageWriter {
     }
 
     /// Emit a native Visio `Swimlane` container (`Type="Group"`) with body and vertical header subshapes.
-    pub fn swimlane(
+    pub(super) fn swimlane(
         &mut self,
         id: usize,
         body_sub_id: usize,
@@ -345,7 +345,7 @@ impl PageWriter {
     }
 
     /// Emit a native Visio master shape (`Process`, `Decision`, `Subprocess`, `Start/End`, `Document`).
-    pub fn master_shape(
+    pub(super) fn master_shape(
         &mut self,
         id: usize,
         master: &MasterInfo,
@@ -394,7 +394,7 @@ impl PageWriter {
     /// `Swimlane List` (`list_sheet_id`) so resizing or moving a swimlane in Visio keeps its
     /// dashed top border aligned automatically.
     #[allow(clippy::too_many_arguments)]
-    pub fn lane_divider(
+    pub(super) fn lane_divider(
         &mut self,
         id: usize,
         lane_sheet_id: usize,
@@ -483,7 +483,7 @@ impl PageWriter {
     }
 
     /// Emit a lightweight rectangular non-master shape (code box, logo border, or step number badge).
-    pub fn box_shape(
+    pub(super) fn box_shape(
         &mut self,
         id: usize,
         rect: Rect,
@@ -531,7 +531,7 @@ impl PageWriter {
 
     /// Emit a native Visio `Dynamic connector` glued to step connection points,
     /// relying on Visio's native page `LineJumpCode`/`LineJumpStyle` for crossing arcs.
-    pub fn line(
+    pub(super) fn line(
         &mut self,
         id: usize,
         path: &[Point],
@@ -674,7 +674,7 @@ impl PageWriter {
     }
 
     /// Emit a native Visio `Type="Foreign"` PNG bitmap shape linked via `rIdLogo`.
-    pub fn foreign_logo(&mut self, id: usize, rect: Rect) -> Result<(), VsdxError> {
+    pub(super) fn foreign_logo(&mut self, id: usize, rect: Rect) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
         let pin_x = self.x(rect.x) + width / 2.0;
@@ -682,7 +682,7 @@ impl PageWriter {
         super::media::write_foreign_logo_shape(&mut self.shapes_writer, id, rect, pin_x, pin_y)
     }
 
-    pub fn into_xml_bytes(self) -> Result<Vec<u8>, VsdxError> {
+    pub(super) fn into_xml_bytes(self) -> Result<Vec<u8>, VsdxError> {
         let shapes_bytes = self.shapes_writer.into_inner().into_inner();
         let mut writer = Writer::new(Cursor::new(Vec::new()));
         writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-8"), None)))?;

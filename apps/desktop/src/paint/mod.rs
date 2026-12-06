@@ -20,13 +20,13 @@ use gpui::{
 };
 
 use self::connectors::{paint_connector, paint_preview_line};
-pub use self::frame::LogoImageCache;
+pub(crate) use self::frame::LogoImageCache;
 pub(crate) use self::frame::{
     BoundedLru, MAX_LOGO_CACHE_ENTRIES, lane_header_svg_spec, quantize_lane_header_extent,
 };
 use self::frame::{paint_frame, paint_swimlane_overlays};
 use self::pagination::{opc_gutters, paint_off_page_connectors, paint_page_breaks};
-pub use self::rulers::GapIndicator;
+pub(crate) use self::rulers::GapIndicator;
 use self::rulers::{
     paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview,
     paint_gap_indicator, paint_page_sheet,
@@ -37,44 +37,44 @@ use crate::canvas_geom::GridDropTarget;
 use crate::theme;
 
 /// Palette of colors matching `flow-core::style` and shared semantic tokens in `crate::theme`.
-pub fn color_ink() -> Hsla {
+pub(crate) fn color_ink() -> Hsla {
     rgb(0x000000).into()
 }
-pub fn color_paper() -> Hsla {
+pub(crate) fn color_paper() -> Hsla {
     rgb(theme::CARD).into()
 }
-pub fn color_canvas_bg() -> Hsla {
+pub(crate) fn color_canvas_bg() -> Hsla {
     rgb(theme::PASTEBOARD).into()
 }
-pub fn color_frame_line() -> Hsla {
+pub(crate) fn color_frame_line() -> Hsla {
     rgb(0xD9D9D9).into()
 }
-pub fn color_lane_divider() -> Hsla {
+pub(crate) fn color_lane_divider() -> Hsla {
     rgb(0x808080).into()
 }
-pub fn color_accent() -> Hsla {
+pub(crate) fn color_accent() -> Hsla {
     rgb(theme::PRIMARY).into()
 }
-pub fn color_accent_soft() -> Hsla {
+pub(crate) fn color_accent_soft() -> Hsla {
     rgba((theme::PRIMARY << 8) | 0x22).into()
 }
-pub fn color_danger() -> Hsla {
+pub(crate) fn color_danger() -> Hsla {
     rgb(theme::DESTRUCTIVE).into()
 }
-pub fn color_muted_border() -> Hsla {
+pub(crate) fn color_muted_border() -> Hsla {
     rgb(theme::PAGE_BORDER).into()
 }
 
 /// Preview of a spatial grid drop target (existing cell, new column, or new row in same lane).
 #[derive(Debug, Clone)]
-pub struct SlotDropPreview {
+pub(crate) struct SlotDropPreview {
     pub target: GridDropTarget,
     pub shape_kind: StepKind,
     pub is_swap: bool,
 }
 
 /// Snapshot of editor overlay state painted onto the canvas in one pass.
-pub struct CanvasPaintState<'a> {
+pub(crate) struct CanvasPaintState<'a> {
     pub flow: &'a Flow,
     pub layout: &'a ComputedLayout,
     pub hops: &'a [Vec<Hop>],
@@ -107,13 +107,13 @@ pub struct CanvasPaintState<'a> {
 }
 
 #[derive(Debug, Clone)]
-pub struct ConnectionPreview {
+pub(crate) struct ConnectionPreview {
     pub path: Vec<Point>,
     pub target_step: Option<String>,
 }
 
 /// Minimap rectangle in viewport-local coordinates, used for both painting and pointer hit-testing.
-pub fn minimap_bounds(viewport: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn minimap_bounds(viewport: Bounds<Pixels>) -> Bounds<Pixels> {
     let w = px(210.0);
     let h = px(136.0);
     let pad = px(14.0);
@@ -128,14 +128,14 @@ pub fn minimap_bounds(viewport: Bounds<Pixels>) -> Bounds<Pixels> {
 
 /// World-to-minimap transform parameters for hit-testing and rendering.
 #[derive(Debug, Clone, Copy)]
-pub struct MinimapTransform {
+pub(crate) struct MinimapTransform {
     pub bounds: Bounds<Pixels>,
     pub world_min: Point,
     pub scale: f64,
     pub pad: f64,
 }
 
-pub fn minimap_transform(viewport: Bounds<Pixels>, frame: &Frame) -> MinimapTransform {
+pub(crate) fn minimap_transform(viewport: Bounds<Pixels>, frame: &Frame) -> MinimapTransform {
     let bounds = minimap_bounds(viewport);
     let pad = 8.0;
     let avail_w = (f64::from(bounds.size.width) - pad * 2.0).max(10.0);
@@ -152,7 +152,7 @@ pub fn minimap_transform(viewport: Bounds<Pixels>, frame: &Frame) -> MinimapTran
 }
 
 impl MinimapTransform {
-    pub fn world_to_screen(self, pt: Point) -> GpuiPoint<Pixels> {
+    pub(crate) fn world_to_screen(self, pt: Point) -> GpuiPoint<Pixels> {
         let ox = f64::from(self.bounds.origin.x) + self.pad;
         let oy = f64::from(self.bounds.origin.y) + self.pad;
         point(
@@ -161,7 +161,7 @@ impl MinimapTransform {
         )
     }
 
-    pub fn screen_to_world(self, screen: GpuiPoint<Pixels>) -> Point {
+    pub(crate) fn screen_to_world(self, screen: GpuiPoint<Pixels>) -> Point {
         let ox = f64::from(self.bounds.origin.x) + self.pad;
         let oy = f64::from(self.bounds.origin.y) + self.pad;
         Point::new(
@@ -216,7 +216,7 @@ fn polyline_intersects(points: &[Point], bounds: Rect) -> bool {
 
 /// Paint the entire strict-grid flowchart canvas, including elevated page sheet, template frame,
 /// cell slot outlines, column headers, swimlane highlights, connectors, shapes, overlays, and minimap.
-pub fn paint_canvas(
+pub(crate) fn paint_canvas(
     viewport: Bounds<Pixels>,
     state: &CanvasPaintState<'_>,
     window: &mut Window,

@@ -13,7 +13,7 @@ const MAX_GUARD_CHARS: usize = 44;
 type RowKey = (Source, String, String, Vec<String>, Vec<String>);
 
 /// Render the full Markdown document.
-pub fn render(machines: &[&EnumInfo], transitions: &[Transition]) -> String {
+pub(crate) fn render(machines: &[&EnumInfo], transitions: &[Transition]) -> String {
     let mut rows: BTreeMap<&str, BTreeMap<RowKey, BTreeSet<String>>> = BTreeMap::new();
     for t in transitions {
         let key = (

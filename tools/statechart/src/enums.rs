@@ -10,12 +10,12 @@ use crate::model::{EnumInfo, Variant};
 
 /// Repository naming rule: an enum is a state machine candidate when its name ends
 /// with `State` or `Mode`.
-pub fn is_state_enum_name(name: &str) -> bool {
+pub(crate) fn is_state_enum_name(name: &str) -> bool {
     name.len() > 4 && (name.ends_with("State") || name.ends_with("Mode"))
 }
 
 /// Collect state enum declarations from one parsed file into `out`.
-pub fn collect_enums(
+pub(crate) fn collect_enums(
     file: &syn::File,
     rel: &str,
     order: &mut usize,
@@ -121,7 +121,7 @@ fn first_doc_line(attrs: &[syn::Attribute]) -> String {
 }
 
 /// Make `quote` output read like source code.
-pub fn tidy(tokens: &str) -> String {
+pub(crate) fn tidy(tokens: &str) -> String {
     let mut s = tokens.to_owned();
     for (from, to) in [
         (" :: ", "::"),

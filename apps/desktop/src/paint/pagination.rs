@@ -1,10 +1,9 @@
 //! Multi-page print split guides (dashed column break lines in `All` view) and Visio
 //! Off-Page Connector pentagon badges in single-page print preview mode.
 
-use flow_core::style::{ARROW_SIZE, FONT, LINE_FONT_SIZE, STROKE};
 use flow_core::{
-    ComputedLayout, Flow, OffPageConnector, Point, Rect, compute_opc_layouts,
-    opc_gutters as core_opc_gutters,
+    ARROW_SIZE, ComputedLayout, FONT, Flow, LINE_FONT_SIZE, OffPageConnector, Point, Rect, STROKE,
+    compute_opc_layouts, opc_gutters as core_opc_gutters,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,

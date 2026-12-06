@@ -33,7 +33,7 @@ pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
 }
 
 /// Read all `<diagram>` tabs of a `.drawio` file into a multi-sheet [`Workbook`].
-pub fn read_workbook_drawio(xml: &str) -> Result<Workbook, FlowError> {
+pub(crate) fn read_workbook_drawio(xml: &str) -> Result<Workbook, FlowError> {
     let diagrams = parse_all_diagrams(xml)?;
     let mut sheets = Vec::with_capacity(diagrams.len());
     let mut used_ids = HashSet::new();

@@ -33,7 +33,7 @@ pub fn write_svg(flow: &Flow) -> String {
 
 /// Render one split `FlowPage` as a self-contained SVG document including paired
 /// Off-Page Connector badges (`A`, `p. 2` / `p. 1`) and page indicator when multi-page.
-pub fn write_svg_page(page: &FlowPage) -> String {
+pub(crate) fn write_svg_page(page: &FlowPage) -> String {
     let page_badge = (page.total_pages > 1).then_some((page.page_number, page.total_pages));
     render_svg_internal(&page.flow, &page.off_page_connectors, page_badge)
 }

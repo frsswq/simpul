@@ -15,7 +15,7 @@ pub struct HeaderLayoutMetrics {
 }
 
 /// Approximate advance width of `text` in CSS pixels for wrapping decisions across all renderers.
-pub fn estimate_header_text_width(text: &str, font_size_px: f64, bold: bool) -> f64 {
+pub(crate) fn estimate_header_text_width(text: &str, font_size_px: f64, bold: bool) -> f64 {
     let bold_factor = if bold { 1.07 } else { 1.0 };
     let mut units = 0.0;
     for ch in text.chars() {
@@ -33,7 +33,7 @@ pub fn estimate_header_text_width(text: &str, font_size_px: f64, bold: bool) -> 
 
 /// Wrap `text` cleanly into lines that fit within `max_width_px`, breaking long unbroken tokens
 /// (such as long document codes) so text never collides with adjacent header regions.
-pub fn wrap_text_to_width(
+pub(crate) fn wrap_text_to_width(
     text: &str,
     max_width_px: f64,
     font_size_px: f64,
@@ -96,7 +96,7 @@ fn push_token_wrapped(
 }
 
 /// Format the display text for the header code box, including an optional multi-page badge.
-pub fn format_header_code_display(code: &str, page_badge: Option<(usize, usize)>) -> String {
+pub(crate) fn format_header_code_display(code: &str, page_badge: Option<(usize, usize)>) -> String {
     match (code.is_empty(), page_badge) {
         (false, Some((p, total))) => format!("{code} (p. {p}/{total})"),
         (true, Some((p, total))) => format!("Page {p} of {total}"),

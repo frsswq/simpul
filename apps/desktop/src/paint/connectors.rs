@@ -1,7 +1,6 @@
 //! Orthogonal connector, crossing jump arc, arrowhead, label, and grip painting.
 
-use flow_core::style::{ARROW_SIZE, STROKE};
-use flow_core::{HOP_RADIUS, Hop, Point, line_label_point};
+use flow_core::{ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, line_label_point};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,
     fill, point, px, quad, size,

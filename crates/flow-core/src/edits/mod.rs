@@ -14,9 +14,9 @@ pub use self::grid::{
     move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
     place_step_in_new_column, place_step_in_new_track, step_toward,
 };
+pub(crate) use self::lanes::compact_lane_tracks;
 pub use self::lanes::{
-    add_lane, compact_lane_tracks, insert_lane_at, lane_at, move_lane, new_flow, remove_lane,
-    rename_lane, reorder_lane, set_lanes,
+    add_lane, insert_lane_at, new_flow, remove_lane, rename_lane, reorder_lane, set_lanes,
 };
 pub(crate) use self::lanes::{compact_lane_tracks_with_spacing, prune_spacing_for_flow};
 pub use self::ports::{
@@ -51,7 +51,7 @@ pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>)
 /// Next step identifier that will be assigned to a newly added step.
 ///
 /// Excludes both step and line IDs so `DisjointStepLineIds` always holds.
-pub fn next_step_id(flow: &Flow) -> String {
+pub(crate) fn next_step_id(flow: &Flow) -> String {
     new_id(
         "s",
         flow.steps

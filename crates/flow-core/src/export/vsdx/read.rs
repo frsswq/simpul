@@ -36,7 +36,7 @@ pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
 }
 
 /// Read every foreground page of a Microsoft Visio `.vsdx` archive into a multi-sheet [`Workbook`].
-pub fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
+pub(crate) fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
     let parts = unzip_parts(bytes)
         .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
     let pages = parse_all_pages(&parts)

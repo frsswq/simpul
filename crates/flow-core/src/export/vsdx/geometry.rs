@@ -8,7 +8,7 @@ use crate::style::{FONT, INK, PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE};
 use super::package::{XmlWriter, num, write_cell_num, write_cell_str};
 
 #[derive(Debug, Clone, Copy)]
-pub enum GlueTarget {
+pub(super) enum GlueTarget {
     /// Static point-to-point glue to a specific `<Connection>` row (`0..=3`).
     ConnectionRow(usize),
     /// Dynamic shape-to-shape glue (`_WALKGLUE`, `ToCell="PinX"`, `ToPart="3"`).
@@ -16,12 +16,12 @@ pub enum GlueTarget {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Glue {
+pub(super) struct Glue {
     pub sheet: usize,
     pub target: GlueTarget,
 }
 
-pub struct ConnectRecord {
+pub(super) struct ConnectRecord {
     pub from_sheet: usize,
     pub from_cell: &'static str,
     pub from_part: usize,
@@ -29,7 +29,7 @@ pub struct ConnectRecord {
     pub target: GlueTarget,
 }
 
-pub fn write_connects(w: &mut XmlWriter, connects: &[ConnectRecord]) -> std::io::Result<()> {
+pub(super) fn write_connects(w: &mut XmlWriter, connects: &[ConnectRecord]) -> std::io::Result<()> {
     if connects.is_empty() {
         return Ok(());
     }
@@ -61,13 +61,13 @@ pub fn write_connects(w: &mut XmlWriter, connects: &[ConnectRecord]) -> std::io:
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum RowKind {
+pub(super) enum RowKind {
     Move,
     Line,
 }
 
 impl RowKind {
-    pub const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Move => "MoveTo",
             Self::Line => "LineTo",
@@ -76,14 +76,14 @@ impl RowKind {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub enum Align {
+pub(super) enum Align {
     #[default]
     Center,
     Right,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Margins {
+pub(super) struct Margins {
     pub left: Option<f64>,
     pub right: Option<f64>,
     pub top: Option<f64>,
@@ -91,7 +91,7 @@ pub struct Margins {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ShapeStyle<'a> {
+pub(super) struct ShapeStyle<'a> {
     pub fill: Option<&'a str>,
     pub line: Option<&'a str>,
     pub weight: f64,
@@ -138,7 +138,7 @@ impl Default for ShapeStyle<'_> {
 }
 
 /// Pad a polyline with midpoints in its first segment until it has at least `rows` points.
-pub fn padded_path(points: &[Point], rows: usize) -> Vec<Point> {
+pub(super) fn padded_path(points: &[Point], rows: usize) -> Vec<Point> {
     let mut padded = points.to_vec();
     while padded.len() >= 2 && padded.len() < rows {
         let a = padded[0];
@@ -152,7 +152,11 @@ pub fn padded_path(points: &[Point], rows: usize) -> Vec<Point> {
 }
 
 /// Write evaluated `Geometry IX="0"` rows for a rectangular master shape/subshape (`F="Inh"`).
-pub fn write_inh_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std::io::Result<()> {
+pub(super) fn write_inh_box_geometry(
+    w: &mut XmlWriter,
+    width: f64,
+    height: f64,
+) -> std::io::Result<()> {
     const CORNERS: [(RowKind, f64, f64); 5] = [
         (RowKind::Move, 0.0, 0.0),
         (RowKind::Line, 1.0, 0.0),
@@ -179,7 +183,7 @@ pub fn write_inh_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std
 }
 
 /// Write evaluated `TxtPin*` / `TxtWidth` / `TxtHeight` / `TxtLocPin*` cells (`F="Inh"`).
-pub fn write_inh_text_box(
+pub(super) fn write_inh_text_box(
     w: &mut XmlWriter,
     pin_x: f64,
     pin_y: f64,
@@ -197,7 +201,7 @@ pub fn write_inh_text_box(
 
 /// Write evaluated cached `Txt*`, `Scratch`, and `Geometry` sections (`F="Inh"`) for a resized
 /// Visio flowchart stencil master so Visio renders exact geometry on open without recalculation.
-pub fn write_master_step_geometry(
+pub(super) fn write_master_step_geometry(
     w: &mut XmlWriter,
     master_name: &str,
     width: f64,
@@ -420,7 +424,11 @@ pub fn write_master_step_geometry(
 }
 
 /// Write a standard rectangular `Geometry` section (`0..1` in `Width`/`Height`).
-pub fn write_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std::io::Result<()> {
+pub(super) fn write_box_geometry(
+    w: &mut XmlWriter,
+    width: f64,
+    height: f64,
+) -> std::io::Result<()> {
     const CORNERS: [(RowKind, f64, f64); 5] = [
         (RowKind::Move, 0.0, 0.0),
         (RowKind::Line, 1.0, 0.0),
@@ -452,7 +460,7 @@ pub fn write_box_geometry(w: &mut XmlWriter, width: f64, height: f64) -> std::io
     Ok(())
 }
 
-pub fn label_point_inches(points: &[Point]) -> Point {
+pub(super) fn label_point_inches(points: &[Point]) -> Point {
     let [a, b, ..] = points else {
         return points.first().copied().unwrap_or(Point::ZERO);
     };
@@ -465,7 +473,7 @@ pub fn label_point_inches(points: &[Point]) -> Point {
     )
 }
 
-pub fn write_common_style(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
+pub(super) fn write_common_style(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
     let line_pattern = if style.line.is_none() {
         0.0
     } else if style.dashed {
@@ -489,7 +497,7 @@ pub fn write_common_style(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io:
     Ok(())
 }
 
-pub fn write_connections(
+pub(super) fn write_connections(
     w: &mut XmlWriter,
     rect: Rect,
     width: f64,
@@ -525,7 +533,7 @@ pub fn write_connections(
     Ok(())
 }
 
-pub fn write_user_row(
+pub(super) fn write_user_row(
     w: &mut XmlWriter,
     name: &str,
     value: &str,
@@ -550,7 +558,7 @@ pub fn write_user_row(
     Ok(())
 }
 
-pub fn write_text_style(
+pub(super) fn write_text_style(
     w: &mut XmlWriter,
     font: &str,
     size: f64,
@@ -574,7 +582,7 @@ pub fn write_text_style(
     Ok(())
 }
 
-pub fn write_paragraph(w: &mut XmlWriter, align: Align) -> std::io::Result<()> {
+pub(super) fn write_paragraph(w: &mut XmlWriter, align: Align) -> std::io::Result<()> {
     let v = match align {
         Align::Center => 1.0,
         Align::Right => 2.0,
@@ -593,7 +601,7 @@ pub fn write_paragraph(w: &mut XmlWriter, align: Align) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn write_text_block(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
+pub(super) fn write_text_block(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
     let margin = |v: Option<f64>| v.unwrap_or(2.0) / PX_PER_INCH;
     write_cell_num(w, "LeftMargin", margin(style.margins.left), None)?;
     write_cell_num(w, "RightMargin", margin(style.margins.right), None)?;
@@ -602,7 +610,7 @@ pub fn write_text_block(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::R
     Ok(())
 }
 
-pub fn write_properties(w: &mut XmlWriter, props: &[(&str, &str)]) -> std::io::Result<()> {
+pub(super) fn write_properties(w: &mut XmlWriter, props: &[(&str, &str)]) -> std::io::Result<()> {
     if props.is_empty() {
         return Ok(());
     }
@@ -626,7 +634,7 @@ pub fn write_properties(w: &mut XmlWriter, props: &[(&str, &str)]) -> std::io::R
     Ok(())
 }
 
-pub fn write_text_elem(w: &mut XmlWriter, value: Option<&str>) -> std::io::Result<()> {
+pub(super) fn write_text_elem(w: &mut XmlWriter, value: Option<&str>) -> std::io::Result<()> {
     if let Some(v) = value
         && !v.is_empty()
     {

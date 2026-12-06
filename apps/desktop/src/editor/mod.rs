@@ -36,7 +36,7 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
 use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 
-pub use self::actions::{
+pub(crate) use self::actions::{
     CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
     EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette,
     OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
@@ -45,7 +45,7 @@ pub use self::actions::{
 use self::commands::default_command_registry;
 use self::layout_cache::LayoutCache;
 use self::perf::{PERF_SLOT, PerfMonitorHandle};
-pub use self::perf::{PerfConfig, emit_launch_mark};
+pub(crate) use self::perf::{PerfConfig, emit_launch_mark};
 use self::sheets::SheetState;
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
@@ -56,7 +56,7 @@ use self::state::{
 pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
 
-pub struct FlowchartEditor {
+pub(crate) struct FlowchartEditor {
     sheets: Vec<SheetState>,
     active_sheet: usize,
     clean_workbook: Workbook,
@@ -113,7 +113,7 @@ impl Focusable for FlowchartEditor {
 }
 
 impl FlowchartEditor {
-    pub fn new(
+    pub(crate) fn new(
         drafts_dir: Option<PathBuf>,
         initial_file: Option<PathBuf>,
         force_sample: bool,

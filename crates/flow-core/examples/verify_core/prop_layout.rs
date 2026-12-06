@@ -6,8 +6,8 @@ use flow_core::{
     DocumentStyle, End, GridSlot, LayoutSpacing, Point, Side, StepKind, Waypoint, add_lane,
     add_line, chain_step, chain_step_same_lane, compact_grid, connect_toward, delete_column,
     document_box_rect, document_stack_back_rect, end_point_rect, insert_column, insert_lane_at,
-    layout_flow, line_hops, move_lane, move_step_to_new_column, move_step_to_new_track,
-    move_step_to_slot, move_steps_by_delta, new_flow, orthogonal_path, path_through, place_step,
+    layout_flow, line_hops, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
+    move_steps_by_delta, new_flow, orthogonal_path, path_through, place_step,
     place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
     rename_lane, renumber, reorder_lane, reset_line_sides, resolve_all_line_sides,
     route_orthogonal_avoiding, set_document, set_label, set_layout_spacing, set_line_sides,
@@ -269,12 +269,7 @@ pub(crate) fn prop_random_edit_sequences_preserve_invariants(rng: &mut Rng) -> R
                         };
                     }
                 }
-                18 => {
-                    let idx = rng.usize(flow.lanes.len());
-                    let delta = if rng.bool() { 1 } else { -1 };
-                    flow = move_lane(&flow, idx, delta);
-                }
-                19 => {
+                18 | 19 => {
                     let target = rng.usize(flow.lanes.len());
                     flow = reorder_lane(&flow, &lane_id, target);
                 }
@@ -576,13 +571,14 @@ pub(crate) fn prop_connector_priority_vias_and_ports() -> Result<(), String> {
     // 3c. Moving a lane whose manual `via` would intrude into the title bar (`y < BODY_MIN_Y`)
     // clears the stale via, whereas moving a lane whose manual `via` stays in body bounds
     // rigidly translates the via by exact `dy`.
-    let moved_lane_oob = move_lane(&flow, 1, -1);
+    let lane1_id = flow.lanes[1].id.clone();
+    let moved_lane_oob = reorder_lane(&flow, &lane1_id, 0);
     check(
         moved_lane_oob.lines[1].via.is_empty(),
-        "move_lane pushing manual via into title header failed to clear stale via",
+        "reorder_lane pushing manual via into title header failed to clear stale via",
     )?;
     let with_third_lane = add_lane(&flow, "Lane 3");
-    let moved_lane_down = move_lane(&with_third_lane, 1, 1);
+    let moved_lane_down = reorder_lane(&with_third_lane, &lane1_id, 2);
     let after_lane_c = layout_flow(&moved_lane_down)
         .step_rect(&step_c)
         .ok_or_else(|| "missing lane-moved rect c".to_owned())?;

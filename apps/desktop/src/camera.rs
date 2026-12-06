@@ -2,11 +2,11 @@
 
 use flow_core::{Point, Rect};
 
-pub const MIN_ZOOM: f64 = 0.1;
-pub const MAX_ZOOM: f64 = 3.0;
+pub(crate) const MIN_ZOOM: f64 = 0.1;
+pub(crate) const MAX_ZOOM: f64 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Camera {
+pub(crate) struct Camera {
     /// Translation in viewport-local pixels applied after scaling.
     pub offset: Point,
     /// Scale factor (screen pixels per world pixel).
@@ -24,7 +24,7 @@ impl Default for Camera {
 
 impl Camera {
     /// Convert a world coordinate to viewport-local pixel coordinates.
-    pub fn world_to_local(self, world: Point) -> Point {
+    pub(crate) fn world_to_local(self, world: Point) -> Point {
         Point::new(
             self.offset.x + world.x * self.zoom,
             self.offset.y + world.y * self.zoom,
@@ -32,7 +32,7 @@ impl Camera {
     }
 
     /// Convert a viewport-local pixel coordinate to world coordinates.
-    pub fn local_to_world(self, local: Point) -> Point {
+    pub(crate) fn local_to_world(self, local: Point) -> Point {
         Point::new(
             (local.x - self.offset.x) / self.zoom,
             (local.y - self.offset.y) / self.zoom,
@@ -40,7 +40,7 @@ impl Camera {
     }
 
     /// Convert a world rectangle to viewport-local pixel coordinates.
-    pub fn world_rect_to_local(self, rect: Rect) -> Rect {
+    pub(crate) fn world_rect_to_local(self, rect: Rect) -> Rect {
         let top_left = self.world_to_local(Point::new(rect.x, rect.y));
         Rect::new(
             top_left.x,
@@ -51,7 +51,7 @@ impl Camera {
     }
 
     /// Zoom around a viewport-local anchor point so the world point under the cursor stays fixed.
-    pub fn zoom_at(&mut self, cursor_local: Point, factor: f64) {
+    pub(crate) fn zoom_at(&mut self, cursor_local: Point, factor: f64) {
         if !factor.is_finite()
             || factor <= 0.0
             || !cursor_local.x.is_finite()
@@ -68,7 +68,7 @@ impl Camera {
     }
 
     /// Pan the camera by a delta in screen pixels.
-    pub fn pan(&mut self, dx: f64, dy: f64) {
+    pub(crate) fn pan(&mut self, dx: f64, dy: f64) {
         if !dx.is_finite() || !dy.is_finite() {
             return;
         }
@@ -77,7 +77,7 @@ impl Camera {
     }
 
     /// Fit a world bounding box inside a viewport of size `(view_w, view_h)` with `padding`.
-    pub fn fit_rect(&mut self, view_w: f64, view_h: f64, world: Rect, padding: f64) {
+    pub(crate) fn fit_rect(&mut self, view_w: f64, view_h: f64, world: Rect, padding: f64) {
         if !view_w.is_finite()
             || !view_h.is_finite()
             || !world.x.is_finite()
@@ -106,6 +106,6 @@ impl Camera {
 }
 
 /// Snap a scalar coordinate to the nearest integer pixel for crisp strokes.
-pub fn snap_px(value: f64) -> f32 {
+pub(crate) fn snap_px(value: f64) -> f32 {
     value.round() as f32
 }

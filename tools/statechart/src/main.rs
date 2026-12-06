@@ -1,10 +1,13 @@
-//! Generate `docs/statechart.md` from the state-machine enums in the Rust source.
+//! Generate `docs/statechart.md` from the state-machine enums in the Rust source,
+//! and audit workspace crate `pub` exports for dead code.
 //!
 //! Usage:
-//! - `cargo run -p simpul-statechart` writes the file.
-//! - `cargo run -p simpul-statechart -- --check` fails when the file is stale.
+//! - `cargo run -p simpul-statechart` writes `docs/statechart.md`.
+//! - `cargo run -p simpul-statechart -- --check` fails when `docs/statechart.md` is stale.
+//! - `cargo run -p simpul-statechart -- --check-exports` fails on unused `pub` crate exports.
 
 mod enums;
+mod exports;
 mod model;
 mod render;
 mod transitions;
@@ -25,14 +28,16 @@ const OUTPUT: &str = "docs/statechart.md";
 enum Mode {
     Write,
     Check,
+    CheckExports,
 }
 
 fn main() -> ExitCode {
     let mode = match std::env::args().nth(1).as_deref() {
         None => Mode::Write,
         Some("--check") => Mode::Check,
+        Some("--check-exports") => Mode::CheckExports,
         Some(other) => {
-            eprintln!("unknown argument `{other}`; usage: statechart [--check]");
+            eprintln!("unknown argument `{other}`; usage: statechart [--check | --check-exports]");
             return ExitCode::from(2);
         }
     };
@@ -47,22 +52,32 @@ fn main() -> ExitCode {
 
 fn run(mode: &Mode) -> Result<(), String> {
     let root = workspace_root();
-    let rendered = generate(&root)?;
-    let output = root.join(OUTPUT);
-    let current = fs::read_to_string(&output).unwrap_or_default();
     match mode {
-        Mode::Check if current == rendered => Ok(()),
-        Mode::Check => Err(format!(
-            "{OUTPUT} is stale; run `cargo run -p simpul-statechart` and commit the result"
-        )),
-        Mode::Write if current == rendered => {
-            println!("{OUTPUT} is up to date");
-            Ok(())
+        Mode::CheckExports => exports::check_unused_exports(&root),
+        Mode::Check => {
+            let rendered = generate(&root)?;
+            let output = root.join(OUTPUT);
+            let current = fs::read_to_string(&output).unwrap_or_default();
+            if current == rendered {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{OUTPUT} is stale; run `cargo run -p simpul-statechart` and commit the result"
+                ))
+            }
         }
         Mode::Write => {
-            fs::write(&output, rendered).map_err(|e| format!("cannot write {OUTPUT}: {e}"))?;
-            println!("wrote {OUTPUT}");
-            Ok(())
+            let rendered = generate(&root)?;
+            let output = root.join(OUTPUT);
+            let current = fs::read_to_string(&output).unwrap_or_default();
+            if current == rendered {
+                println!("{OUTPUT} is up to date");
+                Ok(())
+            } else {
+                fs::write(&output, rendered).map_err(|e| format!("cannot write {OUTPUT}: {e}"))?;
+                println!("wrote {OUTPUT}");
+                Ok(())
+            }
         }
     }
 }
@@ -106,7 +121,7 @@ fn generate(root: &Path) -> Result<String, String> {
     Ok(render::render(&machines, &all))
 }
 
-fn collect_rs(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn collect_rs(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
     for entry in entries {
         let path = entry

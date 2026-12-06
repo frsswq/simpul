@@ -11,19 +11,21 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::VsdxError;
 
-pub type XmlWriter = Writer<Cursor<Vec<u8>>>;
+pub(super) type XmlWriter = Writer<Cursor<Vec<u8>>>;
 
-pub type Parts = BTreeMap<String, Vec<u8>>;
+pub(super) type Parts = BTreeMap<String, Vec<u8>>;
 
 /// Pre-unpacked embedded starter `.vsdx` archive and parsed Visio masters, cached once per process.
-pub struct CachedStarter {
+pub(super) struct CachedStarter {
     pub parts: Parts,
     pub masters: HashMap<String, MasterInfo>,
 }
 
 static DEFAULT_STARTER_CACHE: OnceLock<CachedStarter> = OnceLock::new();
 
-pub fn cached_default_starter(starter_bytes: &[u8]) -> Result<&'static CachedStarter, VsdxError> {
+pub(super) fn cached_default_starter(
+    starter_bytes: &[u8],
+) -> Result<&'static CachedStarter, VsdxError> {
     if let Some(cached) = DEFAULT_STARTER_CACHE.get() {
         return Ok(cached);
     }
@@ -36,7 +38,7 @@ pub fn cached_default_starter(starter_bytes: &[u8]) -> Result<&'static CachedSta
 }
 
 #[derive(Debug, Clone)]
-pub struct MasterInfo {
+pub(super) struct MasterInfo {
     pub id: String,
     pub name_u: String,
     pub target: String,
@@ -52,7 +54,7 @@ pub(crate) const MAX_ZIP_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Cap initial per-entry allocation so forged ZIP headers cannot trigger OOM.
 const MAX_INITIAL_ENTRY_ALLOC: u64 = 64 * 1024;
 
-pub fn unzip_parts(bytes: &[u8]) -> Result<Parts, VsdxError> {
+pub(super) fn unzip_parts(bytes: &[u8]) -> Result<Parts, VsdxError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(VsdxError::ArchiveLimitExceeded(format!(
@@ -84,7 +86,7 @@ pub fn unzip_parts(bytes: &[u8]) -> Result<Parts, VsdxError> {
     Ok(parts)
 }
 
-pub fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
+pub(super) fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut writer = ZipWriter::new(&mut cursor);
@@ -109,7 +111,7 @@ pub fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
     Ok(cursor.into_inner())
 }
 
-pub fn part_text(parts: &Parts, name: &str) -> Result<String, VsdxError> {
+pub(super) fn part_text(parts: &Parts, name: &str) -> Result<String, VsdxError> {
     let bytes = parts
         .get(name)
         .ok_or_else(|| VsdxError::MissingPart(name.to_owned()))?;
@@ -117,7 +119,7 @@ pub fn part_text(parts: &Parts, name: &str) -> Result<String, VsdxError> {
 }
 
 /// Structurally read Visio masters from `masters.xml`, `masters.xml.rels`, and `masterN.xml`.
-pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxError> {
+pub(super) fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxError> {
     let list = read_master_list(parts)?;
     Ok(list
         .into_iter()
@@ -126,7 +128,7 @@ pub fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxEr
 }
 
 /// Read all masters present in a `.vsdx` archive (returns empty vec if archive has no masters).
-pub fn read_master_list(parts: &Parts) -> Result<Vec<MasterInfo>, VsdxError> {
+pub(super) fn read_master_list(parts: &Parts) -> Result<Vec<MasterInfo>, VsdxError> {
     let Ok(index) = part_text(parts, "visio/masters/masters.xml") else {
         return Ok(Vec::new());
     };
@@ -216,7 +218,7 @@ fn count_first_geometry_rows(master_xml: &str) -> Result<usize, VsdxError> {
 }
 
 /// Descriptor for one exported Visio page entry in `visio/pages/pages.xml`.
-pub struct PageMeta<'a> {
+pub(super) struct PageMeta<'a> {
     pub name: &'a str,
     pub width_in: f64,
     pub height_in: f64,
@@ -224,7 +226,7 @@ pub struct PageMeta<'a> {
 
 /// Structurally build `visio/pages/pages.xml` for 1..N sheets by cloning the starter's first
 /// `<Page>` template with each sheet's ID, name, dimensions, and `rId{n}` relationship.
-pub fn build_multi_pages_xml(
+pub(super) fn build_multi_pages_xml(
     starter_xml: &str,
     pages: &[PageMeta<'_>],
 ) -> Result<Vec<u8>, VsdxError> {
@@ -356,7 +358,7 @@ pub fn build_multi_pages_xml(
 }
 
 /// Build `visio/pages/_rels/pages.xml.rels` referencing `page1.xml`..`page{count}.xml`.
-pub fn build_pages_rels_xml(page_count: usize) -> Result<Vec<u8>, VsdxError> {
+pub(super) fn build_pages_rels_xml(page_count: usize) -> Result<Vec<u8>, VsdxError> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.write_event(Event::Decl(BytesDecl::new(
         "1.0",
@@ -390,7 +392,10 @@ pub fn build_pages_rels_xml(page_count: usize) -> Result<Vec<u8>, VsdxError> {
 }
 
 /// Ensure `[Content_Types].xml` declares every `/visio/pages/page{n}.xml` part for `1..=page_count`.
-pub fn ensure_page_content_types(xml: &str, page_count: usize) -> Result<Vec<u8>, VsdxError> {
+pub(super) fn ensure_page_content_types(
+    xml: &str,
+    page_count: usize,
+) -> Result<Vec<u8>, VsdxError> {
     if page_count <= 1 {
         return Ok(xml.as_bytes().to_vec());
     }
@@ -436,7 +441,7 @@ pub fn ensure_page_content_types(xml: &str, page_count: usize) -> Result<Vec<u8>
 
 /// Structurally update `visio/windows.xml`: hide print page breaks, enable subtle page grid,
 /// and center the drawing view on `(page_width / 2, page_height / 2)`.
-pub fn update_windows_xml(
+pub(super) fn update_windows_xml(
     xml: &str,
     page_width: f64,
     page_height: f64,
@@ -499,7 +504,7 @@ fn xml_has_cell(xml: &str, target_name: &str) -> Result<bool, VsdxError> {
 }
 
 /// Remove starter author/thumbnail/custom metadata and emit clean OPC package XML.
-pub fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> {
+pub(super) fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> {
     parts.remove("docProps/thumbnail.emf");
     parts.remove("docProps/custom.xml");
 
@@ -623,7 +628,7 @@ fn build_app_props_xml() -> Result<Vec<u8>, VsdxError> {
     Ok(writer.into_inner().into_inner())
 }
 
-pub fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub(super) fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref() == name {
             return attr
@@ -635,7 +640,7 @@ pub fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     None
 }
 
-pub fn write_cell_num(
+pub(super) fn write_cell_num(
     w: &mut XmlWriter,
     name: &str,
     value: f64,
@@ -645,7 +650,7 @@ pub fn write_cell_num(
     write_cell_str(w, name, &val_s, formula)
 }
 
-pub fn write_cell_str(
+pub(super) fn write_cell_str(
     w: &mut XmlWriter,
     name: &str,
     value: &str,
@@ -661,7 +666,7 @@ pub fn write_cell_str(
     Ok(())
 }
 
-pub fn num(value: f64) -> String {
+pub(super) fn num(value: f64) -> String {
     if !value.is_finite() {
         return "0".to_owned();
     }

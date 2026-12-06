@@ -11,11 +11,10 @@ use crate::style::{
     TITLE_FONT_SIZE,
 };
 pub use crate::style::{
-    DEFAULT_HORIZONTAL_SPACING, DEFAULT_LOGO_SCALE_PCT, DEFAULT_VERTICAL_SPACING, FONT_PRESETS,
-    FONT_SIZE_PRESETS, LOGO_SCALE_STEP_PCT, LayoutSpacing, MAX_FONT_SIZE, MAX_HORIZONTAL_SPACING,
-    MAX_LOGO_SCALE_PCT, MAX_MARGIN_SPACING, MAX_VERTICAL_SPACING, MIN_FONT_SIZE,
-    MIN_HORIZONTAL_SPACING, MIN_LOGO_SCALE_PCT, MIN_MARGIN_SPACING, MIN_VERTICAL_SPACING,
-    TextStyle,
+    DEFAULT_LOGO_SCALE_PCT, FONT_PRESETS, FONT_SIZE_PRESETS, LOGO_SCALE_STEP_PCT, LayoutSpacing,
+    MAX_FONT_SIZE, MAX_HORIZONTAL_SPACING, MAX_LOGO_SCALE_PCT, MAX_MARGIN_SPACING,
+    MAX_VERTICAL_SPACING, MIN_FONT_SIZE, MIN_HORIZONTAL_SPACING, MIN_LOGO_SCALE_PCT,
+    MIN_MARGIN_SPACING, MIN_VERTICAL_SPACING, TextStyle,
 };
 
 /// Side of a step where a line end attaches.
@@ -396,7 +395,7 @@ impl End {
 }
 
 /// Maximum number of manual orthogonal waypoints permitted on a single connector.
-pub const MAX_LINE_WAYPOINTS: usize = 32;
+pub(crate) const MAX_LINE_WAYPOINTS: usize = 32;
 
 /// Discrete integer world-pixel waypoint for user-adjusted orthogonal connector bends.
 ///

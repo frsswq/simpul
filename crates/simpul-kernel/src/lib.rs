@@ -7,9 +7,9 @@
 
 #![forbid(unsafe_code)]
 
-pub mod commands;
-pub mod machine;
-pub mod slots;
+mod commands;
+mod machine;
+mod slots;
 
 pub use commands::{CommandRegistry, CommandSpec};
 pub use machine::{Effects, EffectsIter, Seq, Token};

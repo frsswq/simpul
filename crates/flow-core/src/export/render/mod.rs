@@ -12,7 +12,8 @@ use flate2::write::ZlibEncoder;
 use resvg::{tiny_skia, usvg};
 use thiserror::Error;
 
-pub use self::svg::{write_svg, write_svg_page, write_svg_pages};
+pub(crate) use self::svg::write_svg_page;
+pub use self::svg::{write_svg, write_svg_pages};
 use crate::model::Flow;
 use crate::pagination::{DEFAULT_MAX_COLS_PER_PAGE, FlowPage, split_flow_pages};
 use crate::style::PX_PER_INCH;

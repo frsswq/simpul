@@ -7,7 +7,7 @@ use flow_core::{
 
 /// Spatial target on the strict swimlane-column grid when dragging or dropping a shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GridDropTarget {
+pub(crate) enum GridDropTarget {
     /// Existing grid cell `(lane, track, col)`: places/moves into empty cell, or swaps if occupied.
     Cell(GridSlot),
     /// Vertical insertion corridor before `col` (or appending at `col == col_count`).
@@ -21,7 +21,7 @@ pub enum GridDropTarget {
 }
 
 impl GridDropTarget {
-    pub fn lane_id(&self) -> &str {
+    pub(crate) fn lane_id(&self) -> &str {
         match self {
             Self::Cell(slot) => &slot.lane,
             Self::InsertColumn { lane, .. } | Self::InsertTrack { lane, .. } => lane,
@@ -31,7 +31,7 @@ impl GridDropTarget {
 
 /// Geometry of a Visio `AutoConnect` hover arrow and floating mini shape menu around a step.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AutoConnectGeometry {
+pub(crate) struct AutoConnectGeometry {
     pub side: Side,
     pub has_same_lane_row: bool,
     /// Visual arrow triangle box in world coordinates.
@@ -44,7 +44,7 @@ pub struct AutoConnectGeometry {
 
 /// One clickable shape item inside the `AutoConnect` hover mini menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AutoConnectMenuItem {
+pub(crate) struct AutoConnectMenuItem {
     pub kind: StepKind,
     pub same_lane: bool,
     pub rect: Rect,
@@ -52,7 +52,7 @@ pub struct AutoConnectMenuItem {
 
 /// True when `step_id` has an adjacent swimlane in the `Top` or `Bottom` direction, so the
 /// `AutoConnect` mini menu offers both adjacent-lane and same-lane row choices.
-pub fn has_adjacent_lane(flow: &Flow, step_id: &str, side: Side) -> bool {
+pub(crate) fn has_adjacent_lane(flow: &Flow, step_id: &str, side: Side) -> bool {
     let Some(step) = flow.steps.iter().find(|s| s.id == step_id) else {
         return false;
     };
@@ -71,7 +71,7 @@ pub fn has_adjacent_lane(flow: &Flow, step_id: &str, side: Side) -> bool {
 ///
 /// Positioned off-center (`x = 0.75 * w` on top, `0.25 * w` on bottom) so it never overlaps the
 /// top-left number badge, center connection port dots, or bottom-right document callout.
-pub fn step_span_handle_rect(rect: Rect, bottom: bool, zoom: f64) -> Rect {
+pub(crate) fn step_span_handle_rect(rect: Rect, bottom: bool, zoom: f64) -> Rect {
     let inv = (1.0 / zoom).clamp(0.5, 2.5);
     let w = 18.0 * inv;
     let h = 7.0 * inv;
@@ -85,7 +85,7 @@ pub fn step_span_handle_rect(rect: Rect, bottom: bool, zoom: f64) -> Rect {
 }
 
 /// Hit-test the top (`Some(false)`) or bottom (`Some(true)`) vertical lane-span handle of `rect`.
-pub fn hit_step_span_handle(rect: Rect, world_pt: Point, zoom: f64) -> Option<bool> {
+pub(crate) fn hit_step_span_handle(rect: Rect, world_pt: Point, zoom: f64) -> Option<bool> {
     let pad = (4.0 / zoom).clamp(2.0, 10.0);
     for bottom in [true, false] {
         let r = step_span_handle_rect(rect, bottom, zoom);
@@ -102,7 +102,7 @@ pub fn hit_step_span_handle(rect: Rect, world_pt: Point, zoom: f64) -> Option<bo
     None
 }
 
-pub fn autoconnect_geometry(
+pub(crate) fn autoconnect_geometry(
     step_rect: Rect,
     side: Side,
     has_same_lane_row: bool,
@@ -186,7 +186,10 @@ pub fn autoconnect_geometry(
 ///
 /// For `Top` / `Bottom` arrows with an adjacent swimlane, returns two rows:
 /// row 0 for the adjacent swimlane and row 1 for a new row in the same swimlane.
-pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> Vec<AutoConnectMenuItem> {
+pub(crate) fn autoconnect_menu_items(
+    geom: AutoConnectGeometry,
+    zoom: f64,
+) -> Vec<AutoConnectMenuItem> {
     let inv = (1.0 / zoom).clamp(0.4, 2.5);
     let pad = 4.0 * inv;
     let item_size = 26.0 * inv;
@@ -235,7 +238,7 @@ pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> Vec<AutoC
 /// - Existing cell (snap / swap)
 /// - Between columns, before col 0, or past the right edge (`InsertColumn`)
 /// - Top strip, bottom strip, or between rows of the same swimlane (`InsertTrack`)
-pub fn hit_drop_target(
+pub(crate) fn hit_drop_target(
     flow: &Flow,
     layout: &ComputedLayout,
     world_pt: Point,
@@ -355,7 +358,11 @@ pub fn hit_drop_target(
 }
 
 /// Find the topmost step containing `world_pt` (including its attached document callout).
-pub fn hit_step<'a>(flow: &'a Flow, layout: &ComputedLayout, world_pt: Point) -> Option<&'a Step> {
+pub(crate) fn hit_step<'a>(
+    flow: &'a Flow,
+    layout: &ComputedLayout,
+    world_pt: Point,
+) -> Option<&'a Step> {
     flow.steps.iter().rev().find(|step| {
         let Some(rect) = layout.step_rect(&step.id) else {
             return false;
@@ -368,7 +375,7 @@ pub fn hit_step<'a>(flow: &'a Flow, layout: &ComputedLayout, world_pt: Point) ->
 }
 
 /// Hit-test the 4 midpoint connection points on a step's sides.
-pub fn hit_connection_point(step_rect: Rect, world_pt: Point, zoom: f64) -> Option<Side> {
+pub(crate) fn hit_connection_point(step_rect: Rect, world_pt: Point, zoom: f64) -> Option<Side> {
     let radius = 8.0 / zoom;
     for side in Side::ALL {
         let pt = end_point_rect(step_rect, side);
@@ -380,7 +387,7 @@ pub fn hit_connection_point(step_rect: Rect, world_pt: Point, zoom: f64) -> Opti
 }
 
 /// Hit-test a connector line within `tolerance_px` screen pixels.
-pub fn hit_line(
+pub(crate) fn hit_line(
     flow: &Flow,
     layout: &ComputedLayout,
     world_pt: Point,
@@ -399,7 +406,7 @@ pub fn hit_line(
 
 /// Draggable orthogonal midpoint grip on a selected connector segment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SegmentHandle {
+pub(crate) struct SegmentHandle {
     pub seg_idx: usize,
     pub midpoint: Point,
     pub horizontal: bool,
@@ -410,7 +417,7 @@ pub struct SegmentHandle {
 /// Multi-segment connectors (`len >= 4`) expose interior segments (`1..len - 2`), matching
 /// Visio. Single-segment (`len == 2`) and L-bend (`len == 3`) connectors expose their segments
 /// when long enough so users can drag a dogleg out of straight/L paths too.
-pub fn line_segment_handles(path: &[Point]) -> Vec<SegmentHandle> {
+pub(crate) fn line_segment_handles(path: &[Point]) -> Vec<SegmentHandle> {
     if path.len() < 2 {
         return Vec::new();
     }
@@ -438,7 +445,7 @@ pub fn line_segment_handles(path: &[Point]) -> Vec<SegmentHandle> {
 }
 
 /// Hit-test the draggable segment handles of a selected connector polyline.
-pub fn hit_line_segment_handle(
+pub(crate) fn hit_line_segment_handle(
     path: &[Point],
     world_pt: Point,
     zoom: f64,
@@ -453,7 +460,7 @@ pub fn hit_line_segment_handle(
 }
 
 /// Hit-test the endpoints of a selected line to allow reconnecting either end.
-pub fn hit_line_endpoint(path: &[Point], world_pt: Point, zoom: f64) -> Option<bool> {
+pub(crate) fn hit_line_endpoint(path: &[Point], world_pt: Point, zoom: f64) -> Option<bool> {
     let radius = 9.0 / zoom;
     let first = *path.first()?;
     let last = *path.last()?;
@@ -479,7 +486,7 @@ fn point_to_segment_distance(p: Point, a: Point, b: Point) -> f64 {
 }
 
 /// Hit-test swimlane left header strips (lane selection, inline rename, and reorder handle).
-pub fn hit_lane_header(layout: &ComputedLayout, world_pt: Point) -> Option<(String, usize)> {
+pub(crate) fn hit_lane_header(layout: &ComputedLayout, world_pt: Point) -> Option<(String, usize)> {
     for (idx, lane) in layout.frame.lanes.iter().enumerate() {
         if lane.header.contains(world_pt) {
             return Some((lane.id.clone(), idx));
@@ -489,7 +496,7 @@ pub fn hit_lane_header(layout: &ComputedLayout, world_pt: Point) -> Option<(Stri
 }
 
 /// Compute the swimlane insertion boundary index (`0..=lanes.len()`) closest to `world_y`.
-pub fn lane_insert_index_at(layout: &ComputedLayout, world_y: f64) -> usize {
+pub(crate) fn lane_insert_index_at(layout: &ComputedLayout, world_y: f64) -> usize {
     for (idx, lane) in layout.frame.lanes.iter().enumerate() {
         let mid_y = lane.rect.y + lane.rect.height / 2.0;
         if world_y < mid_y {
@@ -500,7 +507,11 @@ pub fn lane_insert_index_at(layout: &ComputedLayout, world_y: f64) -> usize {
 }
 
 /// Compute the target reorder index (`0..lanes.len()`) when dragging an existing swimlane header.
-pub fn lane_reorder_target_index(layout: &ComputedLayout, lane_id: &str, world_y: f64) -> usize {
+pub(crate) fn lane_reorder_target_index(
+    layout: &ComputedLayout,
+    lane_id: &str,
+    world_y: f64,
+) -> usize {
     let count = layout.frame.lanes.len();
     if count <= 1 {
         return 0;
@@ -520,7 +531,12 @@ pub fn lane_reorder_target_index(layout: &ComputedLayout, lane_id: &str, world_y
 }
 
 /// Return `true` when `step_id` already has a resolved connector attached on `side`.
-pub fn is_side_occupied(flow: &Flow, layout: &ComputedLayout, step_id: &str, side: Side) -> bool {
+pub(crate) fn is_side_occupied(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    step_id: &str,
+    side: Side,
+) -> bool {
     flow.lines
         .iter()
         .zip(layout.resolved_ends.iter())

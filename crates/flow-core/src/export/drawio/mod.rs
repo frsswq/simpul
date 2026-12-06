@@ -4,5 +4,6 @@ mod parse;
 mod read;
 mod write;
 
-pub use read::{read_drawio, read_workbook_drawio};
+pub use read::read_drawio;
+pub(crate) use read::read_workbook_drawio;
 pub use write::{write_drawio, write_workbook_drawio};

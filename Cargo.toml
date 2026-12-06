@@ -75,6 +75,7 @@ incremental = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
