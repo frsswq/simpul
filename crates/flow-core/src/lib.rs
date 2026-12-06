@@ -20,15 +20,16 @@ pub mod template;
 
 pub use edits::{
     FlowClipboard, add_lane, add_line, best_sides_between, chain_step, chain_step_same_lane,
-    compact_grid, compact_lane_tracks, connect_toward, delete_column, duplicate_steps,
-    extract_clipboard, has_side_override, insert_column, insert_lane_at, lane_at, move_lane,
-    move_page_break, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
-    move_steps_by_delta, new_flow, next_step_id, paste_clipboard, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
-    rename_lane, renumber, reorder_lane, reset_line_sides, reset_page_breaks,
-    resolve_all_line_sides, set_document, set_document_style, set_field, set_label, set_lanes,
-    set_line_sides, set_logo, set_page_breaks, step_at_slot, step_toward, toggle_page_break,
-    toggle_step_number, update_step_kind, update_step_number, update_step_text,
+    compact_grid, compact_lane_tracks, connect_toward, delete_column, drag_path_segment,
+    duplicate_steps, extract_clipboard, has_manual_routing, has_side_override, insert_column,
+    insert_lane_at, lane_at, move_lane, move_page_break, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, next_step_id,
+    paste_clipboard, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
+    remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_line_routing,
+    reset_line_sides, reset_line_via, reset_page_breaks, resolve_all_line_sides, set_document,
+    set_document_style, set_field, set_label, set_lanes, set_line_sides, set_line_via, set_logo,
+    set_page_breaks, step_at_slot, step_toward, toggle_page_break, toggle_step_number,
+    update_step_kind, update_step_number, update_step_text,
 };
 pub use export::drawio::{read_drawio, write_drawio};
 pub use export::render::{
@@ -47,12 +48,13 @@ pub use geometry::{
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, svg_path_with_hops};
-pub use library::{DraftMeta, DraftRecord, DraftStore, LibraryError};
+pub use library::{DraftMeta, DraftRecord, DraftStore, LibraryError, write_file_atomic};
 pub use logo::{
     Logo, LogoError, BRAND_LOGO, decode_logo_png_base64, import_logo_bytes, logo_svg, png_dimensions,
 };
 pub use model::{
-    DocumentStyle, End, Flow, FlowLogo, GridSlot, Lane, Line, Point, Rect, Side, Step, StepKind,
+    DocumentStyle, End, Flow, FlowLogo, GridSlot, Lane, Line, MAX_LINE_WAYPOINTS, Point, Rect,
+    Side, Step, StepKind, Waypoint,
 };
 pub use pagination::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowPage, OPC_BADGE_HEIGHT, OPC_BADGE_TIP, OPC_BADGE_WIDTH,

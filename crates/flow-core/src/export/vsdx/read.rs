@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::model::{DocumentStyle, End, Flow, Lane, Line, Rect, Side, StepKind};
+use crate::model::{DocumentStyle, End, Flow, Lane, Line, Rect, Side, StepKind, Waypoint};
+use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, parse_flow_json};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
@@ -59,6 +60,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
 
     let mut flow_id = "imported".to_owned();
     let mut template_id = "sop".to_owned();
+    let mut page_breaks: Option<Vec<u16>> = None;
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_sheets: HashSet<usize> = HashSet::new();
     let mut ordered_lane_sheets: Vec<usize> = Vec::new();
@@ -77,6 +79,9 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
                 && !t.is_empty()
             {
                 template_id.clone_from(t);
+            }
+            if let Some(raw_breaks) = shape.raw.props.get("SimpulPageBreaks") {
+                page_breaks = decode_page_breaks(raw_breaks);
             }
             for (k, v) in &shape.raw.props {
                 if let Some(field_key) = k.strip_prefix("SimpulField_") {
@@ -413,6 +418,11 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         let line_id = unique_id(base_id, &mut used_line_ids);
         let label_txt = clean_visio_text(&shape.raw.text);
         let label = (!label_txt.is_empty()).then_some(label_txt);
+        let via = shape
+            .raw
+            .props
+            .get("SimpulVia")
+            .map_or_else(Vec::new, |raw| Waypoint::decode_list(raw, ';'));
 
         lines.push(Line {
             id: line_id,
@@ -425,6 +435,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
                 side: to_side,
             },
             label,
+            via,
         });
     }
 
@@ -434,7 +445,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         template: template_id,
         fields,
         logo,
-        page_breaks: None,
+        page_breaks,
         lanes,
         steps,
         lines,

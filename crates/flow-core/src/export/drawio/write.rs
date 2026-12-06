@@ -12,7 +12,8 @@ use crate::geometry::{
     shows_number, step_by_id,
 };
 use crate::logo::{Logo, logo_svg};
-use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind, Waypoint};
+use crate::pagination::encode_page_breaks;
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
@@ -130,7 +131,11 @@ fn write_title_object(
         ("simpulTemplate", flow.template.as_str()),
     ]);
 
+    let page_breaks_attr = encode_page_breaks(flow.page_breaks.as_deref());
     let mut extra_attrs: Vec<(String, &str)> = Vec::new();
+    if let Some(ref encoded) = page_breaks_attr {
+        extra_attrs.push(("simpulPageBreaks".to_owned(), encoded.as_str()));
+    }
     for (key, value) in &flow.fields {
         if key == title_field || key == code_field {
             continue;
@@ -310,6 +315,95 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     frame.code.height,
                                 )?;
 
+                                let edge_base = line_style();
+                                for (index, line) in flow.lines.iter().enumerate() {
+                                    let (Some(from), Some(to)) = (
+                                        steps.get(line.from.step.as_str()),
+                                        steps.get(line.to.step.as_str()),
+                                    ) else {
+                                        continue;
+                                    };
+                                    let path = &paths[index];
+                                    let (from_side, to_side) = layout
+                                        .resolved_ends
+                                        .get(index)
+                                        .copied()
+                                        .unwrap_or((Side::Right, Side::Left));
+                                    let (exit_x, exit_y) = fraction(from_side, 0.5);
+                                    let (entry_x, entry_y) = fraction(to_side, 0.5);
+                                    let from_override = line
+                                        .from
+                                        .side
+                                        .map_or_else(String::new, |s| {
+                                            format!("simpulFromSide={};", s.as_str())
+                                        });
+                                    let to_override = line
+                                        .to
+                                        .side
+                                        .map_or_else(String::new, |s| {
+                                            format!("simpulToSide={};", s.as_str())
+                                        });
+                                    let via_override = Waypoint::encode_list(&line.via, '|')
+                                        .map_or_else(String::new, |v| format!("simpulVia={v};"));
+                                    let edge_style = format!(
+                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{via_override}",
+                                        num(exit_x),
+                                        num(exit_y),
+                                        num(entry_x),
+                                        num(entry_y),
+                                    );
+                                    let cell_id = format!("line-{}", line.id);
+                                    let src_id = format!("step-{}", from.id);
+                                    let tgt_id = format!("step-{}", to.id);
+                                    let label_val = line.label.as_deref().unwrap_or("");
+                                    let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
+                                    let waypoints: &[Point] = if path.len() > 2 {
+                                        &path[1..path.len() - 1]
+                                    } else {
+                                        &[]
+                                    };
+
+                                    w.create_element("mxCell")
+                                        .with_attributes([
+                                            ("id", cell_id.as_str()),
+                                            ("value", label_val),
+                                            ("style", edge_style.as_str()),
+                                            ("edge", "1"),
+                                            ("parent", "1"),
+                                            ("source", src_id.as_str()),
+                                            ("target", tgt_id.as_str()),
+                                        ])
+                                        .write_inner_content(|w| {
+                                            let mut geom = w.create_element("mxGeometry");
+                                            if let Some(ref lx) = label_x {
+                                                geom = geom.with_attribute(("x", lx.as_str()));
+                                            }
+                                            geom.with_attributes([
+                                                ("relative", "1"),
+                                                ("as", "geometry"),
+                                            ])
+                                            .write_inner_content(|w| {
+                                                w.create_element("Array")
+                                                    .with_attribute(("as", "points"))
+                                                    .write_inner_content(|w| {
+                                                        for pt in waypoints {
+                                                            let px_s = num(pt.x);
+                                                            let py_s = num(pt.y);
+                                                            w.create_element("mxPoint")
+                                                                .with_attributes([
+                                                                    ("x", px_s.as_str()),
+                                                                    ("y", py_s.as_str()),
+                                                                ])
+                                                                .write_empty()?;
+                                                        }
+                                                        Ok(())
+                                                    })?;
+                                                Ok(())
+                                            })?;
+                                            Ok(())
+                                        })?;
+                                }
+
                                 let mut lane_top: HashMap<&str, f64> = HashMap::new();
                                 for lane in &frame.lanes {
                                     lane_top.insert(lane.id.as_str(), lane.rect.y);
@@ -396,93 +490,6 @@ pub fn write_drawio(flow: &Flow) -> String {
                                             doc.height,
                                         )?;
                                     }
-                                }
-
-                                let edge_base = line_style();
-                                for (index, line) in flow.lines.iter().enumerate() {
-                                    let (Some(from), Some(to)) = (
-                                        steps.get(line.from.step.as_str()),
-                                        steps.get(line.to.step.as_str()),
-                                    ) else {
-                                        continue;
-                                    };
-                                    let path = &paths[index];
-                                    let (from_side, to_side) = layout
-                                        .resolved_ends
-                                        .get(index)
-                                        .copied()
-                                        .unwrap_or((Side::Right, Side::Left));
-                                    let (exit_x, exit_y) = fraction(from_side, 0.5);
-                                    let (entry_x, entry_y) = fraction(to_side, 0.5);
-                                    let from_override = line
-                                        .from
-                                        .side
-                                        .map_or_else(String::new, |s| {
-                                            format!("simpulFromSide={};", s.as_str())
-                                        });
-                                    let to_override = line
-                                        .to
-                                        .side
-                                        .map_or_else(String::new, |s| {
-                                            format!("simpulToSide={};", s.as_str())
-                                        });
-                                    let edge_style = format!(
-                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}",
-                                        num(exit_x),
-                                        num(exit_y),
-                                        num(entry_x),
-                                        num(entry_y),
-                                    );
-                                    let cell_id = format!("line-{}", line.id);
-                                    let src_id = format!("step-{}", from.id);
-                                    let tgt_id = format!("step-{}", to.id);
-                                    let label_val = line.label.as_deref().unwrap_or("");
-                                    let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
-                                    let waypoints: &[Point] = if path.len() > 2 {
-                                        &path[1..path.len() - 1]
-                                    } else {
-                                        &[]
-                                    };
-
-                                    w.create_element("mxCell")
-                                        .with_attributes([
-                                            ("id", cell_id.as_str()),
-                                            ("value", label_val),
-                                            ("style", edge_style.as_str()),
-                                            ("edge", "1"),
-                                            ("parent", "1"),
-                                            ("source", src_id.as_str()),
-                                            ("target", tgt_id.as_str()),
-                                        ])
-                                        .write_inner_content(|w| {
-                                            let mut geom = w.create_element("mxGeometry");
-                                            if let Some(ref lx) = label_x {
-                                                geom = geom.with_attribute(("x", lx.as_str()));
-                                            }
-                                            geom.with_attributes([
-                                                ("relative", "1"),
-                                                ("as", "geometry"),
-                                            ])
-                                            .write_inner_content(|w| {
-                                                w.create_element("Array")
-                                                    .with_attribute(("as", "points"))
-                                                    .write_inner_content(|w| {
-                                                        for pt in waypoints {
-                                                            let px_s = num(pt.x);
-                                                            let py_s = num(pt.y);
-                                                            w.create_element("mxPoint")
-                                                                .with_attributes([
-                                                                    ("x", px_s.as_str()),
-                                                                    ("y", py_s.as_str()),
-                                                                ])
-                                                                .write_empty()?;
-                                                        }
-                                                        Ok(())
-                                                    })?;
-                                                Ok(())
-                                            })?;
-                                            Ok(())
-                                        })?;
                                 }
                                 Ok(())
                             })?;

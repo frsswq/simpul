@@ -15,9 +15,10 @@ use flow_core::{
 use simpul_kernel::{Seq, Token};
 
 use super::{
-    CommandPaletteState, ContextMenuState, ContextMenuTarget, EditorMode, HoverEffect, HoverEvent,
-    HoverState, InlineEditTarget, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect,
-    SaveEvent, SaveFileState, ToolbarMenu, check_editor_invariants, reconcile_editor_state,
+    CommandPaletteState, ContextMenuState, ContextMenuTarget, DiscardEffect, DiscardEvent,
+    DiscardIntent, DiscardPromptState, EditorMode, HoverEffect, HoverEvent, HoverState,
+    InlineEditTarget, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect, SaveEvent,
+    SaveFileState, ToolbarMenu, check_editor_invariants, reconcile_editor_state,
 };
 use crate::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::canvas_geom::{GridDropTarget, hit_drop_target};
@@ -283,7 +284,7 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
         // - MovingSteps with empty step_ids / missing anchor (I-23)
         // - DraggingPaletteShape with target referencing lane l1 (I-24)
         // - ReconnectingLine whose fixed endpoint gets invalidated by reconnect_line (I-25)
-        let mut mode = match trial % 6 {
+        let mut mode = match trial % 7 {
             0 => EditorMode::MovingSteps {
                 anchor_id: s1.clone(),
                 step_ids: HashSet::new(), // Counterexample I-23
@@ -304,10 +305,20 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
                 fixed_end: End::auto(&s2), // Counterexample I-25 when e1 reconnects to s3
                 cursor_world: Point::new(250.0, 120.0),
             },
-            3 => EditorMode::InlineEditing {
+            3 => EditorMode::DraggingLineSegment {
+                line_id: e1.clone(),
+                seg_idx: 1,
+                horizontal: true,
+                initial_path: vec![Point::ZERO, Point::new(100.0, 0.0)],
+                from_side: Side::Right,
+                to_side: Side::Left,
+                preview_via: Vec::new(),
+                moved: true,
+            },
+            4 => EditorMode::InlineEditing {
                 target: InlineEditTarget::Step(s2.clone()),
             },
-            4 => EditorMode::ConnectingFromStep {
+            5 => EditorMode::ConnectingFromStep {
                 from_step: s2.clone(),
             },
             _ => EditorMode::ReorderingLane {
@@ -626,12 +637,144 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
+/// `DiscardPromptState` prevents re-entrant GPUI prompts, fences async prompt answers by
+/// `(Token, doc_gen)`, and arms `AllowClose` when closing cleanly or after confirmation.
+fn prop_discard_prompt_fencing(rng: &mut Rng) -> Result<(), String> {
+    const INTENTS: [DiscardIntent; 3] = [
+        DiscardIntent::NewFlow,
+        DiscardIntent::OpenFlow,
+        DiscardIntent::CloseWindow,
+    ];
+    for trial in 0..200 {
+        let mut state = DiscardPromptState::Idle;
+        let mut seq = Seq::default();
+        let mut doc_gen: u64 = 0;
+        let mut pending: Vec<(Token, u64, DiscardIntent)> = Vec::new();
+        let mut latest_req: Option<Token> = None;
+
+        for step_idx in 0..40 {
+            match rng.usize(5) {
+                0 => {
+                    let intent = INTENTS[rng.usize(INTENTS.len())];
+                    let is_dirty = rng.bool();
+                    let was_prompting = matches!(state, DiscardPromptState::Prompting { .. });
+                    let was_allow = state.allows_close();
+                    let emitted: Vec<DiscardEffect> = state
+                        .step(
+                            &mut seq,
+                            DiscardEvent::Request {
+                                intent,
+                                doc_gen,
+                                is_dirty,
+                            },
+                        )
+                        .into_iter()
+                        .collect();
+                    if was_prompting || was_allow {
+                        check(
+                            emitted.is_empty(),
+                            format!(
+                                "trial {trial} step {step_idx}: re-entrant or post-close prompt emitted effect"
+                            ),
+                        )?;
+                    } else if !is_dirty {
+                        check(
+                            emitted == [DiscardEffect::Proceed(intent)],
+                            "clean discard request did not proceed immediately",
+                        )?;
+                        check(
+                            state.allows_close() == (intent == DiscardIntent::CloseWindow),
+                            "clean CloseWindow did not arm AllowClose",
+                        )?;
+                        if intent == DiscardIntent::CloseWindow {
+                            break;
+                        }
+                    } else {
+                        check(emitted.len() == 1, "dirty request must emit ShowPrompt")?;
+                        if let DiscardEffect::ShowPrompt {
+                            request_id,
+                            intent: shown,
+                        } = emitted[0]
+                        {
+                            check(shown == intent, "ShowPrompt intent mismatch")?;
+                            if let Some(prev) = latest_req {
+                                check(request_id > prev, "discard prompt tokens not monotonic")?;
+                            }
+                            latest_req = Some(request_id);
+                            pending.push((request_id, doc_gen, intent));
+                        } else {
+                            return Err("dirty request emitted non-ShowPrompt effect".to_owned());
+                        }
+                    }
+                }
+                1 => {
+                    doc_gen = doc_gen.wrapping_add(1);
+                }
+                2 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, cap_gen, intent) = pending.swap_remove(idx);
+                    let effects = state.step(
+                        &mut seq,
+                        DiscardEvent::ConfirmDiscard {
+                            request_id: req,
+                            current_doc_gen: doc_gen,
+                        },
+                    );
+                    for eff in effects {
+                        check(
+                            eff == DiscardEffect::Proceed(intent)
+                                && latest_req == Some(req)
+                                && cap_gen == doc_gen,
+                            format!(
+                                "trial {trial} step {step_idx}: stale ConfirmDiscard proceeded"
+                            ),
+                        )?;
+                    }
+                    if state.allows_close() {
+                        break;
+                    }
+                }
+                3 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, cap_gen, intent) = pending.swap_remove(idx);
+                    let effects = state.step(
+                        &mut seq,
+                        DiscardEvent::ConfirmSaveAndProceed {
+                            request_id: req,
+                            current_doc_gen: doc_gen,
+                        },
+                    );
+                    for eff in effects {
+                        check(
+                            eff == DiscardEffect::SaveThenProceed(intent)
+                                && latest_req == Some(req)
+                                && cap_gen == doc_gen,
+                            format!(
+                                "trial {trial} step {step_idx}: stale ConfirmSaveAndProceed fired"
+                            ),
+                        )?;
+                    }
+                }
+                4 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, _, _) = pending.swap_remove(idx);
+                    let effects = state.step(&mut seq, DiscardEvent::Cancel { request_id: req });
+                    check(effects.is_empty(), "Cancel must emit no effects")?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run all pure desktop state-machine and camera property checks.
 pub fn verify_desktop_state_machines() -> Result<(), String> {
     let mut rng = Rng::new(0xDE5C_0001_2026_1206);
     prop_hover_fencing(&mut rng)?;
     prop_open_file_fencing(&mut rng)?;
     prop_save_file_fencing(&mut rng)?;
+    prop_discard_prompt_fencing(&mut rng)?;
     prop_reconcile_editor_invariants(&mut rng)?;
     prop_camera_invariants(&mut rng)?;
     prop_popovers_pages_and_commands(&mut rng)?;

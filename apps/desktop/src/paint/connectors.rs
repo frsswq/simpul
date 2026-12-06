@@ -9,6 +9,7 @@ use gpui::{
 
 use super::{color_accent, color_ink, color_paper, paint_wrapped_text, to_screen};
 use crate::camera::Camera;
+use crate::canvas_geom::line_segment_handles;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_connector(
@@ -120,8 +121,23 @@ pub(super) fn paint_connector(
         );
     }
 
-    // Selected line endpoint handles for reconnecting either end
+    // Selected line endpoint handles (reconnect) and segment midpoint handles (manual pathing)
     if selected {
+        for handle in line_segment_handles(points) {
+            let sp = to_screen(viewport, camera, handle.midpoint);
+            let half = px(3.5);
+            window.paint_quad(quad(
+                Bounds::new(
+                    point(sp.x - half, sp.y - half),
+                    size(half * 2.0, half * 2.0),
+                ),
+                Corners::all(px(1.5)),
+                color_paper(),
+                Edges::all(px(1.5)),
+                color_accent(),
+                BorderStyle::Solid,
+            ));
+        }
         for end_pt in [points[0], points[points.len() - 1]] {
             let sp = to_screen(viewport, camera, end_pt);
             let r = px(4.5);

@@ -7,7 +7,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::logo::decode_logo_png_base64;
-use crate::model::{DocumentStyle, End, Flow, FlowLogo, Lane, Line, Point, Rect, Side, StepKind};
+use crate::model::{
+    DocumentStyle, End, Flow, FlowLogo, Lane, Line, Point, Rect, Side, StepKind, Waypoint,
+};
+use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
@@ -34,6 +37,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     let abs_pos = compute_abs_positions(&diagram.cells, &cells_by_id);
 
     let mut template_id = "sop".to_owned();
+    let mut page_breaks: Option<Vec<u16>> = None;
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_ids: HashSet<&str> = HashSet::new();
     let mut saw_logo_box = false;
@@ -49,6 +53,9 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                     && !t.is_empty()
                 {
                     template_id.clone_from(t);
+                }
+                if let Some(raw_breaks) = cell.object_attrs.get("simpulPageBreaks") {
+                    page_breaks = decode_page_breaks(raw_breaks);
                 }
                 if !cell.value.is_empty() || is_simpul {
                     fields.insert("title".to_owned(), cell.value.clone());
@@ -464,6 +471,10 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             .map_or_else(|| format!("e{}", idx + 1), ToOwned::to_owned);
         let line_id = unique_id(base_id, &mut used_line_ids);
         let label = (!cell.value.is_empty()).then(|| cell.value.clone());
+        let via = cell
+            .style
+            .get("simpulVia")
+            .map_or_else(Vec::new, |raw| Waypoint::decode_list(raw, '|'));
 
         lines.push(Line {
             id: line_id,
@@ -476,6 +487,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 side: to_side,
             },
             label,
+            via,
         });
     }
 
@@ -491,7 +503,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         template: template_id,
         fields,
         logo,
-        page_breaks: None,
+        page_breaks,
         lanes,
         steps,
         lines,

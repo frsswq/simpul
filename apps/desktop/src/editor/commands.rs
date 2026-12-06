@@ -571,7 +571,8 @@ impl FlowchartEditor {
                 let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
                 self.selection.clear();
                 self.selected_lane = None;
-                self.history.reset(record.flow);
+                self.history.reset(record.flow.clone());
+                self.clean_snapshot = record.flow;
                 self.doc_gen = self.doc_gen.wrapping_add(1);
                 self.current_file = record.meta.file_path.map(PathBuf::from);
                 self.slots.update(&DRAFT_SLOT, |state| {
@@ -604,7 +605,9 @@ impl FlowchartEditor {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.selection.clear();
         self.selected_lane = None;
-        self.history.reset(new_flow("sop"));
+        let fresh = new_flow("sop");
+        self.history.reset(fresh.clone());
+        self.clean_snapshot = fresh;
         self.doc_gen = self.doc_gen.wrapping_add(1);
         self.current_file = None;
         self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);

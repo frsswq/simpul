@@ -46,6 +46,7 @@ fn make_line(
             side: to_side,
         },
         label: label.map(ToOwned::to_owned),
+        via: Vec::new(),
     }
 }
 

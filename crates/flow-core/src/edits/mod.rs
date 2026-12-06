@@ -18,7 +18,9 @@ pub use self::lanes::{
     rename_lane, reorder_lane, set_lanes,
 };
 pub use self::ports::{
-    best_sides_between, has_side_override, reset_line_sides, resolve_all_line_sides, set_line_sides,
+    best_sides_between, drag_path_segment, has_manual_routing, has_side_override,
+    reset_line_routing, reset_line_sides, reset_line_via, resolve_all_line_sides, set_line_sides,
+    set_line_via,
 };
 use crate::model::{DocumentStyle, End, Flow, FlowLogo, GridSlot, Line, Step, StepKind};
 
@@ -342,6 +344,7 @@ pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
         from,
         to,
         label: None,
+        via: Vec::new(),
     };
     let mut out = flow.clone();
     out.lines.push(line);
@@ -367,6 +370,7 @@ pub fn reconnect_line(flow: &Flow, id: &str, from: End, to: End) -> Flow {
         if line.id == id {
             line.from = from;
             line.to = to;
+            line.via.clear();
             break;
         }
     }

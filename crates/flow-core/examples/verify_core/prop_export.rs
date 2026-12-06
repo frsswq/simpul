@@ -5,15 +5,17 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    Flow, frame_of, load_flow_bytes, new_flow, parse_flow_json, write_drawio, write_flow_json,
-    write_svg, write_vsdx,
+    DocumentStyle, End, Flow, Point, Rect, Side, document_box_rect, document_stack_back_rect,
+    drag_path_segment, frame_of, has_manual_routing, layout_flow, load_flow_bytes, new_flow,
+    parse_flow_json, reconnect_line, reset_line_routing, reset_line_via, sample_flow,
+    set_line_sides, set_line_via, write_drawio, write_flow_json, write_svg, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use zip::ZipArchive;
 
-use crate::check;
 use crate::properties::{Rng, gen_valid_flow};
+use crate::{check, is_orthogonal};
 
 pub(crate) fn parse_xml_strict(label: &str, xml: &str) -> Result<(), String> {
     let mut reader = Reader::from_str(xml);
@@ -115,6 +117,15 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
             )?;
             saw_title_border = content.contains(r#"V="title-border""#);
             lane_dividers = content.matches(r#"V="lane-divider""#).count();
+            if let (Some(last_conn), Some(first_step)) = (
+                content.rfind(r#"N="LineId""#),
+                content.find(r#"N="StepId""#),
+            ) {
+                check(
+                    last_conn < first_step,
+                    format!("{label}: VSDX connector emitted after step (z-order violation)"),
+                )?;
+            }
 
             let mut reader = Reader::from_str(&content);
             let mut in_property_section = false;
@@ -307,5 +318,167 @@ pub(crate) fn prop_roundtrip_json_drawio_vsdx_svg(rng: &mut Rng) -> Result<(), S
             format!("{label}: invalid SVG envelope"),
         )?;
     }
+    Ok(())
+}
+
+fn seg_intersects_rect_interior(a: Point, b: Point, rect: Rect) -> bool {
+    let min_x = a.x.min(b.x);
+    let max_x = a.x.max(b.x);
+    let min_y = a.y.min(b.y);
+    let max_y = a.y.max(b.y);
+    if (a.y - b.y).abs() < 0.5 {
+        a.y > rect.y + 1.0
+            && a.y < rect.bottom() - 1.0
+            && max_x > rect.x + 1.0
+            && min_x < rect.right() - 1.0
+    } else if (a.x - b.x).abs() < 0.5 {
+        a.x > rect.x + 1.0
+            && a.x < rect.right() - 1.0
+            && max_y > rect.y + 1.0
+            && min_y < rect.bottom() - 1.0
+    } else {
+        true
+    }
+}
+
+/// Verify document callouts act as auto-routing obstacles and Visio-style manual segment
+/// dragging preserves orthogonality and round-trips losslessly across `.json`/`.drawio`/`.vsdx`.
+pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), String> {
+    let sample = sample_flow();
+    let layout = layout_flow(&sample);
+
+    // 1. Auto-routed connectors on `sample_flow()` must not slice through any Document callout.
+    let mut doc_rects = Vec::new();
+    for step in &sample.steps {
+        if step.kind.allows_document()
+            && step.document.is_some()
+            && let Some(rect) = layout.step_rect(&step.id)
+        {
+            doc_rects.push(document_box_rect(rect));
+            if step.document_style == DocumentStyle::Multiple {
+                doc_rects.push(document_stack_back_rect(rect));
+            }
+        }
+    }
+    check(
+        !doc_rects.is_empty(),
+        "sample_flow expected at least one document callout",
+    )?;
+    for (idx, path) in layout.line_paths.iter().enumerate() {
+        check(
+            is_orthogonal(path),
+            format!("sample line {idx} path is not orthogonal"),
+        )?;
+        for pair in path.windows(2) {
+            for &doc_rect in &doc_rects {
+                check(
+                    !seg_intersects_rect_interior(pair[0], pair[1], doc_rect),
+                    format!(
+                        "sample line {idx} segment {:?}->{:?} intersected document callout {doc_rect:?}",
+                        pair[0], pair[1]
+                    ),
+                )?;
+            }
+        }
+    }
+
+    // 2. Drag segments on straight (`len == 2`), L-bend (`len == 3`), and multi-segment (`len >= 4`)
+    // connectors and verify orthogonality + lossless `.json`/`.drawio`/`.vsdx` round-trip.
+    let mut dragged_flow = sample.clone();
+    let mut exercised_count = 0usize;
+    for (idx, line) in sample.lines.iter().enumerate() {
+        let path = &layout.line_paths[idx];
+        let (from_side, to_side) = layout.resolved_ends[idx];
+        let seg_idx = usize::from(path.len() >= 4);
+        if seg_idx + 1 >= path.len() {
+            continue;
+        }
+        let a = path[seg_idx];
+        let b = path[seg_idx + 1];
+        let horizontal = (a.y - b.y).abs() <= (a.x - b.x).abs();
+        let target = if horizontal {
+            Point::new(f64::midpoint(a.x, b.x), a.y + 32.0)
+        } else {
+            Point::new(a.x + 28.0, f64::midpoint(a.y, b.y))
+        };
+        let via = drag_path_segment(path, from_side, to_side, seg_idx, target);
+        check(
+            !via.is_empty(),
+            format!("drag_path_segment on line {} produced empty via", line.id),
+        )?;
+        dragged_flow = set_line_via(&dragged_flow, &line.id, via);
+        exercised_count += 1;
+        if exercised_count >= 3 {
+            break;
+        }
+    }
+    check(exercised_count >= 3, "expected >= 3 dragged sample lines")?;
+    dragged_flow.check_invariants()?;
+
+    let dragged_layout = layout_flow(&dragged_flow);
+    for (idx, path) in dragged_layout.line_paths.iter().enumerate() {
+        check(
+            is_orthogonal(path),
+            format!("manually dragged line {idx} path is not orthogonal: {path:?}"),
+        )?;
+    }
+
+    // Lossless round-trip of `Line::via` across JSON, `.drawio`, and `.vsdx`.
+    let json = write_flow_json(&dragged_flow).map_err(|e| format!("via json: {e}"))?;
+    let from_json = parse_flow_json(&json).map_err(|e| format!("via parse json: {e}"))?;
+    check(
+        from_json == dragged_flow,
+        "Line::via JSON round-trip mismatch",
+    )?;
+
+    let drawio_xml = write_drawio(&dragged_flow);
+    parse_xml_strict("via.drawio", &drawio_xml)?;
+    let from_drawio =
+        load_flow_bytes(drawio_xml.as_bytes()).map_err(|e| format!("via load drawio: {e}"))?;
+    check(
+        from_drawio == dragged_flow,
+        "Line::via .drawio round-trip mismatch",
+    )?;
+
+    let vsdx_bytes = write_vsdx(&dragged_flow).map_err(|e| format!("via write vsdx: {e}"))?;
+    check_vsdx_properties("via.vsdx", &dragged_flow, &vsdx_bytes)?;
+    let from_vsdx = load_flow_bytes(&vsdx_bytes).map_err(|e| format!("via load vsdx: {e}"))?;
+    check(
+        from_vsdx == dragged_flow,
+        "Line::via .vsdx round-trip mismatch",
+    )?;
+
+    // Reset & reconnect semantics clear manual `via` cleanly.
+    let first_id = dragged_flow.lines[0].id.clone();
+    check(
+        has_manual_routing(&dragged_flow.lines[0]),
+        "dragged line should report has_manual_routing",
+    )?;
+    let after_reset_via = reset_line_via(&dragged_flow, &first_id);
+    check(
+        after_reset_via.lines[0].via.is_empty(),
+        "reset_line_via did not clear manual waypoints",
+    )?;
+    let with_side = set_line_sides(&dragged_flow, &first_id, Some(Side::Top), None);
+    check(
+        with_side.lines[0].via.is_empty() && with_side.lines[0].from.side == Some(Side::Top),
+        "set_line_sides did not clear via and set side",
+    )?;
+    let after_reset_all = reset_line_routing(&with_side, &first_id);
+    check(
+        !has_manual_routing(&after_reset_all.lines[0]),
+        "reset_line_routing did not clear both sides and via",
+    )?;
+    let reconnected = reconnect_line(
+        &dragged_flow,
+        &first_id,
+        End::with_side(&dragged_flow.lines[0].from.step, Side::Right),
+        End::auto(&dragged_flow.lines[0].to.step),
+    );
+    check(
+        reconnected.lines[0].via.is_empty() && reconnected.lines[0].from.side == Some(Side::Right),
+        "reconnect_line did not preserve static/dynamic ends and clear via",
+    )?;
+
     Ok(())
 }

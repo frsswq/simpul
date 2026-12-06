@@ -2,7 +2,7 @@
 name = "flow-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+publish = false
 description = "Pure Rust swimlane flowchart model, layout, routing, hops, undo history, and exporters (.json, .drawio, .vsdx, .png, .pdf)."
 
 [dependencies]

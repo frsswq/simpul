@@ -4,10 +4,10 @@ use std::collections::HashSet;
 
 use flow_core::{
     ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, Flow, Point, Rect, Side, add_line,
-    end_point_rect, insert_lane_at, layout_flow, move_page_break, move_step_to_new_column,
-    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, nearest_side_rect,
-    orthogonal_path, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
-    reorder_lane, step_at_slot,
+    best_sides_between, drag_path_segment, end_point_rect, insert_lane_at, layout_flow,
+    move_page_break, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
+    move_steps_by_delta, nearest_side_rect, orthogonal_path, place_step, place_step_in_new_column,
+    place_step_in_new_track, reconnect_line, reorder_lane, set_line_via, step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window};
 
@@ -19,6 +19,23 @@ use crate::canvas_geom::{
     hit_step, is_side_occupied, lane_insert_index_at, lane_reorder_target_index,
 };
 use crate::paint::ConnectionPreview;
+
+/// Visio-style drop classification for connector drawing and reconnecting.
+enum DropTarget {
+    /// Dropped directly on a connection point: locks to that port (Visio static glue).
+    StaticPort { step_id: String, side: Side },
+    /// Dropped on a shape body: resolves port dynamically (Visio dynamic glue).
+    DynamicBody { step_id: String, preview_side: Side },
+}
+
+impl DropTarget {
+    fn into_end(self) -> End {
+        match self {
+            Self::StaticPort { step_id, side } => End::with_side(step_id, side),
+            Self::DynamicBody { step_id, .. } => End::auto(step_id),
+        }
+    }
+}
 
 impl FlowchartEditor {
     pub(in crate::editor) fn on_global_mouse_move(
@@ -81,6 +98,23 @@ impl FlowchartEditor {
             | EditorMode::ReconnectingLine { cursor_world, .. } => {
                 *cursor_world = world_pt;
                 cx.notify();
+            }
+            EditorMode::DraggingLineSegment {
+                seg_idx,
+                initial_path,
+                from_side,
+                to_side,
+                preview_via,
+                moved,
+                ..
+            } => {
+                let next_via =
+                    drag_path_segment(initial_path, *from_side, *to_side, *seg_idx, world_pt);
+                if *preview_via != next_via {
+                    *preview_via = next_via;
+                    *moved = true;
+                    cx.notify();
+                }
             }
             EditorMode::MarqueeSelect { current_world, .. } => {
                 *current_world = world_pt;
@@ -290,13 +324,19 @@ impl FlowchartEditor {
                     );
                 }
             }
-            EditorMode::ConnectingLine { from_step, .. } => {
+            EditorMode::ConnectingLine {
+                from_step,
+                from_side,
+                ..
+            } => {
                 let layout = layout_flow(self.flow());
-                if let Some((target_step, _)) =
-                    self.resolve_drop_target(&layout, world_pt, &from_step)
-                {
-                    let (next, added_id) =
-                        add_line(self.flow(), End::auto(&from_step), End::auto(&target_step));
+                if let Some(target) = self.resolve_drop_target(&layout, world_pt, &from_step) {
+                    let from_end = match from_side {
+                        Some(side) => End::with_side(&from_step, side),
+                        None => End::auto(&from_step),
+                    };
+                    let to_end = target.into_end();
+                    let (next, added_id) = add_line(self.flow(), from_end, to_end);
                     if let Some(line_id) = added_id
                         && self.history.push(next)
                     {
@@ -314,16 +354,29 @@ impl FlowchartEditor {
                 ..
             } => {
                 let layout = layout_flow(self.flow());
-                if let Some((target_step, _)) =
-                    self.resolve_drop_target(&layout, world_pt, &fixed_end.step)
-                {
+                if let Some(target) = self.resolve_drop_target(&layout, world_pt, &fixed_end.step) {
+                    let moved_end = target.into_end();
                     let (new_from, new_to) = if moving_from {
-                        (End::auto(target_step), fixed_end)
+                        (moved_end, fixed_end)
                     } else {
-                        (fixed_end, End::auto(target_step))
+                        (fixed_end, moved_end)
                     };
                     self.apply_edit_and_sync(
                         |flow| reconnect_line(flow, &line_id, new_from.clone(), new_to.clone()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            EditorMode::DraggingLineSegment {
+                line_id,
+                preview_via,
+                moved,
+                ..
+            } => {
+                if moved {
+                    self.apply_edit_and_sync(
+                        |flow| set_line_via(flow, &line_id, preview_via.clone()),
                         window,
                         cx,
                     );
@@ -467,7 +520,7 @@ impl FlowchartEditor {
         layout: &ComputedLayout,
         world_pt: Point,
         excluded_step: &str,
-    ) -> Option<(String, Side)> {
+    ) -> Option<DropTarget> {
         let flow = self.flow();
         for step in flow.steps.iter().rev() {
             if step.id == excluded_step {
@@ -476,15 +529,21 @@ impl FlowchartEditor {
             if let Some(rect) = layout.step_rect(&step.id)
                 && let Some(side) = hit_connection_point(rect, world_pt, self.camera.zoom)
             {
-                return Some((step.id.clone(), side));
+                return Some(DropTarget::StaticPort {
+                    step_id: step.id.clone(),
+                    side,
+                });
             }
         }
         if let Some(step) = hit_step(flow, layout, world_pt)
             && step.id != excluded_step
             && let Some(rect) = layout.step_rect(&step.id)
         {
-            let side = nearest_side_rect(rect, world_pt);
-            return Some((step.id.clone(), side));
+            let preview_side = nearest_side_rect(rect, world_pt);
+            return Some(DropTarget::DynamicBody {
+                step_id: step.id.clone(),
+                preview_side,
+            });
         }
         None
     }
@@ -523,11 +582,26 @@ impl FlowchartEditor {
                 let side = from_side.unwrap_or_else(|| nearest_side_rect(from_rect, *cursor_world));
                 let start = end_point_rect(from_rect, side);
                 let target = self.resolve_drop_target(&layout, *cursor_world, from_step);
-                let (end_pt, to_side, target_step) = if let Some((ts_id, ts_side)) = target {
-                    let ts_rect = layout.step_rect(&ts_id)?;
-                    (end_point_rect(ts_rect, ts_side), ts_side, Some(ts_id))
-                } else {
-                    (*cursor_world, side.opposite(), None)
+                let (end_pt, to_side, target_step) = match target {
+                    Some(DropTarget::StaticPort { step_id, side: ts }) => {
+                        let ts_rect = layout.step_rect(&step_id)?;
+                        (end_point_rect(ts_rect, ts), ts, Some(step_id))
+                    }
+                    Some(DropTarget::DynamicBody {
+                        step_id,
+                        preview_side,
+                    }) => {
+                        let ts_rect = layout.step_rect(&step_id)?;
+                        let ts_side = match (
+                            live.steps.iter().find(|s| s.id == *from_step),
+                            live.steps.iter().find(|s| s.id == step_id),
+                        ) {
+                            (Some(fs), Some(ts)) => best_sides_between(live, fs, ts).1,
+                            _ => preview_side,
+                        };
+                        (end_point_rect(ts_rect, ts_side), ts_side, Some(step_id))
+                    }
+                    None => (*cursor_world, side.opposite(), None),
                 };
                 Some(ConnectionPreview {
                     path: orthogonal_path(start, side, end_pt, to_side, None),
@@ -546,11 +620,32 @@ impl FlowchartEditor {
                     .unwrap_or_else(|| nearest_side_rect(fixed_rect, *cursor_world));
                 let fixed_pt = end_point_rect(fixed_rect, fixed_side);
                 let target = self.resolve_drop_target(&layout, *cursor_world, &fixed_end.step);
-                let (drag_pt, drag_side, target_step) = if let Some((ts_id, ts_side)) = target {
-                    let ts_rect = layout.step_rect(&ts_id)?;
-                    (end_point_rect(ts_rect, ts_side), ts_side, Some(ts_id))
-                } else {
-                    (*cursor_world, fixed_side.opposite(), None)
+                let (drag_pt, drag_side, target_step) = match target {
+                    Some(DropTarget::StaticPort { step_id, side: ts }) => {
+                        let ts_rect = layout.step_rect(&step_id)?;
+                        (end_point_rect(ts_rect, ts), ts, Some(step_id))
+                    }
+                    Some(DropTarget::DynamicBody {
+                        step_id,
+                        preview_side,
+                    }) => {
+                        let ts_rect = layout.step_rect(&step_id)?;
+                        let ts_side = match (
+                            live.steps.iter().find(|s| s.id == fixed_end.step),
+                            live.steps.iter().find(|s| s.id == step_id),
+                        ) {
+                            (Some(fixed_step), Some(other_step)) => {
+                                if *moving_from {
+                                    best_sides_between(live, other_step, fixed_step).0
+                                } else {
+                                    best_sides_between(live, fixed_step, other_step).1
+                                }
+                            }
+                            _ => preview_side,
+                        };
+                        (end_point_rect(ts_rect, ts_side), ts_side, Some(step_id))
+                    }
+                    None => (*cursor_world, fixed_side.opposite(), None),
                 };
                 let path = if *moving_from {
                     orthogonal_path(drag_pt, drag_side, fixed_pt, fixed_side, None)

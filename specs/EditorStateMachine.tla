@@ -41,7 +41,7 @@ LineTo(e) == "s2"
 
 StepTargetModes == {"inline_editing", "move_steps", "connect", "connect_kb"}
 LaneTargetModes == {"edit_lane", "reorder_lane", "palette_shape"}
-LineTargetModes == {"edit_line"}
+LineTargetModes == {"edit_line", "drag_segment"}
 TargetFreeModes == {"idle", "pan", "marquee"}
 
 Init ==
@@ -250,6 +250,21 @@ StartReconnectInteraction(e, fixedStep) ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
+\* editor/pointer.rs::on_canvas_mouse_down starts DraggingLineSegment on a selected line
+StartSegmentDrag(e) ==
+    /\ mode = "idle"
+    /\ e \in lines
+    /\ mode' = "drag_segment"
+    /\ modeTarget' = None
+    /\ modeLane' = None
+    /\ modeLine' = e
+    /\ selection' = {e}
+    /\ selectedLane' = None
+    /\ UNCHANGED <<lanes, steps, stepLane, lines,
+                   hoverKind, hoverStep, hoverToken, nextHoverToken, pendingTimers,
+                   openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
+                   docGen, staleGraceHide, staleOpenApplied>>
+
 \* editor/pointer.rs starts target-free viewport gesture (Panning / MarqueeSelect)
 StartCanvasGesture(m) ==
     /\ mode = "idle"
@@ -263,9 +278,9 @@ StartCanvasGesture(m) ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs completes slot move / lane reorder / palette drop / connect / reconnect
+\* editor/pointer.rs completes slot move / lane reorder / palette drop / connect / reconnect / segment drag
 FinishEditInteraction ==
-    /\ mode \in {"move_steps", "reorder_lane", "palette_shape", "connect", "connect_kb", "reconnect"}
+    /\ mode \in {"move_steps", "reorder_lane", "palette_shape", "connect", "connect_kb", "reconnect", "drag_segment"}
     /\ mode' = "idle"
     /\ modeTarget' = None
     /\ modeLane' = None
@@ -512,6 +527,7 @@ Next ==
     \/ \E m \in {"move_steps", "connect", "connect_kb"}, s \in StepIds : StartStepInteraction(m, s)
     \/ \E m \in {"reorder_lane", "palette_shape"}, l \in LaneIds : StartLaneInteraction(m, l)
     \/ \E e \in LineIds, s \in StepIds : StartReconnectInteraction(e, s)
+    \/ \E e \in LineIds : StartSegmentDrag(e)
     \/ \E m \in {"pan", "marquee"} : StartCanvasGesture(m)
     \/ FinishEditInteraction
     \/ FinishCanvasGesture

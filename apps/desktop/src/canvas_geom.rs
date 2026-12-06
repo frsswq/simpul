@@ -361,6 +361,61 @@ pub fn hit_line(
     None
 }
 
+/// Draggable orthogonal midpoint grip on a selected connector segment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentHandle {
+    pub seg_idx: usize,
+    pub midpoint: Point,
+    pub horizontal: bool,
+}
+
+/// Return the draggable segment handles for a selected connector polyline.
+///
+/// Multi-segment connectors (`len >= 4`) expose interior segments (`1..len - 2`), matching
+/// Visio. Single-segment (`len == 2`) and L-bend (`len == 3`) connectors expose their segments
+/// when long enough so users can drag a dogleg out of straight/L paths too.
+pub fn line_segment_handles(path: &[Point]) -> Vec<SegmentHandle> {
+    if path.len() < 2 {
+        return Vec::new();
+    }
+    let seg_count = path.len() - 1;
+    let (range, min_len) = if path.len() >= 4 {
+        (1..(seg_count - 1), 8.0)
+    } else {
+        (0..seg_count, 20.0)
+    };
+    let mut out = Vec::new();
+    for seg_idx in range {
+        let a = path[seg_idx];
+        let b = path[seg_idx + 1];
+        if a.distance(b) < min_len {
+            continue;
+        }
+        let horizontal = (a.y - b.y).abs() <= (a.x - b.x).abs();
+        out.push(SegmentHandle {
+            seg_idx,
+            midpoint: Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y)),
+            horizontal,
+        });
+    }
+    out
+}
+
+/// Hit-test the draggable segment handles of a selected connector polyline.
+pub fn hit_line_segment_handle(
+    path: &[Point],
+    world_pt: Point,
+    zoom: f64,
+) -> Option<(usize, bool)> {
+    let radius = 9.0 / zoom;
+    for handle in line_segment_handles(path) {
+        if handle.midpoint.distance(world_pt) <= radius {
+            return Some((handle.seg_idx, handle.horizontal));
+        }
+    }
+    None
+}
+
 /// Hit-test the endpoints of a selected line to allow reconnecting either end.
 pub fn hit_line_endpoint(path: &[Point], world_pt: Point, zoom: f64) -> Option<bool> {
     let radius = 9.0 / zoom;

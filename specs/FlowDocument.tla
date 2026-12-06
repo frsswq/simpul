@@ -11,9 +11,10 @@ VARIABLES
     stepCol,
     lines,
     lineFrom,
-    lineTo
+    lineTo,
+    lineHasVia
 
-vars == <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+vars == <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo, lineHasVia>>
 
 None == "none"
 NoPos == 99
@@ -29,6 +30,7 @@ Init ==
     /\ lines = {"e1"}
     /\ lineFrom = [e \in LineIds |-> IF e = "e1" THEN "s1" ELSE None]
     /\ lineTo = [e \in LineIds |-> IF e = "e1" THEN "s2" ELSE None]
+    /\ lineHasVia = [e \in LineIds |-> FALSE]
 
 SlotFree(l, t, c) ==
     ~\E s \in steps : stepLane[s] = l /\ stepTrack[s] = t /\ stepCol[s] = c
@@ -57,7 +59,7 @@ PlaceStep(s, l, t, c) ==
        /\ stepLane' = nextLane
        /\ stepTrack' = CompactTracks(nextSteps, nextLane, rawTrack)
        /\ stepCol' = [stepCol EXCEPT ![s] = c]
-       /\ UNCHANGED <<lanes, lines, lineFrom, lineTo>>
+       /\ UNCHANGED <<lanes, lines, lineFrom, lineTo, lineHasVia>>
 
 \* edits::place_step_in_new_track - opens insert_track inside lane (when tracks fit in MaxTrack)
 PlaceStepInNewTrack(s, l, t, c) ==
@@ -77,7 +79,7 @@ PlaceStepInNewTrack(s, l, t, c) ==
        /\ stepLane' = nextLane
        /\ stepTrack' = CompactTracks(nextSteps, nextLane, rawTrack)
        /\ stepCol' = [stepCol EXCEPT ![s] = c]
-       /\ UNCHANGED <<lanes, lines, lineFrom, lineTo>>
+       /\ UNCHANGED <<lanes, lines, lineFrom, lineTo, lineHasVia>>
 
 \* edits::move_step_to_slot - moves to an empty slot or swaps with the occupying step
 MoveOrSwapStep(s, l, t, c) ==
@@ -108,7 +110,7 @@ MoveOrSwapStep(s, l, t, c) ==
        /\ stepLane' = nextLane
        /\ stepTrack' = CompactTracks(steps, nextLane, rawTrack)
        /\ stepCol' = nextCol
-       /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo>>
+       /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo, lineHasVia>>
 
 \* edits::move_step_to_new_track - opens insert_track for other steps in lane, places s, compacts
 MoveStepToNewTrack(s, l, t, c) ==
@@ -126,7 +128,7 @@ MoveStepToNewTrack(s, l, t, c) ==
        /\ stepLane' = nextLane
        /\ stepTrack' = CompactTracks(steps, nextLane, rawTrack)
        /\ stepCol' = [stepCol EXCEPT ![s] = c]
-       /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo>>
+       /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo, lineHasVia>>
 
 \* edits::insert_column - shifts all steps at col >= c right by 1 (guarded against MaxCol overflow)
 InsertColumn(c) ==
@@ -134,7 +136,7 @@ InsertColumn(c) ==
     /\ \A s \in steps : stepCol[s] >= c => stepCol[s] < MaxCol
     /\ stepCol' = [s \in StepIds |->
            IF s \in steps /\ stepCol[s] >= c THEN stepCol[s] + 1 ELSE stepCol[s]]
-    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, lines, lineFrom, lineTo>>
+    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, lines, lineFrom, lineTo, lineHasVia>>
 
 \* edits::delete_column - removes steps in col c (and attached lines), shifts > c left, compacts tracks
 DeleteColumn(c) ==
@@ -154,6 +156,7 @@ DeleteColumn(c) ==
        /\ lines' = lines \ goneLines
        /\ lineFrom' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineFrom[e]]
        /\ lineTo' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineTo[e]]
+       /\ lineHasVia' = [e \in LineIds |-> IF e \in goneLines THEN FALSE ELSE lineHasVia[e]]
        /\ UNCHANGED <<lanes>>
 
 \* edits::add_line - guards u /= v, disjoint ID from steps, and no duplicate directed (u, v)
@@ -165,9 +168,10 @@ AddLine(e, u, v) ==
     /\ lines' = lines \cup {e}
     /\ lineFrom' = [lineFrom EXCEPT ![e] = u]
     /\ lineTo' = [lineTo EXCEPT ![e] = v]
+    /\ lineHasVia' = [lineHasVia EXCEPT ![e] = FALSE]
     /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol>>
 
-\* edits::reconnect_line - guards u /= v and no duplicate directed (u, v) on another line
+\* edits::reconnect_line - guards u /= v, no duplicate directed (u, v), and clears manual bends
 ReconnectLine(e, u, v) ==
     /\ e \in lines
     /\ u \in steps /\ v \in steps
@@ -175,7 +179,22 @@ ReconnectLine(e, u, v) ==
     /\ ~\E existing \in lines : existing /= e /\ lineFrom[existing] = u /\ lineTo[existing] = v
     /\ lineFrom' = [lineFrom EXCEPT ![e] = u]
     /\ lineTo' = [lineTo EXCEPT ![e] = v]
+    /\ lineHasVia' = [lineHasVia EXCEPT ![e] = FALSE]
     /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines>>
+
+\* edits::set_line_via - records user-adjusted manual bends on an existing line
+SetLineVia(e) ==
+    /\ e \in lines
+    /\ ~lineHasVia[e]
+    /\ lineHasVia' = [lineHasVia EXCEPT ![e] = TRUE]
+    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+
+\* edits::reset_line_via / reset_line_routing - clears manual bends on an existing line
+ResetLineVia(e) ==
+    /\ e \in lines
+    /\ lineHasVia[e]
+    /\ lineHasVia' = [lineHasVia EXCEPT ![e] = FALSE]
+    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
 
 \* edits::remove_items on a step - cascades to attached lines and compacts lane tracks
 RemoveStep(s) ==
@@ -191,13 +210,14 @@ RemoveStep(s) ==
        /\ lines' = lines \ removedLines
        /\ lineFrom' = [e \in LineIds |-> IF e \in removedLines THEN None ELSE lineFrom[e]]
        /\ lineTo' = [e \in LineIds |-> IF e \in removedLines THEN None ELSE lineTo[e]]
+       /\ lineHasVia' = [e \in LineIds |-> IF e \in removedLines THEN FALSE ELSE lineHasVia[e]]
        /\ UNCHANGED <<lanes>>
 
 \* edits::add_lane
 AddLane(l) ==
     /\ l \in LaneIds \ lanes
     /\ lanes' = lanes \cup {l}
-    /\ UNCHANGED <<steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+    /\ UNCHANGED <<steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo, lineHasVia>>
 
 \* edits::remove_lane - guarded by Cardinality(lanes) > 1, cascades to lane steps and lines
 RemoveLane(l) ==
@@ -216,6 +236,7 @@ RemoveLane(l) ==
        /\ lines' = lines \ goneLines
        /\ lineFrom' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineFrom[e]]
        /\ lineTo' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineTo[e]]
+       /\ lineHasVia' = [e \in LineIds |-> IF e \in goneLines THEN FALSE ELSE lineHasVia[e]]
 
 Next ==
     \/ \E s \in StepIds, l \in LaneIds, t \in Tracks, c \in Cols : PlaceStep(s, l, t, c)
@@ -226,6 +247,8 @@ Next ==
     \/ \E c \in Cols : DeleteColumn(c)
     \/ \E e \in LineIds, u, v \in StepIds : AddLine(e, u, v)
     \/ \E e \in LineIds, u, v \in StepIds : ReconnectLine(e, u, v)
+    \/ \E e \in LineIds : SetLineVia(e)
+    \/ \E e \in LineIds : ResetLineVia(e)
     \/ \E s \in StepIds : RemoveStep(s)
     \/ \E l \in LaneIds : AddLane(l)
     \/ \E l \in LaneIds : RemoveLane(l)
@@ -243,6 +266,7 @@ TypeOK ==
     /\ stepCol \in [StepIds -> Cols \cup {NoPos}]
     /\ lineFrom \in [LineIds -> StepIds \cup {None}]
     /\ lineTo \in [LineIds -> StepIds \cup {None}]
+    /\ lineHasVia \in [LineIds -> BOOLEAN]
 
 AtLeastOneLane ==
     Cardinality(lanes) >= 1
@@ -271,4 +295,7 @@ NoSelfLoops ==
 NoDuplicateDirectedLines ==
     \A e1, e2 \in lines :
         e1 /= e2 => ~(lineFrom[e1] = lineFrom[e2] /\ lineTo[e1] = lineTo[e2])
+
+ValidLineVia ==
+    \A e \in LineIds : lineHasVia[e] => e \in lines
 ====

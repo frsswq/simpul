@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
@@ -319,6 +320,75 @@ impl End {
     }
 }
 
+/// Maximum number of manual orthogonal waypoints permitted on a single connector.
+pub const MAX_LINE_WAYPOINTS: usize = 32;
+
+/// Discrete integer world-pixel waypoint for user-adjusted orthogonal connector bends.
+///
+/// Integer coordinates are always finite, implement `Eq + Hash`, and round-trip losslessly
+/// across `.json`, `.drawio`, and `.vsdx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Waypoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Waypoint {
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn from_point(pt: Point) -> Self {
+        let rx = if pt.x.is_finite() { pt.x.round() } else { 0.0 };
+        let ry = if pt.y.is_finite() { pt.y.round() } else { 0.0 };
+        Self {
+            x: rx.clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32,
+            y: ry.clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32,
+        }
+    }
+
+    pub const fn to_point(self) -> Point {
+        Point::new(self.x as f64, self.y as f64)
+    }
+
+    /// Encode a slice of waypoints as `"x1,y1<sep>x2,y2..."`, returning `None` when empty.
+    pub fn encode_list(via: &[Self], sep: char) -> Option<String> {
+        if via.is_empty() {
+            return None;
+        }
+        let mut out = String::new();
+        for (idx, wp) in via.iter().take(MAX_LINE_WAYPOINTS).enumerate() {
+            if idx > 0 {
+                out.push(sep);
+            }
+            let _ = write!(out, "{},{}", wp.x, wp.y);
+        }
+        Some(out)
+    }
+
+    /// Decode a waypoint list encoded with [`Self::encode_list`], ignoring malformed entries.
+    pub fn decode_list(raw: &str, sep: char) -> Vec<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for part in trimmed.split(sep) {
+            if out.len() >= MAX_LINE_WAYPOINTS {
+                break;
+            }
+            let Some((xs, ys)) = part.trim().split_once(',') else {
+                continue;
+            };
+            let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) else {
+                continue;
+            };
+            out.push(Self::new(x, y));
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     pub id: String,
@@ -326,6 +396,9 @@ pub struct Line {
     pub to: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Optional user-adjusted orthogonal interior waypoints (empty = automatic routing).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<Waypoint>,
 }
 
 /// Optional replacement for the top-left flowchart brand mark (`None` uses the template default).
@@ -502,6 +575,13 @@ impl Flow {
                 return Err(format!(
                     "NoDuplicateDirectedLines violated: duplicate line \"{}\" -> \"{}\"",
                     line.from.step, line.to.step
+                ));
+            }
+            if line.via.len() > MAX_LINE_WAYPOINTS {
+                return Err(format!(
+                    "BoundedWaypoints violated: line \"{}\" has {} waypoints (limit {MAX_LINE_WAYPOINTS})",
+                    line.id,
+                    line.via.len()
                 ));
             }
         }

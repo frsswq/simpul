@@ -4,6 +4,7 @@
 mod actions;
 mod commands;
 mod context_menu;
+mod discard;
 mod icons;
 mod inspector;
 mod io;
@@ -19,8 +20,8 @@ use std::time::Instant;
 
 use flow_core::{
     DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History,
-    OffPageConnector, StepKind, page_break_columns, rename_lane, sample_flow, set_document,
-    set_label, split_flow_pages, update_step_number, update_step_text,
+    OffPageConnector, StepKind, load_flow_bytes, page_break_columns, rename_lane, sample_flow,
+    set_document, set_label, split_flow_pages, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -41,14 +42,15 @@ use self::commands::default_command_registry;
 pub use self::state::verify_desktop_state_machines;
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
-    CommandPaletteState, ContextMenuState, DRAFT_SLOT, DraftLibraryState, EditorMode, HoverState,
-    OpenFileState, PageViewMode, PaneVisibility, SaveFileState, StatusMessage, ToolbarMenu,
-    reconcile_editor_state,
+    CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftLibraryState,
+    EditorMode, HoverState, OpenFileState, PageViewMode, PaneVisibility, SaveFileState,
+    StatusMessage, ToolbarMenu, reconcile_editor_state,
 };
 use crate::camera::Camera;
 
 pub struct FlowchartEditor {
     history: History<Flow>,
+    clean_snapshot: Flow,
     doc_gen: u64,
     selection: HashSet<String>,
     selected_lane: Option<String>,
@@ -66,6 +68,8 @@ pub struct FlowchartEditor {
     open_seq: Seq,
     save_state: SaveFileState,
     save_seq: Seq,
+    discard_state: DiscardPromptState,
+    discard_seq: Seq,
     focus_handle: FocusHandle,
 
     // In-place step text editing & command palette search widgets
@@ -98,11 +102,43 @@ impl Focusable for FlowchartEditor {
 impl FlowchartEditor {
     pub fn new(
         drafts_dir: Option<PathBuf>,
+        initial_file: Option<PathBuf>,
         wall_clock_secs: fn() -> u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_flow = sample_flow();
+        let (initial_flow, current_file, startup_status) = match initial_file {
+            Some(path) => match std::fs::read(&path) {
+                Ok(bytes) => match load_flow_bytes(&bytes) {
+                    Ok(flow) => (
+                        flow,
+                        Some(path.clone()),
+                        Some(StatusMessage {
+                            text: format!("Opened {}", path.display()),
+                            is_error: false,
+                        }),
+                    ),
+                    Err(err) => (
+                        sample_flow(),
+                        None,
+                        Some(StatusMessage {
+                            text: format!("Could not open {}: {err}", path.display()),
+                            is_error: true,
+                        }),
+                    ),
+                },
+                Err(err) => (
+                    sample_flow(),
+                    None,
+                    Some(StatusMessage {
+                        text: format!("Failed to read {}: {err}", path.display()),
+                        is_error: true,
+                    }),
+                ),
+            },
+            None => (sample_flow(), None, None),
+        };
+        let clean_snapshot = initial_flow.clone();
         let focus_handle = cx.focus_handle();
 
         let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
@@ -237,8 +273,12 @@ impl FlowchartEditor {
             },
         ));
 
+        let mut chrome = ChromeState::default();
+        if let Some(msg) = startup_status {
+            chrome.status = Some(msg);
+        }
         let mut slots = StateSlots::new();
-        slots.insert(&CHROME_SLOT, ChromeState::default());
+        slots.insert(&CHROME_SLOT, chrome);
         slots.insert(&CONTEXT_MENU_SLOT, ContextMenuState::Closed);
         slots.insert(&COMMAND_PALETTE_SLOT, CommandPaletteState::Closed);
         slots.insert(&CLIPBOARD_SLOT, None);
@@ -248,6 +288,7 @@ impl FlowchartEditor {
 
         let mut editor = Self {
             history: History::new(initial_flow),
+            clean_snapshot,
             doc_gen: 0,
             selection: HashSet::new(),
             selected_lane: None,
@@ -265,6 +306,8 @@ impl FlowchartEditor {
             open_seq: Seq::default(),
             save_state: SaveFileState::Idle,
             save_seq: Seq::default(),
+            discard_state: DiscardPromptState::Idle,
+            discard_seq: Seq::default(),
             focus_handle,
             inline_editor,
             palette_query_input,
@@ -275,7 +318,7 @@ impl FlowchartEditor {
             lane_inputs: Vec::new(),
             syncing_inputs: false,
             needs_inspector_sync: false,
-            current_file: None,
+            current_file,
             draft_store,
             wall_clock_secs,
             last_window_title: String::new(),
@@ -289,6 +332,10 @@ impl FlowchartEditor {
 
     fn flow(&self) -> &Flow {
         self.history.current()
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.flow() != &self.clean_snapshot
     }
 
     /// Return the flow currently shown in the canvas viewport (either full flow or one split page).
@@ -596,7 +643,8 @@ impl Render for FlowchartEditor {
                     .cloned()
             })
             .unwrap_or_else(|| "Untitled Flowchart".to_owned());
-        let next_title = format!("{doc_label} - Simpul");
+        let dirty_suffix = if self.is_dirty() { "*" } else { "" };
+        let next_title = format!("{doc_label}{dirty_suffix} - Simpul");
         if self.last_window_title != next_title {
             window.set_window_title(&next_title);
             self.last_window_title = next_title;

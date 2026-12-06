@@ -2,18 +2,22 @@
 //! with Off-Page Connector clearance, local draft persistence, and custom logo round-trips.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Write as _};
 use std::path::Path;
 
 use flow_core::{
     DraftStore, End, FlowLogo, FlowPage, GridSlot, OffPageDirection, Rect, StepKind, add_line,
     compute_opc_layouts, duplicate_steps, extract_clipboard, import_logo_bytes, layout_flow,
     load_flow_bytes, move_page_break, new_flow, off_page_tag, opc_gutters, page_break_columns,
-    parse_flow_json, paste_clipboard, place_step, remove_lane, reset_page_breaks, sample_flow,
-    set_label, set_logo, set_page_breaks, split_flow_pages, toggle_page_break, write_drawio,
-    write_flow_json, write_pdf_paginated, write_png, write_svg, write_svg_pages, write_vsdx,
+    parse_flow_json, paste_clipboard, place_step, read_vsdx, remove_lane, reset_page_breaks,
+    sample_flow, set_label, set_logo, set_page_breaks, split_flow_pages, toggle_page_break,
+    write_drawio, write_file_atomic, write_flow_json, write_pdf_paginated, write_png, write_svg,
+    write_svg_pages, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::check;
 use crate::prop_export::parse_xml_strict;
@@ -604,5 +608,98 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
             format!("{label}: invalid PNG output"),
         )?;
     }
+    Ok(())
+}
+
+/// Property check for lossless `page_breaks` round-trip across `.json`/`.drawio`/`.vsdx`,
+/// atomic file writes leaving zero temporary files, and `.vsdx` archive safety limits.
+pub(crate) fn prop_page_breaks_atomic_and_zip_limits() -> Result<(), String> {
+    let sample = sample_flow();
+    for (label, breaks) in [
+        ("auto", None),
+        ("single-page", Some(Vec::new())),
+        ("manual-cuts", Some(vec![2, 4])),
+    ] {
+        let mut flow = match breaks {
+            None => reset_page_breaks(&sample),
+            Some(cols) => set_page_breaks(&sample, cols),
+        };
+        flow.check_invariants()?;
+
+        let json = write_flow_json(&flow).map_err(|e| format!("{label} json: {e}"))?;
+        let from_json = parse_flow_json(&json).map_err(|e| format!("{label} parse json: {e}"))?;
+        check(
+            from_json == flow,
+            format!("{label}: JSON page_breaks mismatch"),
+        )?;
+
+        let drawio = write_drawio(&flow);
+        parse_xml_strict(&format!("{label}.drawio"), &drawio)?;
+        let from_drawio =
+            load_flow_bytes(drawio.as_bytes()).map_err(|e| format!("{label} load drawio: {e}"))?;
+        check(
+            from_drawio == flow,
+            format!(
+                "{label}: draw.io page_breaks round-trip mismatch ({:?} vs {:?})",
+                from_drawio.page_breaks, flow.page_breaks
+            ),
+        )?;
+
+        let vsdx = write_vsdx(&flow).map_err(|e| format!("{label} write vsdx: {e}"))?;
+        let from_vsdx = load_flow_bytes(&vsdx).map_err(|e| format!("{label} load vsdx: {e}"))?;
+        check(
+            from_vsdx == flow,
+            format!(
+                "{label}: VSDX page_breaks round-trip mismatch ({:?} vs {:?})",
+                from_vsdx.page_breaks, flow.page_breaks
+            ),
+        )?;
+        flow.page_breaks = None;
+    }
+
+    // Verify atomic file create + overwrite leaves no stray .tmp files behind.
+    let tmp_dir = std::env::temp_dir().join(format!("simpul-atomic-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("create atomic temp dir: {e}"))?;
+    let target = tmp_dir.join("diagram.vsdx");
+    write_file_atomic(&target, b"first-version").map_err(|e| format!("atomic write 1: {e}"))?;
+    write_file_atomic(&target, b"second-version").map_err(|e| format!("atomic write 2: {e}"))?;
+    let content = std::fs::read(&target).map_err(|e| format!("read atomic target: {e}"))?;
+    check(
+        content == b"second-version",
+        "write_file_atomic did not overwrite destination content cleanly",
+    )?;
+    let entries: Vec<String> = std::fs::read_dir(&tmp_dir)
+        .map_err(|e| format!("read atomic temp dir: {e}"))?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    check(
+        entries == vec!["diagram.vsdx".to_owned()],
+        format!("write_file_atomic left unexpected files: {entries:?}"),
+    )?;
+
+    // Verify bounded .vsdx ZIP extraction rejects archives with > 512 entries.
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for i in 0..515 {
+            writer
+                .start_file(format!("part_{i}.xml"), opts)
+                .map_err(|e| format!("zip start_file: {e}"))?;
+            writer
+                .write_all(b"<x/>")
+                .map_err(|e| format!("zip write_all: {e}"))?;
+        }
+        writer.finish().map_err(|e| format!("zip finish: {e}"))?;
+    }
+    let too_many_entries = cursor.into_inner();
+    check(
+        read_vsdx(&too_many_entries).is_err(),
+        "read_vsdx accepted a ZIP archive exceeding entry limit",
+    )?;
+
     Ok(())
 }

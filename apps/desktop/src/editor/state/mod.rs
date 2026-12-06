@@ -9,14 +9,15 @@ mod verify;
 
 use std::collections::HashSet;
 
-use flow_core::{End, Flow, GridSlot, Point, Side, StepKind};
+use flow_core::{End, Flow, GridSlot, Point, Side, StepKind, Waypoint};
 use simpul_kernel::{Effects, Seq, Token};
 
 pub(super) use self::io_machine::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
-    CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DraftLibraryState,
-    OpenEffect, OpenEvent, OpenFileState, PageViewMode, PaneVisibility, SaveEffect, SaveEvent,
-    SaveFileState, StatusMessage, ToolbarMenu,
+    CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DiscardEffect,
+    DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, OpenEffect, OpenEvent,
+    OpenFileState, PageViewMode, PaneVisibility, SaveEffect, SaveEvent, SaveFileState,
+    StatusMessage, ToolbarMenu,
 };
 pub use self::verify::verify_desktop_state_machines;
 use crate::canvas_geom::GridDropTarget;
@@ -73,6 +74,17 @@ pub(super) enum EditorMode {
         moving_from: bool,
         fixed_end: End,
         cursor_world: Point,
+    },
+    /// Dragging a segment midpoint handle of a selected connector to adjust its orthogonal bends.
+    DraggingLineSegment {
+        line_id: String,
+        seg_idx: usize,
+        horizontal: bool,
+        initial_path: Vec<Point>,
+        from_side: Side,
+        to_side: Side,
+        preview_via: Vec<Waypoint>,
+        moved: bool,
     },
     MarqueeSelect {
         start_world: Point,
@@ -222,6 +234,7 @@ impl EditorMode {
                             }
                     })
             }
+            Self::DraggingLineSegment { line_id, .. } => valid_lines.contains(line_id.as_str()),
         };
 
         if still_valid {
@@ -522,6 +535,13 @@ pub(super) fn check_editor_invariants(
                 return Err(format!(
                     "ReconnectingLineValidEndpoint violated: fixed step \"{}\" is not the matching endpoint of line \"{line_id}\"",
                     fixed_end.step
+                ));
+            }
+        }
+        EditorMode::DraggingLineSegment { line_id, .. } => {
+            if !valid_lines.contains(line_id.as_str()) {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: dragged segment line \"{line_id}\" missing from flow"
                 ));
             }
         }

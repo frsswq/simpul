@@ -323,11 +323,19 @@ if (( SKIP_CARGO == 0 )); then
         fail=1
     fi
 
-    echo "[11/11] Running live flow-core export, artifact, and layout verification..."
+    echo "[11/11] Running live kernel, flow-core, and desktop state-machine verification..."
+    if ! cargo run -p simpul-kernel --example verify_kernel; then
+        echo "FAIL: simpul-kernel verify_kernel failed." >&2
+        fail=1
+    fi
     tmp_out="$(mktemp -d)"
     trap 'rm -rf "$tmp_out"' EXIT
     if ! cargo run -p flow-core --example verify_core -- "$tmp_out"; then
         echo "FAIL: flow-core verify_core failed." >&2
+        fail=1
+    fi
+    if ! cargo run -p simpul-desktop --example verify_desktop; then
+        echo "FAIL: simpul-desktop verify_desktop failed." >&2
         fail=1
     fi
 

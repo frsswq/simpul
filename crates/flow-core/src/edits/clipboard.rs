@@ -162,6 +162,7 @@ pub fn paste_clipboard(
                 side: src_line.to.side,
             },
             label: src_line.label.clone().filter(|s| !s.is_empty()),
+            via: Vec::new(),
         });
     }
 

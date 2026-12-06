@@ -108,8 +108,13 @@ fn wall_clock_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Launch the native Simpul desktop window.
+/// Launch the native Simpul desktop window with the built-in sample flowchart.
 pub fn run_native() {
+    run_native_with_path(None);
+}
+
+/// Launch the native Simpul desktop window, optionally opening `initial_file` on startup.
+pub fn run_native_with_path(initial_file: Option<PathBuf>) {
     let drafts_dir = startup_drafts_dir();
     gpui_platform::application()
         .with_assets(Assets)
@@ -137,9 +142,22 @@ pub fn run_native() {
             };
 
             let drafts_dir_for_window = drafts_dir.clone();
+            let initial_file_for_window = initial_file.clone();
             if let Err(err) = cx.open_window(options, |window, cx| {
                 let view = cx.new(|cx| {
-                    FlowchartEditor::new(drafts_dir_for_window, wall_clock_unix_secs, window, cx)
+                    FlowchartEditor::new(
+                        drafts_dir_for_window,
+                        initial_file_for_window,
+                        wall_clock_unix_secs,
+                        window,
+                        cx,
+                    )
+                });
+                let view_for_close = view.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    view_for_close.update(cx, |editor, cx| {
+                        editor.handle_window_should_close(window, cx)
+                    })
                 });
                 cx.new(|cx| Root::new(view, window, cx))
             }) {

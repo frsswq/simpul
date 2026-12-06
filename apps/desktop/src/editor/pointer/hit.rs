@@ -13,7 +13,8 @@ use super::super::FlowchartEditor;
 use super::super::state::{EditorMode, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
-    hit_lane_header, hit_line, hit_line_endpoint, hit_step, is_side_occupied,
+    hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
+    is_side_occupied,
 };
 use crate::paint::minimap_bounds;
 
@@ -42,6 +43,11 @@ pub(in crate::editor) enum CanvasHit {
         line_id: String,
         moving_from: bool,
         fixed_end: End,
+    },
+    LineSegmentHandle {
+        line_id: String,
+        seg_idx: usize,
+        horizontal: bool,
     },
     ConnectionPoint {
         step_id: String,
@@ -77,6 +83,13 @@ impl CanvasHit {
             | Self::HeaderLogo => CursorStyle::PointingHand,
             Self::HeaderTitle | Self::HeaderCode => CursorStyle::IBeam,
             Self::PageBreak(_) => CursorStyle::ResizeLeftRight,
+            Self::LineSegmentHandle { horizontal, .. } => {
+                if *horizontal {
+                    CursorStyle::ResizeUpDown
+                } else {
+                    CursorStyle::ResizeLeftRight
+                }
+            }
             Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => CursorStyle::Crosshair,
             Self::Step(_) | Self::LaneHeader { .. } => CursorStyle::OpenHand,
         }
@@ -100,6 +113,11 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
         }
         EditorMode::MarqueeSelect { .. } => Some(CursorStyle::Arrow),
         EditorMode::DraggingPageBreak { .. } => Some(CursorStyle::ResizeLeftRight),
+        EditorMode::DraggingLineSegment { horizontal, .. } => Some(if *horizontal {
+            CursorStyle::ResizeUpDown
+        } else {
+            CursorStyle::ResizeLeftRight
+        }),
         EditorMode::DraggingPaletteShape {
             cursor_world,
             dragged,
@@ -168,23 +186,31 @@ impl FlowchartEditor {
             }
         }
 
-        // 3. Endpoint handles of the single selected line for reconnecting either end.
+        // 3. Endpoint & segment handles of the single selected line (reconnect or drag bends).
         if let Some(line_id) = self.single_selected_line_id()
             && let Some((line_idx, line)) =
                 flow.lines.iter().enumerate().find(|(_, l)| l.id == line_id)
             && let Some(path) = layout.line_paths.get(line_idx)
-            && let Some(moving_from) = hit_line_endpoint(path, world_pt, zoom)
         {
-            let fixed_end = if moving_from {
-                line.to.clone()
-            } else {
-                line.from.clone()
-            };
-            return CanvasHit::LineEndpoint {
-                line_id,
-                moving_from,
-                fixed_end,
-            };
+            if let Some(moving_from) = hit_line_endpoint(path, world_pt, zoom) {
+                let fixed_end = if moving_from {
+                    line.to.clone()
+                } else {
+                    line.from.clone()
+                };
+                return CanvasHit::LineEndpoint {
+                    line_id,
+                    moving_from,
+                    fixed_end,
+                };
+            }
+            if let Some((seg_idx, horizontal)) = hit_line_segment_handle(path, world_pt, zoom) {
+                return CanvasHit::LineSegmentHandle {
+                    line_id,
+                    seg_idx,
+                    horizontal,
+                };
+            }
         }
 
         // 4. Visible connection points start a new connector.

@@ -218,6 +218,32 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
+            CanvasHit::LineSegmentHandle {
+                line_id,
+                seg_idx,
+                horizontal,
+            } => {
+                let flow = self.flow();
+                let layout = layout_flow(flow);
+                if let Some((line_idx, line)) =
+                    flow.lines.iter().enumerate().find(|(_, l)| l.id == line_id)
+                    && let Some(path) = layout.line_paths.get(line_idx)
+                    && let Some(&(from_side, to_side)) = layout.resolved_ends.get(line_idx)
+                {
+                    self.mode = EditorMode::DraggingLineSegment {
+                        line_id,
+                        seg_idx,
+                        horizontal,
+                        initial_path: path.clone(),
+                        from_side,
+                        to_side,
+                        preview_via: line.via.clone(),
+                        moved: false,
+                    };
+                    cx.notify();
+                }
+                return;
+            }
             CanvasHit::ConnectionPoint { step_id, side } => {
                 self.selected_lane = None;
                 self.mode = EditorMode::ConnectingLine {

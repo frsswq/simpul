@@ -38,6 +38,7 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 | Empty canvas, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
 | Unselected or selected shape body, and swimlane header | Open hand (closed hand during slot move or lane reorder) |
 | Connection point, connector end handle, connect mode (`C` / `Ctrl+3`), and connector drawing or gluing | Crosshair |
+| Selected connector segment midpoint handle (and segment drag) | Vertical resize (horizontal segment) / Horizontal resize (vertical segment) |
 | `AutoConnect` arrow, `AutoConnect` mini-menu shape, connector line, and header logo | Pointing hand |
 | Flowchart header title and code text | I-beam (click to edit inline) |
 | Print page-break line and `Page N` pill | Horizontal resize (drag to adjust cut column) |

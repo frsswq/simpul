@@ -12,8 +12,8 @@ use gpui::{Context, KeyDownEvent, Window, actions};
 
 use super::FlowchartEditor;
 use super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget, PageViewMode,
-    ToolbarMenu,
+    CONTEXT_MENU_SLOT, ContextMenuState, DRAFT_SLOT, DiscardIntent, EditorMode, HoverEvent,
+    InlineEditTarget, PageViewMode, ToolbarMenu,
 };
 
 actions!(
@@ -114,14 +114,23 @@ impl FlowchartEditor {
     }
 
     pub(super) fn action_new(&mut self, _: &NewFlow, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_discard_or_proceed(DiscardIntent::NewFlow, window, cx);
+    }
+
+    pub(super) fn execute_new_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popovers();
         self.mode = EditorMode::Idle;
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.selection.clear();
         self.selected_lane = None;
-        self.history.reset(new_flow("sop"));
+        let fresh = new_flow("sop");
+        self.history.reset(fresh.clone());
+        self.clean_snapshot = fresh;
         self.doc_gen = self.doc_gen.wrapping_add(1);
         self.current_file = None;
+        self.slots.update(&DRAFT_SLOT, |state| {
+            state.active_draft_id = None;
+        });
         self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
         self.needs_initial_fit = true;
         self.focus_handle.focus(window, cx);

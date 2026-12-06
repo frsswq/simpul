@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use flow_core::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowLogo, Point, StepKind, frame_of, has_side_override,
     insert_lane_at, layout_flow, page_break_columns, place_step, place_step_in_new_column,
-    place_step_in_new_track, remove_items, remove_lane, reset_line_sides, reset_page_breaks,
-    step_at_slot, toggle_page_break, update_step_kind,
+    place_step_in_new_track, remove_items, remove_lane, reset_line_routing, reset_line_sides,
+    reset_line_via, reset_page_breaks, step_at_slot, toggle_page_break, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -96,7 +96,9 @@ impl FlowchartEditor {
                 }
                 ContextMenuTarget::Step(id)
             }
-            CanvasHit::Line(id) => {
+            CanvasHit::Line(id)
+            | CanvasHit::LineSegmentHandle { line_id: id, .. }
+            | CanvasHit::LineEndpoint { line_id: id, .. } => {
                 self.selected_lane = None;
                 if !self.selection.contains(&id) {
                     self.selection = HashSet::from([id.clone()]);
@@ -316,14 +318,13 @@ impl FlowchartEditor {
                     ));
             }
             ContextMenuTarget::Line(line_id) => {
-                let has_override = self
-                    .flow()
-                    .lines
-                    .iter()
-                    .find(|l| l.id == line_id)
-                    .is_some_and(has_side_override);
+                let line_opt = self.flow().lines.iter().find(|l| l.id == line_id);
+                let has_override = line_opt.is_some_and(has_side_override);
+                let has_via = line_opt.is_some_and(|l| !l.via.is_empty());
                 let id_edit = line_id.clone();
-                let id_reset = line_id.clone();
+                let id_reset_via = line_id.clone();
+                let id_reset_sides = line_id.clone();
+                let id_reset_all = line_id.clone();
                 let id_del = line_id;
                 panel = panel.child(ctx_item(
                     "ctx-line-edit",
@@ -336,6 +337,23 @@ impl FlowchartEditor {
                         this.begin_inline_line_edit(&id_edit, window, cx);
                     }),
                 ));
+                if has_via {
+                    panel = panel.child(ctx_item(
+                        "ctx-line-reset-via",
+                        "Reset Routing",
+                        None,
+                        false,
+                        cx.listener(move |this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(
+                                |flow| reset_line_via(flow, &id_reset_via),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ));
+                }
                 if has_override {
                     panel = panel.child(ctx_item(
                         "ctx-line-reset-sides",
@@ -346,7 +364,24 @@ impl FlowchartEditor {
                             this.slots
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             this.apply_edit_and_sync(
-                                |flow| reset_line_sides(flow, &id_reset),
+                                |flow| reset_line_sides(flow, &id_reset_sides),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ));
+                }
+                if has_via && has_override {
+                    panel = panel.child(ctx_item(
+                        "ctx-line-reset-all",
+                        "Reset Connector",
+                        None,
+                        false,
+                        cx.listener(move |this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(
+                                |flow| reset_line_routing(flow, &id_reset_all),
                                 window,
                                 cx,
                             );

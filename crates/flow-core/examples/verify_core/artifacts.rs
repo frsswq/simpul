@@ -83,6 +83,7 @@ fn stress_flow() -> Flow {
             side: to_side,
         },
         label: label.map(ToOwned::to_owned),
+        via: Vec::new(),
     };
 
     // Line e2 runs horizontally across lane l0 (from s2 col 1 right to s3 col 3 left).

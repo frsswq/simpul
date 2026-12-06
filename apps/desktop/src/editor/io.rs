@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 
 use flow_core::{
     Flow, FlowLogo, import_logo_bytes, load_flow_bytes, set_logo, template_for, write_drawio,
-    write_flow_json, write_pdf, write_png, write_vsdx,
+    write_file_atomic, write_flow_json, write_pdf, write_png, write_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
 
 use super::state::{
-    EditorMode, HoverEvent, OpenEffect, OpenEvent, PageViewMode, SaveEffect, SaveEvent, ToolbarMenu,
+    DRAFT_SLOT, DiscardIntent, EditorMode, HoverEvent, OpenEffect, OpenEvent, PageViewMode,
+    SaveEffect, SaveEvent, ToolbarMenu,
 };
 use super::{
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow, SaveFlowAs,
@@ -20,9 +21,13 @@ impl FlowchartEditor {
     pub(super) fn action_open(
         &mut self,
         _: &OpenFlow,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_discard_or_proceed(DiscardIntent::OpenFlow, window, cx);
+    }
+
+    pub(super) fn begin_open_flow(&mut self, cx: &mut Context<Self>) {
         let effects = self.open_state.step(
             &mut self.open_seq,
             OpenEvent::Begin {
@@ -145,8 +150,12 @@ impl FlowchartEditor {
                     self.selection.clear();
                     self.selected_lane = None;
                     self.history.reset(flow.clone());
+                    self.clean_snapshot = flow.clone();
                     self.doc_gen = self.doc_gen.wrapping_add(1);
                     self.current_file = Some(path.clone());
+                    self.slots.update(&DRAFT_SLOT, |state| {
+                        state.active_draft_id = None;
+                    });
                     self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
                     self.needs_initial_fit = true;
                     self.needs_inspector_sync = true;
@@ -167,23 +176,33 @@ impl FlowchartEditor {
         }
     }
 
+    pub(super) fn save_to_current_file_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(existing_path) = self.current_file.clone() else {
+            return false;
+        };
+        let flow = self.flow().clone();
+        match write_flow_to_path(&flow, &existing_path) {
+            Ok(()) => {
+                self.clean_snapshot = flow;
+                self.persist_active_draft();
+                self.set_status(format!("Saved {}", existing_path.display()), false, cx);
+                true
+            }
+            Err(err) => {
+                self.set_status(format!("Failed to save flowchart: {err}"), true, cx);
+                false
+            }
+        }
+    }
+
     pub(super) fn action_save_json(
         &mut self,
         _: &SaveFlow,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let flow = self.flow().clone();
-        if let Some(existing_path) = self.current_file.clone() {
-            match write_flow_to_path(&flow, &existing_path) {
-                Ok(()) => {
-                    self.persist_active_draft();
-                    self.set_status(format!("Saved {}", existing_path.display()), false, cx);
-                }
-                Err(err) => {
-                    self.set_status(format!("Failed to save flowchart: {err}"), true, cx);
-                }
-            }
+        if self.current_file.is_some() {
+            let _ = self.save_to_current_file_sync(cx);
             return;
         }
         self.prompt_save_as(cx);
@@ -242,6 +261,8 @@ impl FlowchartEditor {
                                     for eff in effects {
                                         if matches!(eff, SaveEffect::AttachCurrentFile) {
                                             this.current_file = Some(path.clone());
+                                            this.clean_snapshot = flow.clone();
+                                            this.persist_active_draft();
                                         }
                                     }
                                     this.set_status(format!("Saved {}", path.display()), false, cx);
@@ -304,7 +325,7 @@ impl FlowchartEditor {
                         path.set_extension("drawio");
                     }
                     let xml = write_drawio(&flow);
-                    match std::fs::write(&path, xml) {
+                    match write_file_atomic(&path, xml.as_bytes()) {
                         Ok(()) => {
                             let _ = weak.update(cx, |this, cx| {
                                 this.set_status(
@@ -357,7 +378,7 @@ impl FlowchartEditor {
                         path.set_extension("vsdx");
                     }
                     match write_vsdx(&flow) {
-                        Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(bytes) => match write_file_atomic(&path, &bytes) {
                             Ok(()) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.set_status(
@@ -420,7 +441,7 @@ impl FlowchartEditor {
                         path.set_extension("pdf");
                     }
                     match write_pdf(&flow) {
-                        Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(bytes) => match write_file_atomic(&path, &bytes) {
                             Ok(()) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.set_status(
@@ -479,7 +500,7 @@ impl FlowchartEditor {
                         path.set_extension("png");
                     }
                     match write_png(&flow) {
-                        Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(bytes) => match write_file_atomic(&path, &bytes) {
                             Ok(()) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.set_status(
@@ -653,15 +674,15 @@ fn write_flow_to_path(flow: &Flow, path: &Path) -> Result<(), String> {
     match ext.as_deref() {
         Some("drawio") => {
             let xml = write_drawio(flow);
-            std::fs::write(path, xml).map_err(|e| e.to_string())
+            write_file_atomic(path, xml.as_bytes()).map_err(|e| e.to_string())
         }
         Some("json") => {
             let json = write_flow_json(flow).map_err(|e| e.to_string())?;
-            std::fs::write(path, json).map_err(|e| e.to_string())
+            write_file_atomic(path, json.as_bytes()).map_err(|e| e.to_string())
         }
         _ => {
             let bytes = write_vsdx(flow).map_err(|e| e.to_string())?;
-            std::fs::write(path, bytes).map_err(|e| e.to_string())
+            write_file_atomic(path, &bytes).map_err(|e| e.to_string())
         }
     }
 }

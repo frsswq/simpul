@@ -22,17 +22,43 @@ pub struct MasterInfo {
     pub geometry_rows: usize,
 }
 
+/// Maximum number of entries accepted when opening a `.vsdx` archive.
+pub(crate) const MAX_ZIP_ENTRIES: usize = 512;
+/// Maximum uncompressed size of any single `.vsdx` archive entry (32 MiB).
+pub(crate) const MAX_ZIP_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum total uncompressed size across all `.vsdx` archive entries (64 MiB).
+pub(crate) const MAX_ZIP_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// Cap initial per-entry allocation so forged ZIP headers cannot trigger OOM.
+const MAX_INITIAL_ENTRY_ALLOC: u64 = 64 * 1024;
+
 pub fn unzip_parts(bytes: &[u8]) -> Result<Parts, VsdxError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(VsdxError::ArchiveLimitExceeded(format!(
+            "archive contains {} entries (limit {MAX_ZIP_ENTRIES})",
+            archive.len()
+        )));
+    }
     let mut parts = Parts::new();
+    let mut total_bytes: u64 = 0;
     for idx in 0..archive.len() {
-        let mut entry = archive.by_index(idx)?;
+        let entry = archive.by_index(idx)?;
         if entry.is_dir() {
             continue;
         }
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
-        parts.insert(entry.name().to_owned(), buf);
+        let name = entry.name().to_owned();
+        let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_bytes);
+        let limit = MAX_ZIP_ENTRY_BYTES.min(remaining);
+        let initial_cap = entry.size().min(limit).min(MAX_INITIAL_ENTRY_ALLOC) as usize;
+        let mut buf = Vec::with_capacity(initial_cap);
+        entry.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
+        if (buf.len() as u64) > limit {
+            return Err(VsdxError::ArchiveLimitExceeded(format!(
+                "entry \"{name}\" exceeds uncompressed size limit"
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(buf.len() as u64);
+        parts.insert(name, buf);
     }
     Ok(parts)
 }

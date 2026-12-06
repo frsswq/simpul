@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    DocumentStyle, Side, StepKind, add_lane, has_side_override, move_lane, remove_items,
-    remove_lane, reset_line_sides, set_document_style, set_label, set_line_sides, shows_number,
-    toggle_step_number, update_step_kind,
+    DocumentStyle, Side, StepKind, add_lane, has_manual_routing, move_lane, remove_items,
+    remove_lane, reset_line_routing, reset_line_via, set_document_style, set_label, set_line_sides,
+    shows_number, toggle_step_number, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -244,15 +244,15 @@ impl FlowchartEditor {
             let to_side = line.to.side;
             let cur_label = line.label.as_deref().unwrap_or("");
             let mut header_actions = h_flex().gap(px(SPACE_1)).items_center();
-            if has_side_override(&line) {
+            if has_manual_routing(&line) {
                 let lid = line_id.clone();
                 header_actions = header_actions.child(icon_action_btn(
-                    "btn-reset-line-sides",
+                    "btn-reset-line-routing",
                     ICON_ROTATE_CCW,
-                    "Reset Connector Sides to Auto",
+                    "Reset Connector Routing & Sides",
                     true,
                     cx.listener(move |this, _, window, cx| {
-                        this.apply_edit_and_sync(|f| reset_line_sides(f, &lid), window, cx);
+                        this.apply_edit_and_sync(|f| reset_line_routing(f, &lid), window, cx);
                     }),
                 ));
             }
@@ -280,7 +280,7 @@ impl FlowchartEditor {
                 (Some(Side::Left), "L"),
             ];
 
-            let line_section =
+            let mut line_section =
                 v_flex()
                     .gap(px(SPACE_2))
                     .pb(px(SPACE_3))
@@ -373,6 +373,17 @@ impl FlowchartEditor {
                             )
                         }),
                     ));
+            if !line.via.is_empty() {
+                let lid_via = line_id.clone();
+                line_section = line_section.child(chip_btn(
+                    "btn-reset-line-via",
+                    "Reset Routing",
+                    false,
+                    cx.listener(move |this, _, window, cx| {
+                        this.apply_edit_and_sync(|f| reset_line_via(f, &lid_via), window, cx);
+                    }),
+                ));
+            }
 
             body = body.child(line_section);
         } else if multi_count > 1 {

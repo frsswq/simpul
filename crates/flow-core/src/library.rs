@@ -1,8 +1,10 @@
 //! Local draft persistence and multi-flow document library stored as atomic JSON snapshots.
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -131,9 +133,7 @@ impl DraftStore {
 
         let payload = serde_json::to_vec_pretty(&record)?;
         let target = self.draft_path(id);
-        let tmp = self.root.join(format!(".{id}.tmp"));
-        fs::write(&tmp, payload)?;
-        fs::rename(&tmp, &target)?;
+        write_file_atomic(&target, &payload)?;
         Ok(meta)
     }
 
@@ -238,4 +238,54 @@ fn derive_draft_title(flow: &Flow, file_path: Option<&Path>) -> String {
         return stem.to_owned();
     }
     "Untitled Flowchart".to_owned()
+}
+
+/// Write `bytes` to `path` via a unique sibling temporary file, fsync, and atomic rename so
+/// crashes or I/O errors never leave a truncated destination file behind.
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("simpul");
+    let pid = std::process::id();
+
+    let (tmp_path, mut file) = loop {
+        let seq = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.simpul-{pid}-{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    };
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
 }

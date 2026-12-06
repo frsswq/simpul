@@ -331,6 +331,155 @@ impl SaveFileState {
     }
 }
 
+/// Destructive document transition that requires confirmation when unsaved edits exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum DiscardIntent {
+    NewFlow,
+    OpenFlow,
+    CloseWindow,
+}
+
+/// Explicit state machine preventing re-entrant GPUI confirmation prompts and fencing
+/// async prompt answers by monotonic [`Token`] and `doc_gen` (`specs/DocumentIo.tla`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::editor) enum DiscardPromptState {
+    #[default]
+    Idle,
+    Prompting {
+        request_id: Token,
+        doc_gen: u64,
+        intent: DiscardIntent,
+    },
+    /// Armed right before programmatic window close so `on_window_should_close` allows closing.
+    AllowClose,
+}
+
+/// Input events for [`DiscardPromptState::step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum DiscardEvent {
+    Request {
+        intent: DiscardIntent,
+        doc_gen: u64,
+        is_dirty: bool,
+    },
+    ConfirmDiscard {
+        request_id: Token,
+        current_doc_gen: u64,
+    },
+    ConfirmSaveAndProceed {
+        request_id: Token,
+        current_doc_gen: u64,
+    },
+    Cancel {
+        request_id: Token,
+    },
+}
+
+/// Effects emitted by [`DiscardPromptState::step`] for the UI host to carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum DiscardEffect {
+    ShowPrompt {
+        request_id: Token,
+        intent: DiscardIntent,
+    },
+    Proceed(DiscardIntent),
+    SaveThenProceed(DiscardIntent),
+}
+
+impl DiscardPromptState {
+    pub(in crate::editor) const fn allows_close(self) -> bool {
+        matches!(self, Self::AllowClose)
+    }
+
+    pub(in crate::editor) fn mark_allow_close(&mut self) {
+        *self = Self::AllowClose;
+    }
+
+    pub(in crate::editor) fn step(
+        &mut self,
+        seq: &mut Seq,
+        event: DiscardEvent,
+    ) -> Effects<DiscardEffect> {
+        match event {
+            DiscardEvent::Request {
+                intent,
+                doc_gen,
+                is_dirty,
+            } => match *self {
+                Self::Idle if !is_dirty => {
+                    if intent == DiscardIntent::CloseWindow {
+                        *self = Self::AllowClose;
+                    }
+                    Effects::one(DiscardEffect::Proceed(intent))
+                }
+                Self::Idle => {
+                    let request_id = seq.issue();
+                    *self = Self::Prompting {
+                        request_id,
+                        doc_gen,
+                        intent,
+                    };
+                    Effects::one(DiscardEffect::ShowPrompt { request_id, intent })
+                }
+                Self::Prompting { .. } | Self::AllowClose => Effects::none(),
+            },
+            DiscardEvent::ConfirmDiscard {
+                request_id,
+                current_doc_gen,
+            } => match *self {
+                Self::Prompting {
+                    request_id: active_id,
+                    doc_gen: expected_gen,
+                    intent,
+                } if active_id == request_id => {
+                    if expected_gen == current_doc_gen {
+                        *self = if intent == DiscardIntent::CloseWindow {
+                            Self::AllowClose
+                        } else {
+                            Self::Idle
+                        };
+                        Effects::one(DiscardEffect::Proceed(intent))
+                    } else {
+                        *self = Self::Idle;
+                        Effects::none()
+                    }
+                }
+                Self::Idle | Self::Prompting { .. } | Self::AllowClose => Effects::none(),
+            },
+            DiscardEvent::ConfirmSaveAndProceed {
+                request_id,
+                current_doc_gen,
+            } => match *self {
+                Self::Prompting {
+                    request_id: active_id,
+                    doc_gen: expected_gen,
+                    intent,
+                } if active_id == request_id => {
+                    *self = Self::Idle;
+                    if expected_gen == current_doc_gen {
+                        Effects::one(DiscardEffect::SaveThenProceed(intent))
+                    } else {
+                        Effects::none()
+                    }
+                }
+                Self::Idle | Self::Prompting { .. } | Self::AllowClose => Effects::none(),
+            },
+            DiscardEvent::Cancel { request_id } => {
+                if matches!(
+                    *self,
+                    Self::Prompting {
+                        request_id: active_id,
+                        ..
+                    } if active_id == request_id
+                ) {
+                    *self = Self::Idle;
+                }
+                Effects::none()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::editor) struct StatusMessage {
     pub text: String,

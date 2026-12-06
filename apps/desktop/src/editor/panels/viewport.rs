@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use flow_core::{Rect, StepKind, layout_flow, line_label_point, step_at_slot, step_toward};
+use flow_core::{
+    Rect, StepKind, layout_flow, line_label_point, set_line_via, step_at_slot, step_toward,
+};
 use gpui::{
     Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, canvas, div, px, rgb,
@@ -24,7 +26,8 @@ impl FlowchartEditor {
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (live, off_page_connectors, mut page_break_cols, page_banner) = self.active_page_info();
+        let (mut live, off_page_connectors, mut page_break_cols, page_banner) =
+            self.active_page_info();
         if let EditorMode::DraggingPageBreak {
             original_col,
             target_col,
@@ -34,6 +37,15 @@ impl FlowchartEditor {
             page_break_cols.push(target_col);
             page_break_cols.sort_unstable();
             page_break_cols.dedup();
+        }
+        if let EditorMode::DraggingLineSegment {
+            ref line_id,
+            ref preview_via,
+            moved: true,
+            ..
+        } = self.mode
+        {
+            live = set_line_via(&live, line_id, preview_via.clone());
         }
         let layout = layout_flow(&live);
         let is_page_preview = self.page_view_mode() != PageViewMode::All;

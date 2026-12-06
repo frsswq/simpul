@@ -105,6 +105,49 @@ pub fn page_break_columns(flow: &Flow, max_cols_per_page: u16) -> Vec<u16> {
     breaks
 }
 
+/// Encode explicit `Flow::page_breaks` for `.vsdx` / `.drawio` custom metadata.
+///
+/// - `None` (automatic splitting) returns `None` so the property is omitted.
+/// - `Some(&[])` (explicit single-page override) encodes as `"none"`.
+/// - `Some(cols)` encodes as comma-separated column indices (e.g. `"4,9"`).
+pub(crate) fn encode_page_breaks(breaks: Option<&[u16]>) -> Option<String> {
+    let cols = breaks?;
+    if cols.is_empty() {
+        return Some("none".to_owned());
+    }
+    Some(
+        cols.iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+/// Decode explicit `Flow::page_breaks` from `.vsdx` / `.drawio` custom metadata.
+///
+/// Invalid values return `None` (falling back to automatic splitting) and valid lists are
+/// sorted and deduplicated so `ValidPageBreaks` always holds.
+pub(crate) fn decode_page_breaks(raw: &str) -> Option<Vec<u16>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let mut cols = Vec::new();
+    for part in trimmed.split(',') {
+        let col: u16 = part.trim().parse().ok()?;
+        if col == 0 {
+            return None;
+        }
+        cols.push(col);
+    }
+    cols.sort_unstable();
+    cols.dedup();
+    Some(cols)
+}
+
 /// Split `flow` at column boundaries into 1 or more valid `FlowPage` slices, generating
 /// paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`) for every line crossing a page break.
 pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
@@ -178,7 +221,11 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
             continue;
         };
         if from_p == to_p {
-            page_lines[from_p].push(line.clone());
+            let mut sliced_line = line.clone();
+            if page_starts[from_p] > 0 {
+                sliced_line.via.clear();
+            }
+            page_lines[from_p].push(sliced_line);
             continue;
         }
         let tag = off_page_tag(crossing_idx);

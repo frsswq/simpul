@@ -6,7 +6,10 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::edits::compact_lane_tracks;
-use crate::model::{DocumentStyle, End, Flow, FlowLogo, Lane, Line, Side, Step, StepKind};
+use crate::model::{
+    DocumentStyle, End, Flow, FlowLogo, Lane, Line, MAX_LINE_WAYPOINTS, Point, Side, Step,
+    StepKind, Waypoint,
+};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 
 #[derive(Debug, Error)]
@@ -74,12 +77,20 @@ struct WireEnd {
 }
 
 #[derive(Debug, Deserialize)]
+struct WireWaypoint {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Debug, Deserialize)]
 struct WireLine {
     id: String,
     from: WireEnd,
     to: WireEnd,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    via: Vec<WireWaypoint>,
 }
 
 /// Parse and validate a flowchart JSON document (native grid format or legacy pixel format).
@@ -245,6 +256,20 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 "{where_label} duplicates an existing directed connector"
             )));
         }
+        if line.via.len() > MAX_LINE_WAYPOINTS {
+            return Err(FlowError::Validation(format!(
+                "{where_label} exceeds maximum waypoint count ({MAX_LINE_WAYPOINTS})"
+            )));
+        }
+        let mut via = Vec::with_capacity(line.via.len());
+        for wp in line.via {
+            if !wp.x.is_finite() || !wp.y.is_finite() {
+                return Err(FlowError::Validation(format!(
+                    "{where_label} has non-finite waypoint coordinates"
+                )));
+            }
+            via.push(Waypoint::from_point(Point::new(wp.x, wp.y)));
+        }
         lines.push(Line {
             id: line.id,
             from: End {
@@ -256,6 +281,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 side: line.to.side,
             },
             label: line.label.filter(|s| !s.is_empty()),
+            via,
         });
     }
 

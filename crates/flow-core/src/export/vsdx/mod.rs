@@ -16,7 +16,8 @@ use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
     logo_fit_rect, logo_place, number_box_rect, shows_number,
 };
-use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, Waypoint};
+use crate::pagination::encode_page_breaks;
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE,
     PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT,
@@ -59,6 +60,8 @@ pub enum VsdxError {
     MissingPart(String),
     #[error("starter file is missing master \"{0}\"")]
     MissingMaster(String),
+    #[error("Visio archive exceeds safety limits: {0}")]
+    ArchiveLimitExceeded(String),
     #[error("SVG path error: {0}")]
     SvgPath(#[from] PathError),
 }
@@ -245,6 +248,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         ("SimpulFlowId".to_owned(), flow.id.clone()),
         ("SimpulTemplate".to_owned(), flow.template.clone()),
     ];
+    if let Some(encoded) = encode_page_breaks(flow.page_breaks.as_deref()) {
+        cff_prop_storage.push(("SimpulPageBreaks".to_owned(), encoded));
+    }
     for (key, val) in &flow.fields {
         if key != template.title_field && key != template.code_field {
             cff_prop_storage.push((format!("SimpulField_{key}"), val.clone()));
@@ -389,8 +395,71 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         },
     )?;
 
-    // 5. Emit native Visio master shapes for steps (`Process`, `Decision`, `Subprocess`, `Start/End`).
+    // 5. Emit native `Dynamic connector` shapes BEFORE steps, badges, and Document callouts
+    // so connectors render behind shapes and document callouts in Visio (1:1 with GPUI and SVG).
     let ends = connection_rows(flow, &layout);
+    let paths = &layout.line_paths;
+    for (index, line) in flow.lines.iter().enumerate() {
+        let (Some(&from_sheet), Some(&to_sheet)) = (
+            step_sheet_by_id.get(line.from.step.as_str()),
+            step_sheet_by_id.get(line.to.step.as_str()),
+        ) else {
+            continue;
+        };
+        let (from_side, to_side) = layout
+            .resolved_ends
+            .get(index)
+            .copied()
+            .unwrap_or((Side::Right, Side::Left));
+        let row_of = |step_id: &str, side: Side| -> usize {
+            ends.get(step_id)
+                .and_then(|list| list.iter().position(|&known| known == side))
+                .unwrap_or(0)
+        };
+        let same_lane_sheet = match (
+            step_lane_map.get(line.from.step.as_str()),
+            step_lane_map.get(line.to.step.as_str()),
+        ) {
+            (Some(&fl), Some(&tl)) if fl == tl => lane_sheet_by_id.get(fl).copied(),
+            _ => None,
+        };
+        let conn_rel = match same_lane_sheet {
+            Some(ls) => {
+                format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{ls}!SheetRef()))")
+            }
+            None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
+        };
+        let via_encoded = Waypoint::encode_list(&line.via, ';');
+        let mut props: Vec<(&str, &str)> = vec![("LineId", line.id.as_str())];
+        if let Some(side) = line.from.side {
+            props.push(("SimpulFromSide", side.as_str()));
+        }
+        if let Some(side) = line.to.side {
+            props.push(("SimpulToSide", side.as_str()));
+        }
+        if let Some(ref encoded) = via_encoded {
+            props.push(("SimpulVia", encoded.as_str()));
+        }
+
+        page.line(
+            line_sheet_ids[index],
+            &paths[index],
+            Glue {
+                sheet: from_sheet,
+                row: row_of(&line.from.step, from_side),
+            },
+            Glue {
+                sheet: to_sheet,
+                row: row_of(&line.to.step, to_side),
+            },
+            &connector_master,
+            line.label.as_deref(),
+            Some(&conn_rel),
+            &props,
+        )?;
+    }
+
+    // 6. Emit native Visio master shapes for steps (`Process`, `Decision`, `Subprocess`, `Start/End`).
     for (idx, step) in flow.steps.iter().enumerate() {
         let Some(rect) = layout.step_rect(&step.id) else {
             continue;
@@ -464,7 +533,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         )?;
     }
 
-    // 6. Emit callout-linked step number badges and native `Document` master callouts.
+    // 7. Emit callout-linked step number badges and native `Document` master callouts.
     for (idx, step) in flow.steps.iter().enumerate() {
         let Some(rect) = layout.step_rect(&step.id) else {
             continue;
@@ -555,64 +624,6 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 },
             )?;
         }
-    }
-
-    // 7. Emit native `Dynamic connector` shapes with glue and page-level crossing jumps.
-    let paths = &layout.line_paths;
-    for (index, line) in flow.lines.iter().enumerate() {
-        let (Some(&from_sheet), Some(&to_sheet)) = (
-            step_sheet_by_id.get(line.from.step.as_str()),
-            step_sheet_by_id.get(line.to.step.as_str()),
-        ) else {
-            continue;
-        };
-        let (from_side, to_side) = layout
-            .resolved_ends
-            .get(index)
-            .copied()
-            .unwrap_or((Side::Right, Side::Left));
-        let row_of = |step_id: &str, side: Side| -> usize {
-            ends.get(step_id)
-                .and_then(|list| list.iter().position(|&known| known == side))
-                .unwrap_or(0)
-        };
-        let same_lane_sheet = match (
-            step_lane_map.get(line.from.step.as_str()),
-            step_lane_map.get(line.to.step.as_str()),
-        ) {
-            (Some(&fl), Some(&tl)) if fl == tl => lane_sheet_by_id.get(fl).copied(),
-            _ => None,
-        };
-        let conn_rel = match same_lane_sheet {
-            Some(ls) => {
-                format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{ls}!SheetRef()))")
-            }
-            None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
-        };
-        let mut props: Vec<(&str, &str)> = vec![("LineId", line.id.as_str())];
-        if let Some(side) = line.from.side {
-            props.push(("SimpulFromSide", side.as_str()));
-        }
-        if let Some(side) = line.to.side {
-            props.push(("SimpulToSide", side.as_str()));
-        }
-
-        page.line(
-            line_sheet_ids[index],
-            &paths[index],
-            Glue {
-                sheet: from_sheet,
-                row: row_of(&line.from.step, from_side),
-            },
-            Glue {
-                sheet: to_sheet,
-                row: row_of(&line.to.step, to_side),
-            },
-            &connector_master,
-            line.label.as_deref(),
-            Some(&conn_rel),
-            &props,
-        )?;
     }
 
     parts.insert("visio/pages/page1.xml".to_owned(), page.into_xml_bytes()?);

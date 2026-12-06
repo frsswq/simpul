@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use crate::edits::resolve_all_line_sides;
 use crate::logo::Logo;
-use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step};
-use crate::route::{OccupiedSegment, orthogonal_path, route_orthogonal_avoiding};
+use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
+use crate::route::{OccupiedSegment, orthogonal_path, path_through, route_orthogonal_avoiding};
 use crate::template::template_for;
 
 /// Canonical grid cell width matching Process/Decision/Subprocess shapes.
@@ -429,12 +429,21 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
     }
 
     // 4. Resolve connector ports and route all connectors with obstacle avoidance.
+    // Include attached document callouts as obstacles so connectors route cleanly around them.
     let resolved_ends = resolve_all_line_sides(flow);
-    let obstacles: Vec<Rect> = flow
-        .steps
-        .iter()
-        .filter_map(|s| step_rects.get(&s.id).copied())
-        .collect();
+    let mut obstacles: Vec<Rect> = Vec::with_capacity(flow.steps.len() * 2);
+    for step in &flow.steps {
+        let Some(&rect) = step_rects.get(&step.id) else {
+            continue;
+        };
+        obstacles.push(rect);
+        if step.kind.allows_document() && step.document.is_some() {
+            obstacles.push(document_box_rect(rect));
+            if step.document_style == DocumentStyle::Multiple {
+                obstacles.push(document_stack_back_rect(rect));
+            }
+        }
+    }
     let mut occupied: Vec<OccupiedSegment> = Vec::new();
     let mut line_paths: Vec<Vec<Point>> = Vec::with_capacity(flow.lines.len());
 
@@ -449,7 +458,13 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
         ) {
             let a = end_point_rect(from_rect, from_side);
             let b = end_point_rect(to_rect, to_side);
-            route_orthogonal_avoiding(a, from_side, b, to_side, &obstacles, &occupied)
+            if line.via.is_empty() {
+                route_orthogonal_avoiding(a, from_side, b, to_side, &obstacles, &occupied)
+            } else {
+                let via_pts: Vec<Point> =
+                    line.via.iter().copied().map(Waypoint::to_point).collect();
+                path_through(a, from_side, &via_pts, b, to_side)
+            }
         } else {
             Vec::new()
         };
@@ -535,5 +550,10 @@ pub fn line_path_in_layout(
     };
     let a = end_point_rect(from_rect, resolved.0);
     let b = end_point_rect(to_rect, resolved.1);
-    orthogonal_path(a, resolved.0, b, resolved.1, None)
+    if line.via.is_empty() {
+        orthogonal_path(a, resolved.0, b, resolved.1, None)
+    } else {
+        let via_pts: Vec<Point> = line.via.iter().copied().map(Waypoint::to_point).collect();
+        path_through(a, resolved.0, &via_pts, b, resolved.1)
+    }
 }
