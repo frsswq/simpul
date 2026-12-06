@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use crate::edits::resolve_all_line_sides_with_geometry;
 use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
 use crate::logo::Logo;
+use crate::metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
     BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, orthogonal_path, path_through,
-    route_orthogonal_avoiding, segment_hits_any_obstacle,
+    route_orthogonal_avoiding_with_metrics, segment_hits_any_obstacle,
 };
 use crate::template::template_for;
 
@@ -558,6 +559,15 @@ pub(crate) fn path_violates_body_bounds(path: &[Point]) -> bool {
 
 /// Compute the complete deterministic layout and routed connectors for `flow`.
 pub fn layout_flow(flow: &Flow) -> ComputedLayout {
+    layout_flow_with_metrics(flow).0
+}
+
+/// Compute the complete deterministic layout and routed connectors for `flow`, returning
+/// deterministic routing work counters alongside the layout.
+///
+/// `metrics.hops` is left default until the caller computes crossing hops via
+/// [`crate::line_hops_with_metrics`].
+pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) {
     let spec = template_for(&flow.template).frame;
     let spacing = &flow.spacing;
     let GridGeometry {
@@ -578,6 +588,7 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
     let routing_order = connector_priority_order(flow, true);
     let mut occupied: Vec<OccupiedSegment> = Vec::new();
     let mut line_paths: Vec<Vec<Point>> = vec![Vec::new(); flow.lines.len()];
+    let mut route_metrics = RouteMetrics::default();
 
     for idx in routing_order {
         let line = &flow.lines[idx];
@@ -589,11 +600,21 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
             step_rects.get(&line.from.step),
             step_rects.get(&line.to.step),
         ) {
+            route_metrics.lines_routed += 1;
             let a = end_point_rect(from_rect, from_side);
             let b = end_point_rect(to_rect, to_side);
             if line.via.is_empty() {
-                route_orthogonal_avoiding(a, from_side, b, to_side, &obstacles, &occupied)
+                route_orthogonal_avoiding_with_metrics(
+                    a,
+                    from_side,
+                    b,
+                    to_side,
+                    &obstacles,
+                    &occupied,
+                    Some(&mut route_metrics),
+                )
             } else {
+                route_metrics.manual_via_lines += 1;
                 let via_pts: Vec<Point> =
                     line.via.iter().copied().map(Waypoint::to_point).collect();
                 path_through(a, from_side, &via_pts, b, to_side)
@@ -644,14 +665,22 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
         lanes: frame_lanes,
     };
 
-    ComputedLayout {
+    let layout = ComputedLayout {
         frame,
         columns,
         lanes: lanes_layout,
         step_rects,
         resolved_ends,
         line_paths,
-    }
+    };
+    let metrics = LayoutMetrics {
+        lanes: flow.lanes.len(),
+        steps: flow.steps.len(),
+        lines: flow.lines.len(),
+        route: route_metrics,
+        hops: HopsMetrics::default(),
+    };
+    (layout, metrics)
 }
 
 /// Convenience wrapper returning only the computed frame for `flow`.

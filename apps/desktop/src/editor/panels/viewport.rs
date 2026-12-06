@@ -1,6 +1,7 @@
 //! Custom GPUI canvas viewport, swimlane overlay state assembly, and inline text editor.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use flow_core::{
     Rect, StepKind, document_box_rect, line_label_point, set_column_gap, set_line_via, set_row_gap,
@@ -264,6 +265,7 @@ impl FlowchartEditor {
         let show_minimap = self.show_minimap();
         let show_grid = self.show_grid();
         let hovered_logo = self.hovered_logo();
+        let perf_handle = self.perf_handle();
         let view_entity = cx.entity().downgrade();
         let hover_cursor = self.hover_cursor();
         let drag_cursor = mode_cursor(&self.mode);
@@ -413,7 +415,11 @@ impl FlowchartEditor {
                             show_minimap,
                             show_grid,
                         };
+                        let paint_start = Instant::now();
                         paint_canvas(bounds, &paint_state, window, cx);
+                        if let Some(perf) = perf_handle.as_ref() {
+                            perf.record_paint(paint_start.elapsed().as_secs_f64() * 1000.0);
+                        }
                     },
                 )
                 .size_full(),

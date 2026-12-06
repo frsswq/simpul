@@ -1,5 +1,6 @@
 //! Connector crossing jump arcs (hops) where a later line jumps over an earlier line.
 
+use crate::metrics::HopsMetrics;
 use crate::model::Point;
 use crate::style::JUMP_SIZE;
 
@@ -49,9 +50,16 @@ fn inside(value: f64, u: f64, v: f64, margin: f64) -> bool {
 
 /// Compute jump hops for every line path. Each line jumps over earlier lines in list order.
 pub fn line_hops(paths: &[Vec<Point>]) -> Vec<Vec<Hop>> {
-    let all: Vec<Vec<Option<Piece>>> = paths.iter().map(|p| pieces(p)).collect();
+    line_hops_with_metrics(paths).0
+}
 
-    all.iter()
+/// Compute jump hops for every line path and return deterministic [`HopsMetrics`].
+pub fn line_hops_with_metrics(paths: &[Vec<Point>]) -> (Vec<Vec<Hop>>, HopsMetrics) {
+    let all: Vec<Vec<Option<Piece>>> = paths.iter().map(|p| pieces(p)).collect();
+    let mut metrics = HopsMetrics::default();
+
+    let result = all
+        .iter()
         .enumerate()
         .map(|(index, own)| {
             let mut hops = Vec::new();
@@ -68,6 +76,7 @@ pub fn line_hops(paths: &[Vec<Point>]) -> Vec<Vec<Hop>> {
                         if other.horizontal == piece.horizontal {
                             continue;
                         }
+                        metrics.segments_checked += 1;
                         let at = if piece.horizontal {
                             Point::new(other.a.x, piece.a.y)
                         } else {
@@ -112,9 +121,12 @@ pub fn line_hops(paths: &[Vec<Point>]) -> Vec<Vec<Hop>> {
                     hops.push(Hop { segment, at });
                 }
             }
+            metrics.hops_found += hops.len();
             hops
         })
-        .collect()
+        .collect();
+
+    (result, metrics)
 }
 
 /// Build an SVG path string with semicircular hop arcs bending up on horizontal segments

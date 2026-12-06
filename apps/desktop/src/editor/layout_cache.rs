@@ -3,10 +3,14 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Instant;
 
-use flow_core::{ComputedLayout, Flow, Hop, layout_flow, line_hops};
+use flow_core::{
+    ComputedLayout, Flow, Hop, LayoutMetrics, layout_flow_with_metrics, line_hops_with_metrics,
+};
 
 use super::FlowchartEditor;
+use super::perf::PerfMonitorHandle;
 use super::state::PageViewMode;
 
 /// Shared immutable snapshot of a computed flowchart layout and its crossing jump arcs.
@@ -17,13 +21,17 @@ pub(in crate::editor) struct CachedLayout {
 }
 
 impl CachedLayout {
-    pub(in crate::editor) fn compute(flow: &Flow) -> Self {
-        let layout = layout_flow(flow);
-        let hops = line_hops(&layout.line_paths);
-        Self {
+    fn compute_with_metrics(flow: &Flow) -> (Self, f64, LayoutMetrics) {
+        let start = Instant::now();
+        let (layout, mut metrics) = layout_flow_with_metrics(flow);
+        let (hops, hops_metrics) = line_hops_with_metrics(&layout.line_paths);
+        metrics.hops = hops_metrics;
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let cached = Self {
             layout: Arc::new(layout),
             hops: Arc::new(hops),
-        }
+        };
+        (cached, ms, metrics)
     }
 }
 
@@ -34,14 +42,26 @@ pub(super) struct LayoutCache {
 }
 
 impl LayoutCache {
-    fn get_or_compute_full(&self, doc_gen: u64, sheet_id: &str, flow: &Flow) -> CachedLayout {
+    fn get_or_compute_full(
+        &self,
+        doc_gen: u64,
+        sheet_id: &str,
+        flow: &Flow,
+        perf: Option<&PerfMonitorHandle>,
+    ) -> CachedLayout {
         if let Some((cached_gen, ref cached_id, ref cached)) = *self.full.borrow()
             && cached_gen == doc_gen
             && cached_id == sheet_id
         {
+            if let Some(p) = perf {
+                p.record_layout_hit();
+            }
             return cached.clone();
         }
-        let computed = CachedLayout::compute(flow);
+        let (computed, ms, metrics) = CachedLayout::compute_with_metrics(flow);
+        if let Some(p) = perf {
+            p.record_layout_miss(ms, metrics);
+        }
         *self.full.borrow_mut() = Some((doc_gen, sheet_id.to_owned(), computed.clone()));
         computed
     }
@@ -52,18 +72,25 @@ impl LayoutCache {
         sheet_id: &str,
         page_view: PageViewMode,
         flow: &Flow,
+        perf: Option<&PerfMonitorHandle>,
     ) -> CachedLayout {
         if page_view == PageViewMode::All {
-            return self.get_or_compute_full(doc_gen, sheet_id, flow);
+            return self.get_or_compute_full(doc_gen, sheet_id, flow, perf);
         }
         if let Some((cached_gen, ref cached_id, cached_view, ref cached)) = *self.page.borrow()
             && cached_gen == doc_gen
             && cached_id == sheet_id
             && cached_view == page_view
         {
+            if let Some(p) = perf {
+                p.record_layout_hit();
+            }
             return cached.clone();
         }
-        let computed = CachedLayout::compute(flow);
+        let (computed, ms, metrics) = CachedLayout::compute_with_metrics(flow);
+        if let Some(p) = perf {
+            p.record_layout_miss(ms, metrics);
+        }
         *self.page.borrow_mut() = Some((doc_gen, sheet_id.to_owned(), page_view, computed.clone()));
         computed
     }
@@ -73,8 +100,13 @@ impl FlowchartEditor {
     /// Return the cached `ComputedLayout` and crossing hops for the active sheet's full flow.
     pub(in crate::editor) fn cached_full_layout(&self) -> CachedLayout {
         let sheet = &self.sheets[self.active_sheet];
-        self.layout_cache
-            .get_or_compute_full(self.doc_gen, &sheet.id, sheet.history.current())
+        let perf = self.perf_handle();
+        self.layout_cache.get_or_compute_full(
+            self.doc_gen,
+            &sheet.id,
+            sheet.history.current(),
+            perf.as_ref(),
+        )
     }
 
     /// Return the cached `ComputedLayout` and crossing hops for the currently displayed viewport
@@ -84,8 +116,13 @@ impl FlowchartEditor {
         live_flow: &Flow,
         is_live_preview: bool,
     ) -> CachedLayout {
+        let perf = self.perf_handle();
         if is_live_preview {
-            return CachedLayout::compute(live_flow);
+            let (computed, ms, metrics) = CachedLayout::compute_with_metrics(live_flow);
+            if let Some(p) = perf.as_ref() {
+                p.record_layout_miss(ms, metrics);
+            }
+            return computed;
         }
         let sheet = &self.sheets[self.active_sheet];
         self.layout_cache.get_or_compute_page(
@@ -93,6 +130,7 @@ impl FlowchartEditor {
             &sheet.id,
             self.page_view_mode(),
             live_flow,
+            perf.as_ref(),
         )
     }
 }

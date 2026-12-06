@@ -41,6 +41,7 @@ actions!(
         ZoomOut,
         ZoomFit,
         ToggleMinimap,
+        TogglePerfHud,
         RenumberSteps,
         CompactGrid,
         EditSelectedStep,
@@ -183,6 +184,18 @@ impl FlowchartEditor {
             chrome.show_minimap = !chrome.show_minimap;
         });
         cx.notify();
+    }
+
+    pub(super) fn action_toggle_perf_hud(
+        &mut self,
+        _: &TogglePerfHud,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(perf) = self.perf_handle() {
+            perf.toggle_visible();
+            cx.notify();
+        }
     }
 
     pub(super) fn action_renumber(

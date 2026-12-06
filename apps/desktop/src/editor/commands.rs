@@ -16,7 +16,7 @@ use super::actions::{
     CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette, OpenFlow,
     PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll, StartConnectMode,
-    ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
+    ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use super::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, CommandPaletteState,
@@ -227,6 +227,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
+            id: "view.perf_hud",
+            title: "Toggle Performance HUD",
+            category: "View",
+            shortcut: None,
+        },
+        CommandSpec {
             id: "app.quit",
             title: "Quit Simpul",
             category: "File",
@@ -284,6 +290,7 @@ impl FlowchartEditor {
                 cx.notify();
             }
             "view.minimap" => self.action_toggle_minimap(&ToggleMinimap, window, cx),
+            "view.perf_hud" => self.action_toggle_perf_hud(&TogglePerfHud, window, cx),
             "app.quit" => self.action_quit(&Quit, window, cx),
             _ => {}
         }

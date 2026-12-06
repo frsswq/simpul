@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/anomalyco/strobe/main/schema/strobe.v1.json",
+  "build": {
+    "command": "cargo build --locked --profile perf --bin simpul --bin simpul-bench",
+    "output": {
+      "windows": "{cache}/cargo-target/perf/simpul.exe",
+      "macos": "{cache}/cargo-target/perf/simpul",
+      "linux": "{cache}/cargo-target/perf/simpul"
+    },
+    "env": {
+      "CARGO_TARGET_DIR": "{cache}/cargo-target"
+    }
+  },
+  "apps": {
+    "simpul": {
+      "kind": "native",
+      "exe": {
+        "windows": "./target/perf/simpul.exe",
+        "macos": "./target/perf/simpul",
+        "linux": "./target/perf/simpul"
+      },
+      "args": ["--sample", "--launch-marks"],
+      "env": {
+        "HOME": "{home}/home",
+        "USERPROFILE": "{home}/home",
+        "APPDATA": "{home}/home/AppData/Roaming",
+        "LOCALAPPDATA": "{home}/home/AppData/Local",
+        "XDG_STATE_HOME": "{home}/xdg/state",
+        "XDG_CONFIG_HOME": "{home}/xdg/config",
+        "XDG_DATA_HOME": "{home}/xdg/data",
+        "XDG_CACHE_HOME": "{home}/xdg/cache",
+        "TEMP": "{home}/tmp",
+        "TMP": "{home}/tmp",
+        "TMPDIR": "{home}/tmp"
+      },
+      "unset": ["SIMPUL_*", "RUST_LOG", "WGPU_*", "__COMPAT_LAYER"],
+      "dirs": [
+        "home/AppData/Roaming",
+        "home/AppData/Local",
+        "tmp",
+        "xdg/state",
+        "xdg/config",
+        "xdg/data",
+        "xdg/cache"
+      ]
+    }
+  }
+}

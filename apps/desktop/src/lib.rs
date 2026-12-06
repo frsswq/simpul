@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use flow_core::DraftStore;
 use gpui::{
@@ -38,10 +38,32 @@ fn linux_window_icon() -> Option<Arc<image::RgbaImage>> {
 use crate::editor::{
     CancelAction, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, NewFlow, OpenCommandPalette,
-    OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
-    StartConnectMode, Undo, ZoomFit, ZoomIn, ZoomOut,
+    OpenFlow, PasteClipboard, PerfConfig, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs,
+    SelectAll, StartConnectMode, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut, emit_launch_mark,
 };
 pub use crate::editor::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
+
+/// Startup configuration passed from the thin binary entrypoint to [`run_native_with_launch_options`].
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    pub initial_file: Option<PathBuf>,
+    pub force_sample: bool,
+    pub launch_marks: bool,
+    pub show_perf_hud: bool,
+    pub launch_origin: Instant,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            initial_file: None,
+            force_sample: false,
+            launch_marks: false,
+            show_perf_hud: false,
+            launch_origin: Instant::now(),
+        }
+    }
+}
 
 enum OpenUrlTarget {
     BeforeLaunch(Option<PathBuf>),
@@ -138,6 +160,7 @@ fn register_app_menus(cx: &mut gpui::App) {
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Fit to Window", ZoomFit),
             MenuItem::Separator,
+            MenuItem::action("Toggle Performance HUD", TogglePerfHud),
             MenuItem::action("Command Palette...", OpenCommandPalette),
         ]),
     ]);
@@ -217,8 +240,28 @@ pub fn run_native_with_path(initial_file: Option<PathBuf>) {
 
 /// Launch the native Simpul desktop window with explicit startup options.
 pub fn run_native_with_options(initial_file: Option<PathBuf>, force_sample: bool) {
+    run_native_with_launch_options(LaunchOptions {
+        initial_file,
+        force_sample,
+        ..LaunchOptions::default()
+    });
+}
+
+/// Launch the native Simpul desktop window with full startup and performance options.
+pub fn run_native_with_launch_options(launch: LaunchOptions) {
+    if launch.launch_marks {
+        emit_launch_mark(launch.launch_origin, "main.entered");
+    }
+    let perf_config = PerfConfig {
+        show_hud: launch.show_perf_hud,
+        launch_marks: launch.launch_marks,
+        launch_origin: launch.launch_origin,
+    };
+    let force_sample = launch.force_sample;
     let drafts_dir = startup_drafts_dir();
-    let open_slot = Rc::new(RefCell::new(OpenUrlTarget::BeforeLaunch(initial_file)));
+    let open_slot = Rc::new(RefCell::new(OpenUrlTarget::BeforeLaunch(
+        launch.initial_file,
+    )));
     let open_slot_urls = Rc::clone(&open_slot);
 
     let app = gpui_platform::application().with_assets(Assets);
@@ -290,11 +333,15 @@ pub fn run_native_with_options(initial_file: Option<PathBuf>, force_sample: bool
                     drafts_dir,
                     initial_file,
                     force_sample,
+                    perf_config,
                     wall_clock_unix_secs,
                     window,
                     cx,
                 )
             });
+            if perf_config.launch_marks {
+                emit_launch_mark(perf_config.launch_origin, "window.created");
+            }
             let view_for_close = view.clone();
             window.on_window_should_close(cx, move |window, cx| {
                 view_for_close.update(cx, |editor, cx| {

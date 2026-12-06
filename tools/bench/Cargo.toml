@@ -1,0 +1,47 @@
+[package]
+name = "simpul-bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Deterministic benchmark and allocation-counting CLI for flow-core workloads."
+
+[[bin]]
+name = "simpul-bench"
+path = "src/main.rs"
+
+[dependencies]
+flow-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints.rust]
+# Only `src/alloc_counter.rs` opts in to `GlobalAlloc`; crates/ and apps/ remain `forbid`.
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+module_name_repetitions = "allow"
+too_many_lines = "allow"
+struct_excessive_bools = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+suboptimal_flops = "allow"
+float_cmp = "allow"
+needless_pass_by_value = "allow"
+return_self_not_must_use = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+unreadable_literal = "allow"

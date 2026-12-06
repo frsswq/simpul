@@ -11,6 +11,7 @@ mod io;
 mod layout_cache;
 mod palette_ui;
 mod panels;
+mod perf;
 mod pointer;
 mod ribbon;
 mod sheets;
@@ -39,10 +40,12 @@ pub use self::actions::{
     CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
     EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette,
     OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
-    StartConnectMode, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
+    StartConnectMode, ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use self::commands::default_command_registry;
 use self::layout_cache::LayoutCache;
+use self::perf::{PERF_SLOT, PerfMonitorHandle};
+pub use self::perf::{PerfConfig, emit_launch_mark};
 use self::sheets::SheetState;
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
@@ -114,6 +117,7 @@ impl FlowchartEditor {
         drafts_dir: Option<PathBuf>,
         initial_file: Option<PathBuf>,
         force_sample: bool,
+        perf_config: PerfConfig,
         wall_clock_secs: fn() -> u64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -414,6 +418,7 @@ impl FlowchartEditor {
                 drafts: initial_drafts,
             },
         );
+        slots.insert(&PERF_SLOT, PerfMonitorHandle::new(perf_config));
 
         let mut editor = Self {
             sheets,
@@ -732,6 +737,7 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_zoom_out))
             .on_action(cx.listener(Self::action_zoom_fit))
             .on_action(cx.listener(Self::action_toggle_minimap))
+            .on_action(cx.listener(Self::action_toggle_perf_hud))
             .on_action(cx.listener(Self::action_renumber))
             .on_action(cx.listener(Self::action_compact_grid))
             .on_action(cx.listener(Self::action_edit_selected))
@@ -763,6 +769,9 @@ impl Render for FlowchartEditor {
             )
             .child(self.render_status_bar(cx));
 
+        if let Some(overlay) = self.render_perf_hud(cx) {
+            root = root.child(overlay);
+        }
         if let Some(overlay) = self.render_ribbon_menus(cx) {
             root = root.child(overlay);
         }

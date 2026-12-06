@@ -9,6 +9,7 @@ pub mod history;
 pub mod hops;
 pub mod library;
 pub mod logo;
+pub mod metrics;
 pub mod model;
 pub mod pagination;
 pub mod parse;
@@ -52,22 +53,23 @@ pub use geometry::{
     DOC_HEIGHT, DOC_STACK_DX, DOC_STACK_DY, DOC_WIDTH, Frame, LANE_PAD_BOTTOM,
     LANE_PAD_BOTTOM_WITH_DOC, LANE_PAD_TOP, LaneBox, LaneLayout, TRACK_GAP, TRACK_GAP_WITH_DOC,
     document_box_rect, document_stack_back_rect, end_point_rect, frame_of, layout_flow,
-    line_label_point, line_path_in_layout, logo_fit_rect, logo_place, nearest_side_rect,
-    number_box_rect, route_all_lines, shows_number, step_by_id, step_visual_bottom_rect,
-    step_visual_right_rect,
+    layout_flow_with_metrics, line_label_point, line_path_in_layout, logo_fit_rect, logo_place,
+    nearest_side_rect, number_box_rect, route_all_lines, shows_number, step_by_id,
+    step_visual_bottom_rect, step_visual_right_rect,
 };
 pub use header_layout::{
     HeaderLayoutMetrics, compute_header_metrics, estimate_header_text_width,
     format_header_code_display, logo_fit_rect_scaled, logo_place_scaled, wrap_text_to_width,
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
-pub use hops::{HOP_RADIUS, Hop, line_hops, svg_path_with_hops};
+pub use hops::{HOP_RADIUS, Hop, line_hops, line_hops_with_metrics, svg_path_with_hops};
 pub use library::{
     DraftMeta, DraftRecord, DraftStore, LibraryError, MAX_DRAFTS, write_file_atomic,
 };
 pub use logo::{
     Logo, LogoError, BRAND_LOGO, decode_logo_png_base64, import_logo_bytes, logo_svg, png_dimensions,
 };
+pub use metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 pub use model::{
     DEFAULT_HORIZONTAL_SPACING, DEFAULT_LOGO_SCALE_PCT, DEFAULT_VERTICAL_SPACING, DocumentStyle,
     End, FONT_PRESETS, FONT_SIZE_PRESETS, Flow, FlowLogo, GridSlot, LOGO_SCALE_STEP_PCT, Lane,
@@ -88,7 +90,8 @@ pub use parse::{
 };
 pub use quantize::{RawPlacedStep, quantize_steps_to_grid};
 pub use route::{
-    OccupiedSegment, STUB, orthogonal_path, path_through, route_orthogonal_avoiding, simplify,
+    OccupiedSegment, STUB, orthogonal_path, path_through, route_orthogonal_avoiding,
+    route_orthogonal_avoiding_with_metrics, simplify,
 };
 pub use sample::{large_sample_flow, large_sample_workbook, sample_flow};
 pub use template::{FrameSpec, SOP_TEMPLATE, Template, TemplateField, template_for};

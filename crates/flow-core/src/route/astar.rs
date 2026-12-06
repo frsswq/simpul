@@ -8,6 +8,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use crate::metrics::RouteMetrics;
 use crate::model::{Point, Rect, Side};
 
 use super::{
@@ -181,6 +182,8 @@ struct SpatialGrid<'a> {
     horiz_penalty: Vec<(f64, f64)>,
     vert_penalty: Vec<(f64, f64)>,
     nx: usize,
+    cache_hits: usize,
+    cache_misses: usize,
 }
 
 impl<'a> SpatialGrid<'a> {
@@ -214,6 +217,8 @@ impl<'a> SpatialGrid<'a> {
             horiz_penalty: vec![(f64::NAN, 0.0); nx.saturating_sub(1) * ny],
             vert_penalty: vec![(f64::NAN, 0.0); nx * ny.saturating_sub(1)],
             nx,
+            cache_hits: 0,
+            cache_misses: 0,
         }
     }
 
@@ -222,8 +227,10 @@ impl<'a> SpatialGrid<'a> {
         let idx = iy * (self.nx - 1) + ix_lo;
         let cached = self.horiz_penalty[idx];
         if !cached.0.is_nan() {
+            self.cache_hits += 1;
             return cached;
         }
+        self.cache_misses += 1;
         let spans = self.row_obs[iy].get_or_insert_with(|| {
             self.obstacles
                 .iter()
@@ -278,8 +285,10 @@ impl<'a> SpatialGrid<'a> {
         let idx = iy_lo * self.nx + ix;
         let cached = self.vert_penalty[idx];
         if !cached.0.is_nan() {
+            self.cache_hits += 1;
             return cached;
         }
+        self.cache_misses += 1;
         let spans = self.col_obs[ix].get_or_insert_with(|| {
             self.obstacles
                 .iter()
@@ -360,6 +369,7 @@ pub(super) fn astar_channel_search(
     goal_dir: usize,
     obstacles: &[Rect],
     occupied: &[OccupiedSegment],
+    metrics: Option<&mut RouteMetrics>,
 ) -> Option<Vec<Point>> {
     let nx = xs.len();
     let ny = ys.len();
@@ -386,6 +396,8 @@ pub(super) fn astar_channel_search(
         g_score: 0.0,
         state: start_state,
     });
+    let mut states_pushed = 1usize;
+    let mut states_popped = 0usize;
 
     let mut best_goal_state: Option<(usize, f64)> = None;
 
@@ -395,6 +407,7 @@ pub(super) fn astar_channel_search(
         f_score,
     }) = heap.pop()
     {
+        states_popped += 1;
         if g_score > dist[state] {
             continue;
         }
@@ -486,8 +499,18 @@ pub(super) fn astar_channel_search(
                     g_score: next_g,
                     state: next_state,
                 });
+                states_pushed += 1;
             }
         }
+    }
+
+    if let Some(m) = metrics {
+        m.astar_runs += 1;
+        m.astar_states_popped += states_popped;
+        m.astar_states_pushed += states_pushed;
+        m.astar_grid_cells_total += nx * ny;
+        m.edge_penalty_cache_hits += spatial.cache_hits;
+        m.edge_penalty_cache_misses += spatial.cache_misses;
     }
 
     let (mut cur, _) = best_goal_state?;

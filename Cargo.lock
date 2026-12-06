@@ -5809,6 +5809,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simpul-bench"
+version = "0.1.0"
+dependencies = [
+ "flow-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simpul-desktop"
 version = "0.1.0"
 dependencies = [

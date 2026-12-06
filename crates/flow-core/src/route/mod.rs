@@ -3,6 +3,7 @@
 
 mod astar;
 
+use crate::metrics::RouteMetrics;
 use crate::model::{Point, Rect, Side};
 
 /// How far a line goes straight out of a side before turning.
@@ -186,10 +187,28 @@ pub fn route_orthogonal_avoiding(
     obstacles: &[Rect],
     occupied: &[OccupiedSegment],
 ) -> Vec<Point> {
+    route_orthogonal_avoiding_with_metrics(
+        start, from_side, end, to_side, obstacles, occupied, None,
+    )
+}
+
+/// Obstacle-aware orthogonal router that also accumulates deterministic [`RouteMetrics`].
+pub fn route_orthogonal_avoiding_with_metrics(
+    start: Point,
+    from_side: Side,
+    end: Point,
+    to_side: Side,
+    obstacles: &[Rect],
+    occupied: &[OccupiedSegment],
+    mut metrics: Option<&mut RouteMetrics>,
+) -> Vec<Point> {
     // Fast path: if the simple orthogonal path hits no obstacles, stays in bounds,
     // and shares no track with earlier lines, keep its clean minimal geometry.
     let simple = orthogonal_path(start, from_side, end, to_side, None);
     if path_is_clean(&simple, obstacles, occupied) {
+        if let Some(m) = metrics.as_deref_mut() {
+            m.fast_path_hits += 1;
+        }
         return simple;
     }
 
@@ -223,6 +242,7 @@ pub fn route_orthogonal_avoiding(
         astar::side_to_dir(to_side.opposite()),
         obstacles,
         occupied,
+        metrics,
     ) else {
         return simple;
     };
