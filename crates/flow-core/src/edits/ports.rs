@@ -1,16 +1,33 @@
-//! Grid-aware automatic port side selection with SOP conventions and port deconfliction.
+//! Grid-aware automatic port side selection with obstacle clearance, SOP conventions,
+//! port deconfliction, and manual bend waypoint reconciliation.
 
 use std::collections::HashMap;
 
-use crate::model::{Flow, Line, MAX_LINE_WAYPOINTS, Point, Side, Step, StepKind, Waypoint};
-use crate::route::{STUB, path_through};
+use crate::geometry::{
+    compute_grid_geometry, connector_priority_order, end_point_rect, path_hits_any_obstacle,
+    path_violates_body_bounds,
+};
+use crate::model::{Flow, Line, MAX_LINE_WAYPOINTS, Point, Rect, Side, Step, StepKind, Waypoint};
+use crate::route::{STUB, orthogonal_path, path_through, segment_hits_any_obstacle};
 
 /// Resolve `(from_side, to_side)` for every line in `flow`.
 ///
 /// Explicit user overrides (`End::side == Some(side)`) are always respected.
 /// Automatic ends (`None`) choose clean orthogonal sides based on grid deltas,
-/// Decision `Yes`/`No` conventions, and per-step port deconfliction.
+/// immediate obstacle/callout clearance, Decision `Yes`/`No` conventions, and
+/// per-step port deconfliction.
 pub fn resolve_all_line_sides(flow: &Flow) -> Vec<(Side, Side)> {
+    let geom = compute_grid_geometry(flow);
+    resolve_all_line_sides_with_geometry(flow, &geom.step_rects, &geom.obstacles)
+}
+
+/// Resolve `(from_side, to_side)` for every line in `flow` using precomputed step rects and
+/// obstacle rectangles (steps + attached document callouts).
+pub(crate) fn resolve_all_line_sides_with_geometry(
+    flow: &Flow,
+    step_rects: &HashMap<String, Rect>,
+    obstacles: &[Rect],
+) -> Vec<(Side, Side)> {
     let lane_index: HashMap<&str, usize> = flow
         .lanes
         .iter()
@@ -33,20 +50,22 @@ pub fn resolve_all_line_sides(flow: &Flow) -> Vec<(Side, Side)> {
         }
     }
 
-    let mut out = Vec::with_capacity(flow.lines.len());
-    for line in &flow.lines {
-        let Some(&from_step) = steps.get(line.from.step.as_str()) else {
-            out.push((
+    // Resolve automatic sides in deterministic topology-only priority order so short forward
+    // connectors claim primary ports before longer cross-lane or rework loops without letting
+    // manual `via` edits perturb port assignment.
+    let order = connector_priority_order(flow, false);
+    let mut out = vec![(Side::Right, Side::Left); flow.lines.len()];
+
+    for idx in order {
+        let line = &flow.lines[idx];
+        let (Some(&from_step), Some(&to_step)) = (
+            steps.get(line.from.step.as_str()),
+            steps.get(line.to.step.as_str()),
+        ) else {
+            out[idx] = (
                 line.from.side.unwrap_or(Side::Right),
                 line.to.side.unwrap_or(Side::Left),
-            ));
-            continue;
-        };
-        let Some(&to_step) = steps.get(line.to.step.as_str()) else {
-            out.push((
-                line.from.side.unwrap_or(Side::Right),
-                line.to.side.unwrap_or(Side::Left),
-            ));
+            );
             continue;
         };
 
@@ -56,7 +75,7 @@ pub fn resolve_all_line_sides(flow: &Flow) -> Vec<(Side, Side)> {
             .unwrap_or(0);
         let to_lane = lane_index.get(to_step.lane.as_str()).copied().unwrap_or(0);
 
-        let (from_prefs, to_prefs) = preferred_sides(
+        let (from_prefs, to_prefs, is_decision_convention) = preferred_sides(
             from_step,
             from_lane,
             to_step,
@@ -64,28 +83,198 @@ pub fn resolve_all_line_sides(flow: &Flow) -> Vec<(Side, Side)> {
             line.label.as_deref(),
         );
 
-        let from_side = if let Some(explicit) = line.from.side {
-            explicit
+        let (from_side, to_side) = if let (Some(from_rect), Some(to_rect)) = (
+            step_rects.get(from_step.id.as_str()).copied(),
+            step_rects.get(to_step.id.as_str()).copied(),
+        ) {
+            pick_obstacle_aware_pair(
+                line,
+                from_rect,
+                to_rect,
+                from_prefs,
+                to_prefs,
+                is_decision_convention,
+                used_out.get(from_step.id.as_str()),
+                used_in.get(to_step.id.as_str()),
+                obstacles,
+            )
         } else {
-            let counts = used_out.entry(from_step.id.as_str()).or_default();
-            let picked = pick_least_used(from_prefs, counts);
-            counts[side_idx(picked)] += 1;
-            picked
+            let fs = line.from.side.unwrap_or_else(|| {
+                let counts = used_out
+                    .get(from_step.id.as_str())
+                    .copied()
+                    .unwrap_or([0; 4]);
+                pick_least_used(from_prefs, &counts)
+            });
+            let ts = line.to.side.unwrap_or_else(|| {
+                let counts = used_in.get(to_step.id.as_str()).copied().unwrap_or([0; 4]);
+                pick_least_used(to_prefs, &counts)
+            });
+            (fs, ts)
         };
 
-        let to_side = if let Some(explicit) = line.to.side {
-            explicit
-        } else {
-            let counts = used_in.entry(to_step.id.as_str()).or_default();
-            let picked = pick_least_used(to_prefs, counts);
-            counts[side_idx(picked)] += 1;
-            picked
-        };
-
-        out.push((from_side, to_side));
+        if line.from.side.is_none() {
+            used_out.entry(from_step.id.as_str()).or_default()[side_idx(from_side)] += 1;
+        }
+        if line.to.side.is_none() {
+            used_in.entry(to_step.id.as_str()).or_default()[side_idx(to_side)] += 1;
+        }
+        out[idx] = (from_side, to_side);
     }
 
     out
+}
+
+/// Reconcile manual `line.via` waypoints after a layout-affecting edit from `before` to `after`.
+///
+/// Rigid translations (where both endpoints shift by the same pixel delta without resizing,
+/// flipping resolved sides, or newly colliding with an obstacle) translate waypoints in lockstep.
+/// Relative endpoint moves, lane reorders across endpoints, spacing changes, endpoint resizes,
+/// or newly introduced obstacle collisions clear stale waypoints so the connector re-routes cleanly.
+pub(crate) fn reconcile_line_vias(before: &Flow, after: &mut Flow) {
+    if !after.lines.iter().any(|l| !l.via.is_empty()) {
+        return;
+    }
+    if before.spacing != after.spacing {
+        for line in &mut after.lines {
+            line.via.clear();
+        }
+        return;
+    }
+
+    let before_geom = compute_grid_geometry(before);
+    let after_geom = compute_grid_geometry(after);
+    let before_ends = resolve_all_line_sides_with_geometry(
+        before,
+        &before_geom.step_rects,
+        &before_geom.obstacles,
+    );
+    let after_ends =
+        resolve_all_line_sides_with_geometry(after, &after_geom.step_rects, &after_geom.obstacles);
+
+    let before_by_id: HashMap<&str, (&Line, (Side, Side))> = before
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            let ends = before_ends
+                .get(idx)
+                .copied()
+                .unwrap_or((Side::Right, Side::Left));
+            (line.id.as_str(), (line, ends))
+        })
+        .collect();
+
+    for (after_idx, line) in after.lines.iter_mut().enumerate() {
+        if line.via.is_empty() {
+            continue;
+        }
+        let Some(&(before_line, before_end)) = before_by_id.get(line.id.as_str()) else {
+            line.via.clear();
+            continue;
+        };
+        let after_end = after_ends
+            .get(after_idx)
+            .copied()
+            .unwrap_or((Side::Right, Side::Left));
+        if before_end != after_end
+            || before_line.from.step != line.from.step
+            || before_line.to.step != line.to.step
+        {
+            line.via.clear();
+            continue;
+        }
+
+        let (Some(&old_from), Some(&old_to), Some(&new_from), Some(&new_to)) = (
+            before_geom.step_rects.get(&line.from.step),
+            before_geom.step_rects.get(&line.to.step),
+            after_geom.step_rects.get(&line.from.step),
+            after_geom.step_rects.get(&line.to.step),
+        ) else {
+            line.via.clear();
+            continue;
+        };
+
+        let same_size = (old_from.width - new_from.width).abs() <= 0.5
+            && (old_from.height - new_from.height).abs() <= 0.5
+            && (old_to.width - new_to.width).abs() <= 0.5
+            && (old_to.height - new_to.height).abs() <= 0.5;
+        let dfx = new_from.x - old_from.x;
+        let dfy = new_from.y - old_from.y;
+        let dtx = new_to.x - old_to.x;
+        let dty = new_to.y - old_to.y;
+        let rigid_shift = (dfx - dtx).abs() <= 0.5 && (dfy - dty).abs() <= 0.5;
+        if !same_size || !rigid_shift {
+            line.via.clear();
+            continue;
+        }
+
+        let moved = dfx.abs() > 0.01 || dfy.abs() > 0.01;
+        let translated_via: Option<Vec<Waypoint>> = if moved {
+            if !dfx.is_finite()
+                || !dfy.is_finite()
+                || dfx.round().abs() > f64::from(i32::MAX / 2)
+                || dfy.round().abs() > f64::from(i32::MAX / 2)
+            {
+                None
+            } else {
+                let dx_i = dfx.round() as i32;
+                let dy_i = dfy.round() as i32;
+                line.via
+                    .iter()
+                    .map(|wp| {
+                        Some(Waypoint::new(
+                            wp.x.checked_add(dx_i)?,
+                            wp.y.checked_add(dy_i)?,
+                        ))
+                    })
+                    .collect()
+            }
+        } else {
+            Some(line.via.clone())
+        };
+        let Some(translated_via) = translated_via else {
+            line.via.clear();
+            continue;
+        };
+
+        let before_pts: Vec<Point> = before_line
+            .via
+            .iter()
+            .copied()
+            .map(Waypoint::to_point)
+            .collect();
+        let before_path = path_through(
+            end_point_rect(old_from, before_end.0),
+            before_end.0,
+            &before_pts,
+            end_point_rect(old_to, before_end.1),
+            before_end.1,
+        );
+        let before_hits = path_hits_any_obstacle(&before_path, &before_geom.obstacles);
+        let before_oob = path_violates_body_bounds(&before_path);
+
+        let after_pts: Vec<Point> = translated_via
+            .iter()
+            .copied()
+            .map(Waypoint::to_point)
+            .collect();
+        let after_path = path_through(
+            end_point_rect(new_from, after_end.0),
+            after_end.0,
+            &after_pts,
+            end_point_rect(new_to, after_end.1),
+            after_end.1,
+        );
+        let after_hits = path_hits_any_obstacle(&after_path, &after_geom.obstacles);
+        let after_oob = path_violates_body_bounds(&after_path);
+
+        if (after_hits && !before_hits) || (moved && after_oob && !before_oob) {
+            line.via.clear();
+        } else if moved {
+            line.via = translated_via;
+        }
+    }
 }
 
 /// Pure geometric fallback side selection between two steps in grid order (useful for callers
@@ -97,7 +286,7 @@ pub fn best_sides_between(flow: &Flow, from: &Step, to: &Step) -> (Side, Side) {
         .position(|l| l.id == from.lane)
         .unwrap_or(0);
     let to_lane = flow.lanes.iter().position(|l| l.id == to.lane).unwrap_or(0);
-    let (from_prefs, to_prefs) = preferred_sides(from, from_lane, to, to_lane, None);
+    let (from_prefs, to_prefs, _) = preferred_sides(from, from_lane, to, to_lane, None);
     (from_prefs[0], to_prefs[0])
 }
 
@@ -287,13 +476,104 @@ pub fn drag_path_segment(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pick_obstacle_aware_pair(
+    line: &Line,
+    from_rect: Rect,
+    to_rect: Rect,
+    from_prefs: [Side; 4],
+    to_prefs: [Side; 4],
+    is_decision_convention: bool,
+    from_counts_opt: Option<&[usize; 4]>,
+    to_counts_opt: Option<&[usize; 4]>,
+    obstacles: &[Rect],
+) -> (Side, Side) {
+    let from_counts = from_counts_opt.copied().unwrap_or([0; 4]);
+    let to_counts = to_counts_opt.copied().unwrap_or([0; 4]);
+
+    let from_explicit = line.from.side;
+    let to_explicit = line.to.side;
+    if let (Some(fs), Some(ts)) = (from_explicit, to_explicit) {
+        return (fs, ts);
+    }
+
+    let from_single = from_explicit.map(|s| [s]);
+    let to_single = to_explicit.map(|s| [s]);
+    let from_cands: &[Side] = from_single.as_ref().map_or(&from_prefs[..], |a| &a[..]);
+    let to_cands: &[Side] = to_single.as_ref().map_or(&to_prefs[..], |a| &a[..]);
+
+    let mut best_pair = (from_cands[0], to_cands[0]);
+    let mut best_score = (
+        u8::MAX,
+        usize::MAX,
+        usize::MAX,
+        u8::MAX,
+        u8::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+
+    for (f_rank, &fs) in from_cands.iter().enumerate() {
+        let from_stub_blocked =
+            u8::from(from_explicit.is_none() && stub_hits_obstacle(from_rect, fs, obstacles));
+        let from_used = if from_explicit.is_some() {
+            0
+        } else {
+            from_counts[side_idx(fs)]
+        };
+        let conv_mismatch =
+            u8::from(from_explicit.is_none() && is_decision_convention && fs != from_prefs[0]);
+        let start = end_point_rect(from_rect, fs);
+
+        for (t_rank, &ts) in to_cands.iter().enumerate() {
+            let to_stub_blocked =
+                u8::from(to_explicit.is_none() && stub_hits_obstacle(to_rect, ts, obstacles));
+            let to_used = if to_explicit.is_some() {
+                0
+            } else {
+                to_counts[side_idx(ts)]
+            };
+            let end = end_point_rect(to_rect, ts);
+            let simple = orthogonal_path(start, fs, end, ts, None);
+            let path_blocked = u8::from(
+                path_hits_any_obstacle(&simple, obstacles) || path_violates_body_bounds(&simple),
+            );
+
+            let score = (
+                from_stub_blocked + to_stub_blocked,
+                from_used + to_used,
+                from_used.max(to_used),
+                conv_mismatch,
+                path_blocked,
+                f_rank + t_rank,
+                f_rank,
+                t_rank,
+            );
+            if score < best_score {
+                best_score = score;
+                best_pair = (fs, ts);
+            }
+        }
+    }
+
+    best_pair
+}
+
+fn stub_hits_obstacle(rect: Rect, side: Side, obstacles: &[Rect]) -> bool {
+    let start = end_point_rect(rect, side);
+    let dir = side.direction();
+    let stub_end = Point::new(start.x + dir.x * STUB, start.y + dir.y * STUB);
+    segment_hits_any_obstacle(start, stub_end, obstacles, true, false)
+}
+
 fn preferred_sides(
     from: &Step,
     from_lane: usize,
     to: &Step,
     to_lane: usize,
     label: Option<&str>,
-) -> ([Side; 4], [Side; 4]) {
+) -> ([Side; 4], [Side; 4], bool) {
     let d_col = i32::from(to.col) - i32::from(from.col);
     let from_row = (from_lane, from.track);
     let to_row = (to_lane, to.track);
@@ -303,7 +583,7 @@ fn preferred_sides(
     let is_no = matches!(label_lower.as_deref(), Some("no"));
     let is_yes = matches!(label_lower.as_deref(), Some("yes"));
 
-    match (d_col.cmp(&0), row_cmp) {
+    let (from_prefs, to_prefs) = match (d_col.cmp(&0), row_cmp) {
         // Same row moving right (or same-slot fallback).
         (std::cmp::Ordering::Greater | std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) => (
             [Side::Right, Side::Bottom, Side::Top, Side::Left],
@@ -377,7 +657,12 @@ fn preferred_sides(
             [Side::Bottom, Side::Left, Side::Top, Side::Right],
             [Side::Bottom, Side::Top, Side::Right, Side::Left],
         ),
-    }
+    };
+
+    let is_decision_convention = from.kind == StepKind::Decision
+        && ((is_yes && from_prefs[0] == Side::Right) || (is_no && from_prefs[0] == Side::Bottom));
+
+    (from_prefs, to_prefs, is_decision_convention)
 }
 
 fn pick_least_used(prefs: [Side; 4], counts: &[usize; 4]) -> Side {

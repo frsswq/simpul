@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{compact_lane_tracks, new_id};
+use super::{compact_lane_tracks, new_id, reconcile_line_vias};
 use crate::model::{DocumentStyle, End, Flow, Line, Step};
 
 /// Serializable selection snapshot holding copied steps and their internal connectors.
@@ -17,6 +17,14 @@ pub struct FlowClipboard {
 impl FlowClipboard {
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn from_json(input: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(input)
     }
 }
 
@@ -169,6 +177,7 @@ pub fn paste_clipboard(
     }
 
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     (out, new_step_ids)
 }
 

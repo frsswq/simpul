@@ -12,7 +12,7 @@ use crate::model::{
     TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
-use crate::parse::FlowError;
+use crate::parse::{FlowError, LoadedFlow};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
 
@@ -23,8 +23,15 @@ use super::parse::{ParsedDiagram, RawCell, parse_first_diagram};
 /// Supports both uncompressed `<mxGraphModel>` XML and diagrams.net's default
 /// base64 + raw-deflate + URL-encoded `<diagram>` payload.
 pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
+    read_drawio_with_info(xml).map(|loaded| loaded.flow)
+}
+
+/// Read any draw.io (`.drawio`) diagram along with source page count and import warnings.
+pub fn read_drawio_with_info(xml: &str) -> Result<LoadedFlow, FlowError> {
     let diagram = parse_first_diagram(xml)?;
-    build_flow_from_diagram(diagram)
+    let source_pages = diagram.page_count;
+    let flow = build_flow_from_diagram(diagram)?;
+    Ok(LoadedFlow::from_pages(flow, source_pages))
 }
 
 fn parse_drawio_text_style(style: &HashMap<String, String>) -> TextStyle {

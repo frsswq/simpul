@@ -8,6 +8,59 @@ use crate::style::{FONT, INK, PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE};
 use super::package::{XmlWriter, num, write_cell_num, write_cell_str};
 
 #[derive(Debug, Clone, Copy)]
+pub enum GlueTarget {
+    /// Static point-to-point glue to a specific `<Connection>` row (`0..=3`).
+    ConnectionRow(usize),
+    /// Dynamic shape-to-shape glue (`_WALKGLUE`, `ToCell="PinX"`, `ToPart="3"`).
+    Dynamic,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Glue {
+    pub sheet: usize,
+    pub target: GlueTarget,
+}
+
+pub struct ConnectRecord {
+    pub from_sheet: usize,
+    pub from_cell: &'static str,
+    pub from_part: usize,
+    pub to_sheet: usize,
+    pub target: GlueTarget,
+}
+
+pub fn write_connects(w: &mut XmlWriter, connects: &[ConnectRecord]) -> std::io::Result<()> {
+    if connects.is_empty() {
+        return Ok(());
+    }
+    w.create_element("Connects").write_inner_content(|w| {
+        for rec in connects {
+            let from_s = rec.from_sheet.to_string();
+            let from_p = rec.from_part.to_string();
+            let to_s = rec.to_sheet.to_string();
+            let (to_cell, to_p) = match rec.target {
+                GlueTarget::ConnectionRow(row) => {
+                    (format!("Connections.X{}", row + 1), (100 + row).to_string())
+                }
+                GlueTarget::Dynamic => ("PinX".to_owned(), "3".to_owned()),
+            };
+            w.create_element("Connect")
+                .with_attributes([
+                    ("FromSheet", from_s.as_str()),
+                    ("FromCell", rec.from_cell),
+                    ("FromPart", from_p.as_str()),
+                    ("ToSheet", to_s.as_str()),
+                    ("ToCell", to_cell.as_str()),
+                    ("ToPart", to_p.as_str()),
+                ])
+                .write_empty()?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum RowKind {
     Move,
     Line,

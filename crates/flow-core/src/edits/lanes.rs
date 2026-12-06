@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{new_id, remove_items};
+use super::{new_id, reconcile_line_vias, remove_items};
 use crate::geometry::frame_of;
 use crate::model::{Flow, Lane, LayoutSpacing, Step, TextStyle};
 use crate::template::template_for;
@@ -99,7 +99,7 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
 
     compact_lane_tracks(&mut steps);
 
-    Flow {
+    let mut out = Flow {
         id: flow.id.clone(),
         template: flow.template.clone(),
         fields: flow.fields.clone(),
@@ -109,7 +109,9 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
         lanes,
         steps,
         lines: flow.lines.clone(),
-    }
+    };
+    reconcile_line_vias(flow, &mut out);
+    out
 }
 
 pub fn add_lane(flow: &Flow, name: &str) -> Flow {

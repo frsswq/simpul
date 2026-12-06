@@ -206,7 +206,11 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-new",
                         ICON_NEW,
-                        "New Flowchart (Ctrl+N)",
+                        if cfg!(target_os = "macos") {
+                            "New Flowchart (Cmd+N)"
+                        } else {
+                            "New Flowchart (Ctrl+N)"
+                        },
                         true,
                         false,
                         cx.listener(|this, _, window, cx| {
@@ -216,7 +220,11 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-open",
                         ICON_OPEN,
-                        "Open Flowchart (Ctrl+O)",
+                        if cfg!(target_os = "macos") {
+                            "Open Flowchart (Cmd+O)"
+                        } else {
+                            "Open Flowchart (Ctrl+O)"
+                        },
                         true,
                         false,
                         cx.listener(|this, _, window, cx| {
@@ -226,7 +234,11 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-save",
                         ICON_SAVE,
-                        "Save (Ctrl+S)",
+                        if cfg!(target_os = "macos") {
+                            "Save (Cmd+S)"
+                        } else {
+                            "Save (Ctrl+S)"
+                        },
                         true,
                         false,
                         cx.listener(|this, _, window, cx| {
@@ -247,7 +259,11 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-undo",
                         ICON_UNDO,
-                        "Undo (Ctrl+Z)",
+                        if cfg!(target_os = "macos") {
+                            "Undo (Cmd+Z)"
+                        } else {
+                            "Undo (Ctrl+Z)"
+                        },
                         can_undo,
                         false,
                         cx.listener(|this, _, window, cx| {
@@ -257,7 +273,11 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-redo",
                         ICON_REDO,
-                        "Redo (Ctrl+Y)",
+                        if cfg!(target_os = "macos") {
+                            "Redo (Cmd+Shift+Z)"
+                        } else {
+                            "Redo (Ctrl+Y)"
+                        },
                         can_redo,
                         false,
                         cx.listener(|this, _, window, cx| {
@@ -337,7 +357,11 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-command-palette",
                         ICON_SEARCH,
-                        "Command Palette (Ctrl+K)",
+                        if cfg!(target_os = "macos") {
+                            "Command Palette (Cmd+K)"
+                        } else {
+                            "Command Palette (Ctrl+K)"
+                        },
                         true,
                         palette_open,
                         cx.listener(|this, _, window, cx| {

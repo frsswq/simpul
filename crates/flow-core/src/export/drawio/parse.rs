@@ -33,14 +33,16 @@ pub(super) struct RawCell {
 pub(super) struct ParsedDiagram {
     pub id: String,
     pub name: String,
+    pub page_count: usize,
     pub cells: Vec<RawCell>,
 }
 
 pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError> {
     let mut reader = Reader::from_str(xml);
-    let mut in_diagram = false;
+    let mut in_first_diagram = false;
     let mut saw_diagram = false;
     let mut saw_graph_model = false;
+    let mut diagram_count = 0usize;
     let mut diagram_id = String::new();
     let mut diagram_name = String::new();
     let mut encoded_payload = String::new();
@@ -48,20 +50,27 @@ pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError>
     loop {
         match reader.read_event() {
             Ok(Event::Eof) => break,
-            Ok(Event::Start(e)) if e.name().as_ref() == b"diagram" && !saw_diagram => {
-                saw_diagram = true;
-                in_diagram = true;
-                diagram_id = attr_str(&e, b"id").unwrap_or_default();
-                diagram_name = attr_str(&e, b"name").unwrap_or_default();
+            Ok(Event::Start(e)) if e.name().as_ref() == b"diagram" => {
+                diagram_count += 1;
+                if !saw_diagram {
+                    saw_diagram = true;
+                    in_first_diagram = true;
+                    diagram_id = attr_str(&e, b"id").unwrap_or_default();
+                    diagram_name = attr_str(&e, b"name").unwrap_or_default();
+                }
+            }
+            Ok(Event::Empty(e)) if e.name().as_ref() == b"diagram" => {
+                diagram_count += 1;
             }
             Ok(Event::Start(e)) if e.name().as_ref() == b"mxGraphModel" => {
-                saw_graph_model = true;
-                break;
+                if in_first_diagram || !saw_diagram {
+                    saw_graph_model = true;
+                }
             }
-            Ok(Event::End(e)) if in_diagram && e.name().as_ref() == b"diagram" => {
-                break;
+            Ok(Event::End(e)) if in_first_diagram && e.name().as_ref() == b"diagram" => {
+                in_first_diagram = false;
             }
-            Ok(Event::Text(t)) if in_diagram && !saw_graph_model => {
+            Ok(Event::Text(t)) if in_first_diagram && !saw_graph_model => {
                 if let Ok(text) = t.decode() {
                     encoded_payload.push_str(text.trim());
                 }
@@ -89,6 +98,7 @@ pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError>
     Ok(ParsedDiagram {
         id: diagram_id,
         name: diagram_name,
+        page_count: diagram_count.max(1),
         cells,
     })
 }

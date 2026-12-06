@@ -5,6 +5,7 @@ mod actions;
 mod commands;
 mod context_menu;
 mod discard;
+mod drafts;
 mod icons;
 mod io;
 mod palette_ui;
@@ -19,13 +20,14 @@ use std::time::Instant;
 
 use flow_core::{
     DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, load_flow_bytes, page_break_columns,
-    sample_flow, set_document, set_layout_spacing, split_flow_pages, update_step_number,
+    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, load_flow_bytes_with_info,
+    page_break_columns, sample_flow, set_document, set_layout_spacing, split_flow_pages,
+    update_step_number,
 };
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyUpEvent, MouseButton, ParentElement as _, Pixels, Render, Styled as _,
-    Subscription, Window, px, rgb,
+    App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton, ParentElement as _, Pixels,
+    Render, Styled as _, Subscription, Window, px, rgb,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
@@ -34,17 +36,17 @@ use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 pub use self::actions::{
     CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
     EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette,
-    OpenFlow, PasteClipboard, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
+    OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
     StartConnectMode, ToggleLibrary, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use self::commands::default_command_registry;
-pub use self::state::verify_desktop_state_machines;
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
-    CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftLibraryState,
-    EditorMode, HoverState, OpenFileState, PageViewMode, PaneVisibility, SaveFileState,
-    StatusMessage, ToolbarMenu, reconcile_editor_state,
+    CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftAutosaveState,
+    DraftLibraryState, EditorMode, HoverState, OpenFileState, PageViewMode, PaneVisibility,
+    SaveFileState, StatusMessage, ToolbarMenu, reconcile_editor_state,
 };
+pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
 
 pub struct FlowchartEditor {
@@ -56,6 +58,7 @@ pub struct FlowchartEditor {
     quick_kind: StepKind,
     camera: Camera,
     canvas_bounds: Bounds<Pixels>,
+    zoom_slider_bounds: Bounds<Pixels>,
     needs_initial_fit: bool,
     slots: StateSlots,
     commands: CommandRegistry,
@@ -69,6 +72,8 @@ pub struct FlowchartEditor {
     save_seq: Seq,
     discard_state: DiscardPromptState,
     discard_seq: Seq,
+    draft_autosave: DraftAutosaveState,
+    draft_autosave_seq: Seq,
     focus_handle: FocusHandle,
 
     // In-place step text editing & command palette search widgets
@@ -102,23 +107,38 @@ impl FlowchartEditor {
     pub fn new(
         drafts_dir: Option<PathBuf>,
         initial_file: Option<PathBuf>,
+        force_sample: bool,
         wall_clock_secs: fn() -> u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (initial_flow, current_file, startup_status) = match initial_file {
+        let draft_store = drafts_dir.map(DraftStore::new);
+        let initial_drafts = draft_store
+            .as_ref()
+            .and_then(|store| store.list_drafts().ok())
+            .unwrap_or_default();
+        let (initial_flow, current_file, active_draft_id, startup_status) = match initial_file {
             Some(path) => match std::fs::read(&path) {
-                Ok(bytes) => match load_flow_bytes(&bytes) {
-                    Ok(flow) => (
-                        flow,
-                        Some(path.clone()),
-                        Some(StatusMessage {
-                            text: format!("Opened {}", path.display()),
-                            is_error: false,
-                        }),
-                    ),
+                Ok(bytes) => match load_flow_bytes_with_info(&bytes) {
+                    Ok(loaded) => {
+                        let text = if let Some(warn) = loaded.warnings.first() {
+                            format!("Opened {} - {warn}", path.display())
+                        } else {
+                            format!("Opened {}", path.display())
+                        };
+                        (
+                            loaded.flow,
+                            Some(path),
+                            None,
+                            Some(StatusMessage {
+                                text,
+                                is_error: false,
+                            }),
+                        )
+                    }
                     Err(err) => (
                         sample_flow(),
+                        None,
                         None,
                         Some(StatusMessage {
                             text: format!("Could not open {}: {err}", path.display()),
@@ -129,13 +149,32 @@ impl FlowchartEditor {
                 Err(err) => (
                     sample_flow(),
                     None,
+                    None,
                     Some(StatusMessage {
                         text: format!("Failed to read {}: {err}", path.display()),
                         is_error: true,
                     }),
                 ),
             },
-            None => (sample_flow(), None, None),
+            None if !force_sample => {
+                if let Some(store) = draft_store.as_ref()
+                    && let Some(latest) = initial_drafts.first()
+                    && let Ok(record) = store.load_draft(&latest.id)
+                {
+                    (
+                        record.flow,
+                        record.meta.file_path.map(PathBuf::from),
+                        Some(record.meta.id),
+                        Some(StatusMessage {
+                            text: format!("Restored draft \"{}\".", record.meta.title),
+                            is_error: false,
+                        }),
+                    )
+                } else {
+                    (sample_flow(), None, None, None)
+                }
+            }
+            None => (sample_flow(), None, None, None),
         };
         let clean_snapshot = initial_flow.clone();
         let focus_handle = cx.focus_handle();
@@ -324,9 +363,13 @@ impl FlowchartEditor {
         slots.insert(&CONTEXT_MENU_SLOT, ContextMenuState::Closed);
         slots.insert(&COMMAND_PALETTE_SLOT, CommandPaletteState::Closed);
         slots.insert(&CLIPBOARD_SLOT, None);
-        slots.insert(&DRAFT_SLOT, DraftLibraryState::default());
-
-        let draft_store = drafts_dir.map(DraftStore::new);
+        slots.insert(
+            &DRAFT_SLOT,
+            DraftLibraryState {
+                active_draft_id,
+                drafts: initial_drafts,
+            },
+        );
 
         let mut editor = Self {
             history: History::new(initial_flow),
@@ -337,6 +380,7 @@ impl FlowchartEditor {
             quick_kind: StepKind::Process,
             camera: Camera::default(),
             canvas_bounds: Bounds::default(),
+            zoom_slider_bounds: Bounds::default(),
             needs_initial_fit: true,
             slots,
             commands: default_command_registry(),
@@ -350,6 +394,8 @@ impl FlowchartEditor {
             save_seq: Seq::default(),
             discard_state: DiscardPromptState::Idle,
             discard_seq: Seq::default(),
+            draft_autosave: DraftAutosaveState::Idle,
+            draft_autosave_seq: Seq::default(),
             focus_handle,
             inline_editor,
             palette_query_input,
@@ -367,7 +413,6 @@ impl FlowchartEditor {
             _subscriptions: subscriptions,
         };
 
-        editor.refresh_draft_list();
         editor.sync_inspector_inputs(window, cx);
         editor
     }
@@ -496,7 +541,7 @@ impl FlowchartEditor {
         if inline_cancelled && let Some(win) = window {
             self.focus_handle.focus(win, cx);
         }
-        self.persist_active_draft();
+        self.schedule_draft_autosave(cx);
     }
 
     pub(super) fn apply_coalesced_edit(
@@ -699,6 +744,12 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_compact_grid))
             .on_action(cx.listener(Self::action_edit_selected))
             .on_action(cx.listener(Self::action_cancel))
+            .on_action(cx.listener(Self::action_quit))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.request_open_path(path.clone(), window, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::handle_grid_key_down))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
                 if event.keystroke.key == "space" {

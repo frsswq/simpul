@@ -69,7 +69,7 @@ done
 SRC_DIRS=(crates apps)
 fail=0
 
-echo "[1/11] Checking no-test policy..."
+echo "[1/12] Checking no-test policy..."
 test_dirs="$(find "${SRC_DIRS[@]}" -type d -name tests || true)"
 test_files="$(find "${SRC_DIRS[@]}" -type f \( -name '*_test.rs' -o -name '*_tests.rs' -o -name 'tests.rs' \) || true)"
 test_attrs="$(grep -rnE '^\s*#\[(cfg\(test\)|test)\]' "${SRC_DIRS[@]}" || true)"
@@ -81,7 +81,7 @@ if [[ -n "$test_dirs" || -n "$test_files" || -n "$test_attrs" ]]; then
     fail=1
 fi
 
-echo "[2/11] Checking Rust file size limit (<= ${MAX_LINES} lines)..."
+echo "[2/12] Checking Rust file size limit (<= ${MAX_LINES} lines)..."
 while IFS= read -r -d '' file; do
     lines="$(wc -l < "$file")"
     if (( lines > MAX_LINES )); then
@@ -90,7 +90,7 @@ while IFS= read -r -d '' file; do
     fi
 done < <(find "${SRC_DIRS[@]}" -name '*.rs' -print0)
 
-echo "[3/11] Checking folder shape (prefix families and breadth)..."
+echo "[3/12] Checking folder shape (prefix families and breadth)..."
 if command -v python3 >/dev/null 2>&1; then
     if ! python3 - <<'PY'
 import os, sys
@@ -133,7 +133,7 @@ PY
     fi
 fi
 
-echo "[4/11] Checking zero .unwrap(), .expect(), or panic macros in crates/ and apps/..."
+echo "[4/12] Checking zero .unwrap(), .expect(), or panic macros in crates/ and apps/..."
 panic_hits="$(grep -rnE '\.(unwrap|expect)\(|(^|[^a-zA-Z0-9_])(panic|unimplemented|todo)!\(' "${SRC_DIRS[@]}" --include='*.rs' || true)"
 if [[ -n "$panic_hits" ]]; then
     echo "FAIL: Disallowed panic/unwrap/expect call found:" >&2
@@ -141,7 +141,7 @@ if [[ -n "$panic_hits" ]]; then
     fail=1
 fi
 
-echo "[5/11] Checking unsafe_code = \"forbid\" and zero unsafe blocks..."
+echo "[5/12] Checking unsafe_code = \"forbid\" and zero unsafe blocks..."
 if ! grep -q 'unsafe_code = "forbid"' Cargo.toml; then
     echo "FAIL: Root Cargo.toml must forbid unsafe_code." >&2
     fail=1
@@ -153,7 +153,7 @@ if [[ -n "$unsafe_hits" ]]; then
     fail=1
 fi
 
-echo "[6/11] Checking resolved crate dependency layers, isolation, and acyclicity..."
+echo "[6/12] Checking resolved crate dependency layers, isolation, and acyclicity..."
 if command -v python3 >/dev/null 2>&1; then
     if ! python3 - <<'PY'
 import json, os, subprocess, sys
@@ -263,7 +263,7 @@ else
     fi
 fi
 
-echo "[7/11] Checking public-repo hygiene on git diff HEAD..."
+echo "[7/12] Checking public-repo hygiene on git diff HEAD..."
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
     hygiene_re='[/]Users[/]|[/]private[/]var[/]|\.ts\.net'
     hygiene_hits="$(
@@ -286,7 +286,7 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
 fi
 
 if (( SKIP_TLA == 0 )); then
-    echo "[8/11] Running everystate formal verification on specs/*.tla..."
+    echo "[8/12] Running everystate formal verification on specs/*.tla..."
     spec_count=0
     for tla in specs/*.tla; do
         cfg="${tla%.tla}.cfg"
@@ -307,36 +307,58 @@ if (( SKIP_TLA == 0 )); then
         fail=1
     fi
 else
-    echo "[8/11] Skipping everystate (--skip-tla)."
+    echo "[8/12] Skipping everystate (--skip-tla)."
 fi
 
 if (( SKIP_CARGO == 0 )); then
-    echo "[9/11] Running cargo fmt --check..."
+    echo "[9/12] Running cargo fmt --check..."
     if ! cargo fmt --check; then
         echo "FAIL: cargo fmt --check failed." >&2
         fail=1
     fi
 
-    echo "[10/11] Running cargo clippy --workspace --all-targets -- -D warnings..."
+    echo "[10/12] Running cargo clippy --workspace --all-targets -- -D warnings..."
     if ! cargo clippy --workspace --all-targets -- -D warnings; then
         echo "FAIL: cargo clippy failed." >&2
         fail=1
     fi
 
-    echo "[11/11] Running live kernel, flow-core, and desktop state-machine verification..."
+    echo "[11/12] Running live kernel, flow-core, and desktop state-machine verification..."
     if ! cargo run -p simpul-kernel --example verify_kernel; then
         echo "FAIL: simpul-kernel verify_kernel failed." >&2
         fail=1
     fi
     tmp_out="$(mktemp -d)"
     trap 'rm -rf "$tmp_out"' EXIT
-    if ! cargo run -p flow-core --example verify_core -- "$tmp_out"; then
+    traces_dir="$tmp_out/traces"
+    if ! cargo run -p flow-core --example verify_core -- "$tmp_out" --traces "$traces_dir"; then
         echo "FAIL: flow-core verify_core failed." >&2
         fail=1
     fi
-    if ! cargo run -p simpul-desktop --example verify_desktop; then
+    if ! cargo run -p simpul-desktop --example verify_desktop -- --traces "$traces_dir"; then
         echo "FAIL: simpul-desktop verify_desktop failed." >&2
         fail=1
+    fi
+
+    if (( SKIP_TLA == 0 )); then
+        echo "[12/12] Running everystate trace conformance on specs/*.tla..."
+        for tla in specs/*.tla; do
+            spec_name="$(basename "$tla" .tla)"
+            cfg="${tla%.tla}.cfg"
+            trace="$traces_dir/${spec_name}.jsonl"
+            if [[ ! -s "$trace" ]]; then
+                echo "FAIL: Missing conformance trace $trace for $tla." >&2
+                fail=1
+                continue
+            fi
+            echo "  -> conforming $spec_name against $tla"
+            if ! npx --yes everystate conform -noconstraints -trace "$trace" "$tla" -config "$cfg"; then
+                echo "FAIL: everystate conform failed on $tla." >&2
+                fail=1
+            fi
+        done
+    else
+        echo "[12/12] Skipping everystate trace conformance (--skip-tla)."
     fi
 
     if (( RUN_VISIO == 1 && fail == 0 )); then
@@ -428,7 +450,7 @@ if (( SKIP_CARGO == 0 )); then
         fi
     fi
 else
-    echo "[9/11] Skipping cargo fmt, clippy, and verify_core (--skip-cargo)."
+    echo "[9/12] Skipping cargo fmt, clippy, live verification, and trace conformance (--skip-cargo)."
 fi
 
 if (( fail != 0 )); then

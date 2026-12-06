@@ -1,10 +1,11 @@
-//! Async file open, save, and `.drawio` / `.vsdx` export actions.
+//! Async file open, drag-and-drop open, save, and `.drawio` / `.vsdx` / `.pdf` / `.png` exports.
 
 use std::path::{Path, PathBuf};
 
 use flow_core::{
-    Flow, FlowLogo, import_logo_bytes, load_flow_bytes, set_logo, template_for, write_drawio,
-    write_file_atomic, write_flow_json, write_pdf, write_png, write_vsdx,
+    Flow, FlowLogo, LoadedFlow, import_logo_bytes, load_flow_bytes_with_info, set_logo,
+    template_for, write_drawio, write_file_atomic, write_flow_json, write_pdf, write_png,
+    write_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
@@ -27,6 +28,41 @@ impl FlowchartEditor {
         self.request_discard_or_proceed(DiscardIntent::OpenFlow, window, cx);
     }
 
+    /// Open a flowchart from a file path dropped on the window or launched via OS Open With.
+    pub(crate) fn request_open_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_discard_or_proceed(DiscardIntent::OpenPath(path), window, cx);
+    }
+
+    pub(super) fn execute_open_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match std::fs::read(&path) {
+            Ok(bytes) => match load_flow_bytes_with_info(&bytes) {
+                Ok(loaded) => {
+                    self.apply_loaded_flow(path, loaded, Some(window), cx);
+                }
+                Err(err) => {
+                    self.set_status(format!("Could not open flowchart file: {err}"), true, cx);
+                }
+            },
+            Err(err) => {
+                self.set_status(
+                    format!("Failed to read {}: {err}", path.display()),
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
     pub(super) fn begin_open_flow(&mut self, cx: &mut Context<Self>) {
         let effects = self.open_state.step(
             &mut self.open_seq,
@@ -46,7 +82,7 @@ impl FlowchartEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(SharedString::from("Open Flowchart")),
+            prompt: Some(SharedString::from("Open Flowchart (.vsdx, .drawio)")),
         });
         cx.spawn(async move |weak, cx| {
             let Ok(result) = rx.await else {
@@ -68,10 +104,10 @@ impl FlowchartEditor {
                         return;
                     };
                     match std::fs::read(&path) {
-                        Ok(bytes) => match load_flow_bytes(&bytes) {
-                            Ok(flow) => {
+                        Ok(bytes) => match load_flow_bytes_with_info(&bytes) {
+                            Ok(loaded) => {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.complete_open_flow(request_id, path.clone(), flow, cx);
+                                    this.complete_open_flow(request_id, path.clone(), loaded, cx);
                                 });
                             }
                             Err(err) => {
@@ -131,7 +167,7 @@ impl FlowchartEditor {
         &mut self,
         request_id: Token,
         path: PathBuf,
-        flow: flow_core::Flow,
+        loaded: LoadedFlow,
         cx: &mut Context<Self>,
     ) {
         let effects = self.open_state.step(
@@ -144,22 +180,7 @@ impl FlowchartEditor {
         for effect in effects {
             match effect {
                 OpenEffect::AcceptLoaded => {
-                    self.close_popovers();
-                    self.mode = EditorMode::Idle;
-                    let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-                    self.selection.clear();
-                    self.selected_lane = None;
-                    self.history.reset(flow.clone());
-                    self.clean_snapshot = flow.clone();
-                    self.doc_gen = self.doc_gen.wrapping_add(1);
-                    self.current_file = Some(path.clone());
-                    self.slots.update(&DRAFT_SLOT, |state| {
-                        state.active_draft_id = None;
-                    });
-                    self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
-                    self.needs_initial_fit = true;
-                    self.needs_inspector_sync = true;
-                    self.set_status(format!("Opened {}", path.display()), false, cx);
+                    self.apply_loaded_flow(path.clone(), loaded.clone(), None, cx);
                 }
                 OpenEffect::NotifyStaleDoc => {
                     self.set_status(
@@ -176,6 +197,41 @@ impl FlowchartEditor {
         }
     }
 
+    fn apply_loaded_flow(
+        &mut self,
+        path: PathBuf,
+        loaded: LoadedFlow,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_draft_autosave();
+        self.close_popovers();
+        self.mode = EditorMode::Idle;
+        let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
+        self.selection.clear();
+        self.selected_lane = None;
+        self.history.reset(loaded.flow.clone());
+        self.clean_snapshot = loaded.flow;
+        self.doc_gen = self.doc_gen.wrapping_add(1);
+        self.current_file = Some(path.clone());
+        self.slots.update(&DRAFT_SLOT, |state| {
+            state.active_draft_id = None;
+        });
+        self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
+        self.needs_initial_fit = true;
+        if let Some(win) = window {
+            self.sync_inspector_inputs(win, cx);
+        } else {
+            self.needs_inspector_sync = true;
+        }
+        let status_text = if let Some(warning) = loaded.warnings.first() {
+            format!("Opened {} - {warning}", path.display())
+        } else {
+            format!("Opened {}", path.display())
+        };
+        self.set_status(status_text, false, cx);
+    }
+
     pub(super) fn save_to_current_file_sync(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(existing_path) = self.current_file.clone() else {
             return false;
@@ -184,7 +240,7 @@ impl FlowchartEditor {
         match write_flow_to_path(&flow, &existing_path) {
             Ok(()) => {
                 self.clean_snapshot = flow;
-                self.persist_active_draft();
+                self.flush_active_draft_sync();
                 self.set_status(format!("Saved {}", existing_path.display()), false, cx);
                 true
             }
@@ -198,32 +254,37 @@ impl FlowchartEditor {
     pub(super) fn action_save_json(
         &mut self,
         _: &SaveFlow,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.current_file.is_some() {
             let _ = self.save_to_current_file_sync(cx);
             return;
         }
-        self.prompt_save_as(cx);
+        self.prompt_save_as_then(None, window, cx);
     }
 
     pub(super) fn action_save_as(
         &mut self,
         _: &SaveFlowAs,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt_save_as(cx);
+        self.prompt_save_as_then(None, window, cx);
     }
 
-    fn prompt_save_as(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prompt_save_as_then(
+        &mut self,
+        after_save: Option<DiscardIntent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let flow = self.flow().clone();
-
         let effects = self.save_state.step(
             &mut self.save_seq,
             SaveEvent::Begin {
                 doc_gen: self.doc_gen,
+                after_save,
             },
         );
         let dir = self.default_dialog_dir();
@@ -234,7 +295,7 @@ impl FlowchartEditor {
             };
             let flow = flow.clone();
             let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-            cx.spawn(async move |weak, cx| {
+            cx.spawn_in(window, async move |weak, cx| {
                 let Ok(result) = rx.await else {
                     let _ = weak.update(cx, |this, _cx| {
                         let _ = this
@@ -250,7 +311,7 @@ impl FlowchartEditor {
                         }
                         match write_flow_to_path(&flow, &path) {
                             Ok(()) => {
-                                let _ = weak.update(cx, |this, cx| {
+                                let _ = weak.update_in(cx, |this, window, cx| {
                                     let effects = this.save_state.step(
                                         &mut this.save_seq,
                                         SaveEvent::Saved {
@@ -259,10 +320,22 @@ impl FlowchartEditor {
                                         },
                                     );
                                     for eff in effects {
-                                        if matches!(eff, SaveEffect::AttachCurrentFile) {
+                                        if let SaveEffect::AttachCurrentFile { after_save } = eff {
                                             this.current_file = Some(path.clone());
                                             this.clean_snapshot = flow.clone();
-                                            this.persist_active_draft();
+                                            this.flush_active_draft_sync();
+                                            this.set_status(
+                                                format!("Saved {}", path.display()),
+                                                false,
+                                                cx,
+                                            );
+                                            if let Some(intent) = after_save {
+                                                if intent == DiscardIntent::CloseWindow {
+                                                    this.discard_state.mark_allow_close();
+                                                }
+                                                this.execute_discard_intent(intent, window, cx);
+                                            }
+                                            return;
                                         }
                                     }
                                     this.set_status(format!("Saved {}", path.display()), false, cx);
@@ -310,51 +383,12 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        let flow = self.flow().clone();
-        let dir = self.default_dialog_dir();
-        let suggested = format!("{}.drawio", self.suggested_file_stem());
-        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn(async move |weak, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            match result {
-                Ok(Some(mut path)) => {
-                    if path.extension().is_none() {
-                        path.set_extension("drawio");
-                    }
-                    let xml = write_drawio(&flow);
-                    match write_file_atomic(&path, xml.as_bytes()) {
-                        Ok(()) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.set_status(
-                                    format!("Exported draw.io file to {}", path.display()),
-                                    false,
-                                    cx,
-                                );
-                            });
-                        }
-                        Err(err) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.set_status(
-                                    format!("Failed to write draw.io file: {err}"),
-                                    true,
-                                    cx,
-                                );
-                            });
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.set_status(format!("Export dialog unavailable: {err}"), true, cx);
-                    });
-                }
-            }
-        })
-        .detach();
+        self.spawn_export_prompt(
+            "drawio",
+            "draw.io file",
+            |flow| Ok(write_drawio(flow).into_bytes()),
+            cx,
+        );
     }
 
     pub(super) fn action_export_vsdx(
@@ -363,61 +397,12 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        let flow = self.flow().clone();
-        let dir = self.default_dialog_dir();
-        let suggested = format!("{}.vsdx", self.suggested_file_stem());
-        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn(async move |weak, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            match result {
-                Ok(Some(mut path)) => {
-                    if path.extension().is_none() {
-                        path.set_extension("vsdx");
-                    }
-                    match write_vsdx(&flow) {
-                        Ok(bytes) => match write_file_atomic(&path, &bytes) {
-                            Ok(()) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_status(
-                                        format!("Exported Visio file to {}", path.display()),
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            }
-                            Err(err) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_status(
-                                        format!("Failed to write Visio file: {err}"),
-                                        true,
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                        Err(err) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.set_status(
-                                    format!("Failed to build Visio archive: {err}"),
-                                    true,
-                                    cx,
-                                );
-                            });
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.set_status(format!("Export dialog unavailable: {err}"), true, cx);
-                    });
-                }
-            }
-        })
-        .detach();
+        self.spawn_export_prompt(
+            "vsdx",
+            "Visio file",
+            |flow| write_vsdx(flow).map_err(|e| format!("Failed to build Visio archive: {e}")),
+            cx,
+        );
     }
 
     pub(super) fn action_export_pdf(
@@ -426,57 +411,12 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        let flow = self.flow().clone();
-        let dir = self.default_dialog_dir();
-        let suggested = format!("{}.pdf", self.suggested_file_stem());
-        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn(async move |weak, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            match result {
-                Ok(Some(mut path)) => {
-                    if path.extension().is_none() {
-                        path.set_extension("pdf");
-                    }
-                    match write_pdf(&flow) {
-                        Ok(bytes) => match write_file_atomic(&path, &bytes) {
-                            Ok(()) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_status(
-                                        format!("Exported PDF to {}", path.display()),
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            }
-                            Err(err) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_status(
-                                        format!("Failed to write PDF file: {err}"),
-                                        true,
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                        Err(err) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.set_status(format!("Failed to render PDF: {err}"), true, cx);
-                            });
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.set_status(format!("Export dialog unavailable: {err}"), true, cx);
-                    });
-                }
-            }
-        })
-        .detach();
+        self.spawn_export_prompt(
+            "pdf",
+            "PDF",
+            |flow| write_pdf(flow).map_err(|e| format!("Failed to render PDF: {e}")),
+            cx,
+        );
     }
 
     pub(super) fn action_export_png(
@@ -485,10 +425,25 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.spawn_export_prompt(
+            "png",
+            "PNG",
+            |flow| write_png(flow).map_err(|e| format!("Failed to render PNG: {e}")),
+            cx,
+        );
+    }
+
+    fn spawn_export_prompt(
+        &mut self,
+        ext: &'static str,
+        label: &'static str,
+        encode: fn(&Flow) -> Result<Vec<u8>, String>,
+        cx: &mut Context<Self>,
+    ) {
         self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         let flow = self.flow().clone();
         let dir = self.default_dialog_dir();
-        let suggested = format!("{}.png", self.suggested_file_stem());
+        let suggested = format!("{}.{ext}", self.suggested_file_stem());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |weak, cx| {
             let Ok(result) = rx.await else {
@@ -497,14 +452,14 @@ impl FlowchartEditor {
             match result {
                 Ok(Some(mut path)) => {
                     if path.extension().is_none() {
-                        path.set_extension("png");
+                        path.set_extension(ext);
                     }
-                    match write_png(&flow) {
+                    match encode(&flow) {
                         Ok(bytes) => match write_file_atomic(&path, &bytes) {
                             Ok(()) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.set_status(
-                                        format!("Exported PNG to {}", path.display()),
+                                        format!("Exported {label} to {}", path.display()),
                                         false,
                                         cx,
                                     );
@@ -513,7 +468,7 @@ impl FlowchartEditor {
                             Err(err) => {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.set_status(
-                                        format!("Failed to write PNG file: {err}"),
+                                        format!("Failed to write {label}: {err}"),
                                         true,
                                         cx,
                                     );
@@ -522,7 +477,7 @@ impl FlowchartEditor {
                         },
                         Err(err) => {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_status(format!("Failed to render PNG: {err}"), true, cx);
+                                this.set_status(err, true, cx);
                             });
                         }
                     }

@@ -4,6 +4,7 @@
 //! All transitions here are pure and independent of GPUI so their invariants match
 //! `specs/EditorStateMachine.tla` and `specs/DocumentIo.tla` directly.
 
+mod draft_machine;
 mod io_machine;
 mod verify;
 
@@ -12,6 +13,7 @@ use std::collections::HashSet;
 use flow_core::{End, Flow, GridSlot, Point, Side, StepKind, Waypoint};
 use simpul_kernel::{Effects, Seq, Token};
 
+pub(super) use self::draft_machine::{DraftAutosaveEffect, DraftAutosaveEvent, DraftAutosaveState};
 pub(super) use self::io_machine::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DiscardEffect,
@@ -19,7 +21,7 @@ pub(super) use self::io_machine::{
     OpenFileState, PageViewMode, PaneVisibility, SaveEffect, SaveEvent, SaveFileState,
     StatusMessage, ToolbarMenu,
 };
-pub use self::verify::verify_desktop_state_machines;
+pub use self::verify::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::canvas_geom::GridDropTarget;
 
 /// Target entity currently being edited inline on the canvas.
@@ -105,6 +107,11 @@ pub(super) enum EditorMode {
         dragged: bool,
     },
     DraggingMinimap,
+    /// Dragging the status-bar zoom slider thumb to set viewport zoom smoothly.
+    DraggingZoomSlider {
+        track_left: f64,
+        track_width: f64,
+    },
     /// Dragging a vertical dashed multi-page cut line to snap it to another column boundary.
     DraggingPageBreak {
         original_col: u16,
@@ -183,6 +190,7 @@ impl EditorMode {
             | Self::MarqueeSelect { .. }
             | Self::DraggingPaletteLane { .. }
             | Self::DraggingMinimap
+            | Self::DraggingZoomSlider { .. }
             | Self::DraggingPageBreak { .. } => true,
             Self::DraggingPaletteShape { target, .. } => {
                 if target
@@ -423,6 +431,7 @@ pub(super) fn check_editor_invariants(
         | EditorMode::MarqueeSelect { .. }
         | EditorMode::DraggingPaletteLane { .. }
         | EditorMode::DraggingMinimap
+        | EditorMode::DraggingZoomSlider { .. }
         | EditorMode::DraggingPageBreak { .. } => {}
         EditorMode::DraggingPaletteShape { target, .. } => {
             if let Some(drop_target) = target

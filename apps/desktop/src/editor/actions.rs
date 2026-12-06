@@ -46,6 +46,7 @@ actions!(
         CompactGrid,
         EditSelectedStep,
         CancelAction,
+        Quit,
     ]
 );
 
@@ -113,11 +114,16 @@ impl FlowchartEditor {
         self.apply_edit_and_sync(|flow| remove_items(flow, &ids), window, cx);
     }
 
+    pub(super) fn action_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_discard_or_proceed(DiscardIntent::CloseWindow, window, cx);
+    }
+
     pub(super) fn action_new(&mut self, _: &NewFlow, window: &mut Window, cx: &mut Context<Self>) {
         self.request_discard_or_proceed(DiscardIntent::NewFlow, window, cx);
     }
 
     pub(super) fn execute_new_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_draft_autosave();
         self.close_popovers();
         self.mode = EditorMode::Idle;
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);

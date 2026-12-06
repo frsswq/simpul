@@ -13,6 +13,7 @@ on:
           - windows
           - macos-arm64
           - macos-all
+          - linux-x64
           - all
 
 permissions:
@@ -141,3 +142,79 @@ jobs:
             dist/Simpul-*-macos-x64.dmg
             dist/SHA256SUMS-macos-x64.txt
           if-no-files-found: error
+
+  build-linux-x64:
+    name: Linux (x64 .tar.gz)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'linux-x64' || inputs.target == 'all' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Linux GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libvulkan-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64-release-thin
+
+      - name: Build Simpul release binary
+        run: cargo build --locked --profile release-thin -p simpul-desktop --bin simpul
+
+      - name: Package Linux archive
+        run: bash ./scripts/package-linux.sh "target/release-thin/simpul" dist x64
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpul-linux-x64
+          retention-days: 7
+          path: |
+            dist/Simpul-*-linux-x64.tar.gz
+            dist/SHA256SUMS-linux-x64.txt
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [build-windows, build-macos-arm64, build-macos-x64, build-linux-x64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Simpul ${TAG}" \
+              --generate-notes
+          fi

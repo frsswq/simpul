@@ -112,7 +112,9 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             Some(CursorStyle::Crosshair)
         }
         EditorMode::MarqueeSelect { .. } => Some(CursorStyle::Arrow),
-        EditorMode::DraggingPageBreak { .. } => Some(CursorStyle::ResizeLeftRight),
+        EditorMode::DraggingPageBreak { .. } | EditorMode::DraggingZoomSlider { .. } => {
+            Some(CursorStyle::ResizeLeftRight)
+        }
         EditorMode::DraggingLineSegment { horizontal, .. } => Some(if *horizontal {
             CursorStyle::ResizeUpDown
         } else {

@@ -10,14 +10,17 @@ mod editor;
 mod paint;
 mod theme;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flow_core::DraftStore;
 use gpui::{
-    AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, AppContext as _, AsyncApp, Bounds, KeyBinding, Menu, MenuItem,
+    TitlebarOptions, WeakEntity, WindowBounds, WindowOptions, px, size,
 };
 use gpui_component::Root;
 use gpui_kit_assets::Assets;
@@ -32,12 +35,22 @@ fn linux_window_icon() -> Option<Arc<image::RgbaImage>> {
         .map(|decoded| Arc::new(decoded.into_rgba8()))
 }
 
-pub use crate::editor::verify_desktop_state_machines;
 use crate::editor::{
     CancelAction, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
-    FlowchartEditor, NewFlow, OpenCommandPalette, OpenFlow, PasteClipboard, Redo, SaveFlow,
-    SaveFlowAs, SelectAll, StartConnectMode, Undo, ZoomFit, ZoomIn, ZoomOut,
+    ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, NewFlow, OpenCommandPalette,
+    OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
+    StartConnectMode, ToggleLibrary, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
+pub use crate::editor::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
+
+enum OpenUrlTarget {
+    BeforeLaunch(Option<PathBuf>),
+    Attached {
+        app_cx: AsyncApp,
+        window: AnyWindowHandle,
+        view: WeakEntity<FlowchartEditor>,
+    },
+}
 
 fn bind_shortcuts(cx: &mut gpui::App) {
     cx.bind_keys([
@@ -82,9 +95,94 @@ fn bind_shortcuts(cx: &mut gpui::App) {
         KeyBinding::new("cmd-0", ZoomFit, Some("FlowchartEditor")),
         KeyBinding::new("ctrl-shift-w", ZoomFit, Some("FlowchartEditor")),
         KeyBinding::new("cmd-shift-w", ZoomFit, Some("FlowchartEditor")),
+        KeyBinding::new("ctrl-q", Quit, Some("FlowchartEditor")),
+        KeyBinding::new("cmd-q", Quit, Some("FlowchartEditor")),
         KeyBinding::new("f2", EditSelectedStep, Some("FlowchartEditor")),
         KeyBinding::new("escape", CancelAction, Some("FlowchartEditor")),
     ]);
+}
+
+fn register_app_menus(cx: &mut gpui::App) {
+    cx.set_menus([
+        Menu::new("Simpul").items([MenuItem::action("Quit Simpul", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("New Flowchart", NewFlow),
+            MenuItem::action("Open...", OpenFlow),
+            MenuItem::action("Draft Library", ToggleLibrary),
+            MenuItem::Separator,
+            MenuItem::action("Save", SaveFlow),
+            MenuItem::action("Save As...", SaveFlowAs),
+            MenuItem::Separator,
+            MenuItem::Submenu(Menu::new("Export").items([
+                MenuItem::action("Visio (.vsdx)...", ExportVsdx),
+                MenuItem::action("draw.io (.drawio)...", ExportDrawio),
+                MenuItem::Separator,
+                MenuItem::action("PDF Document (.pdf)...", ExportPdf),
+                MenuItem::action("PNG Image (.png)...", ExportPng),
+            ])),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::Separator,
+            MenuItem::action("Cut", CutSelected),
+            MenuItem::action("Copy", CopySelected),
+            MenuItem::action("Paste", PasteClipboard),
+            MenuItem::action("Duplicate", DuplicateSelected),
+            MenuItem::action("Delete", DeleteSelected),
+            MenuItem::Separator,
+            MenuItem::action("Select All", SelectAll),
+            MenuItem::action("Number Shapes", RenumberSteps),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Fit to Window", ZoomFit),
+            MenuItem::Separator,
+            MenuItem::action("Command Palette...", OpenCommandPalette),
+        ]),
+    ]);
+}
+
+fn parse_open_url(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = percent_decode_path(path_part)?;
+        Some(PathBuf::from(decoded))
+    } else if !trimmed.is_empty() {
+        Some(PathBuf::from(trimmed))
+    } else {
+        None
+    }
+}
+
+fn percent_decode_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Single explicit startup boundary for resolving the per-user drafts directory.
@@ -108,60 +206,115 @@ fn wall_clock_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Launch the native Simpul desktop window with the built-in sample flowchart.
+/// Launch the native Simpul desktop window with the built-in sample or latest draft.
 pub fn run_native() {
-    run_native_with_path(None);
+    run_native_with_options(None, false);
 }
 
 /// Launch the native Simpul desktop window, optionally opening `initial_file` on startup.
 pub fn run_native_with_path(initial_file: Option<PathBuf>) {
+    run_native_with_options(initial_file, false);
+}
+
+/// Launch the native Simpul desktop window with explicit startup options.
+pub fn run_native_with_options(initial_file: Option<PathBuf>, force_sample: bool) {
     let drafts_dir = startup_drafts_dir();
-    gpui_platform::application()
-        .with_assets(Assets)
-        .run(move |cx| {
-            cx.set_app_identity(APP_ID, "Simpul");
-            gpui_component::init(cx);
-            theme::register_ui_fonts(cx);
-            bind_shortcuts(cx);
+    let open_slot = Rc::new(RefCell::new(OpenUrlTarget::BeforeLaunch(initial_file)));
+    let open_slot_urls = Rc::clone(&open_slot);
 
-            let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);
-            #[cfg(target_os = "linux")]
-            let window_icon = linux_window_icon();
-            #[cfg(not(target_os = "linux"))]
-            let window_icon = None;
-
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Simpul".into()),
-                    ..TitlebarOptions::default()
-                }),
-                app_id: Some(APP_ID.to_owned()),
-                icon: window_icon,
-                ..WindowOptions::default()
-            };
-
-            let drafts_dir_for_window = drafts_dir.clone();
-            let initial_file_for_window = initial_file.clone();
-            if let Err(err) = cx.open_window(options, |window, cx| {
-                let view = cx.new(|cx| {
-                    FlowchartEditor::new(
-                        drafts_dir_for_window,
-                        initial_file_for_window,
-                        wall_clock_unix_secs,
-                        window,
-                        cx,
-                    )
-                });
-                let view_for_close = view.clone();
-                window.on_window_should_close(cx, move |window, cx| {
-                    view_for_close.update(cx, |editor, cx| {
-                        editor.handle_window_should_close(window, cx)
+    let app = gpui_platform::application().with_assets(Assets);
+    app.on_open_urls(move |urls| {
+        let Some(path) = urls.iter().find_map(|u| parse_open_url(u)) else {
+            return;
+        };
+        let target = open_slot_urls.borrow_mut();
+        match &*target {
+            OpenUrlTarget::BeforeLaunch(_) => {
+                drop(target);
+                *open_slot_urls.borrow_mut() = OpenUrlTarget::BeforeLaunch(Some(path));
+            }
+            OpenUrlTarget::Attached {
+                app_cx,
+                window,
+                view,
+            } => {
+                let app_cx = app_cx.clone();
+                let window = *window;
+                let view = view.clone();
+                app_cx
+                    .spawn(async move |cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            let _ = view.update(cx, |editor, cx| {
+                                editor.request_open_path(path, window, cx);
+                            });
+                        });
                     })
-                });
-                cx.new(|cx| Root::new(view, window, cx))
-            }) {
+                    .detach();
+            }
+        }
+    });
+
+    app.run(move |cx| {
+        cx.set_app_identity(APP_ID, "Simpul");
+        gpui_component::init(cx);
+        theme::register_ui_fonts(cx);
+        bind_shortcuts(cx);
+        register_app_menus(cx);
+
+        let initial_file = match &mut *open_slot.borrow_mut() {
+            OpenUrlTarget::BeforeLaunch(path) => path.take(),
+            OpenUrlTarget::Attached { .. } => None,
+        };
+
+        let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);
+        #[cfg(target_os = "linux")]
+        let window_icon = linux_window_icon();
+        #[cfg(not(target_os = "linux"))]
+        let window_icon = None;
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Simpul".into()),
+                ..TitlebarOptions::default()
+            }),
+            app_id: Some(APP_ID.to_owned()),
+            icon: window_icon,
+            ..WindowOptions::default()
+        };
+
+        let open_slot_attach = Rc::clone(&open_slot);
+        let app_cx = cx.to_async();
+        match cx.open_window(options, |window, cx| {
+            let view = cx.new(|cx| {
+                FlowchartEditor::new(
+                    drafts_dir,
+                    initial_file,
+                    force_sample,
+                    wall_clock_unix_secs,
+                    window,
+                    cx,
+                )
+            });
+            let view_for_close = view.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                view_for_close.update(cx, |editor, cx| {
+                    editor.handle_window_should_close(window, cx)
+                })
+            });
+            let weak_view = view.downgrade();
+            let handle = window.window_handle();
+            *open_slot_attach.borrow_mut() = OpenUrlTarget::Attached {
+                app_cx,
+                window: handle,
+                view: weak_view,
+            };
+            cx.new(|cx| Root::new(view, window, cx))
+        }) {
+            Ok(_) => {}
+            Err(err) => {
                 eprintln!("Failed to open Simpul window: {err}");
             }
-        });
+        }
+    });
 }

@@ -22,6 +22,7 @@ pub use self::ports::{
     reset_line_routing, reset_line_sides, reset_line_via, resolve_all_line_sides, set_line_sides,
     set_line_via,
 };
+pub(crate) use self::ports::{reconcile_line_vias, resolve_all_line_sides_with_geometry};
 use crate::model::{
     DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line, MAX_FONT_SIZE,
     MIN_FONT_SIZE, Step, StepKind, TextStyle,
@@ -226,6 +227,7 @@ pub fn place_step(flow: &Flow, kind: StepKind, slot: GridSlot) -> (Flow, Option<
     let mut out = flow.clone();
     out.steps.push(step);
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     (out, Some(id))
 }
 
@@ -287,6 +289,7 @@ pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
             break;
         }
     }
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -307,6 +310,7 @@ pub fn set_document(flow: &Flow, id: &str, document: Option<String>) -> Flow {
             break;
         }
     }
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -322,6 +326,7 @@ pub fn set_document_style(flow: &Flow, id: &str, style: DocumentStyle) -> Flow {
             break;
         }
     }
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -392,6 +397,7 @@ pub fn set_label(flow: &Flow, id: &str, label: Option<String>) -> Flow {
             break;
         }
     }
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -485,6 +491,7 @@ pub fn update_steps_kind<S: std::hash::BuildHasher>(
             }
         }
     }
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -500,6 +507,7 @@ pub fn remove_items<S: std::hash::BuildHasher>(flow: &Flow, ids: &HashSet<String
             && kept.contains(line.to.step.as_str())
     });
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -572,6 +580,7 @@ pub fn reset_page_breaks(flow: &Flow) -> Flow {
 pub fn set_layout_spacing(flow: &Flow, spacing: LayoutSpacing) -> Flow {
     let mut out = flow.clone();
     out.spacing = spacing.sanitized();
+    reconcile_line_vias(flow, &mut out);
     out
 }
 

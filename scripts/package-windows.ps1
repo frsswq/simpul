@@ -72,7 +72,48 @@ try {
     $ExeName = "simpul-$ResolvedVersion.exe"
     $ExeOut = Join-Path $ResolvedOut $ExeName
     Copy-Item -LiteralPath $BinaryPath -Destination $ExeOut -Force
-    Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $StageDir $ExeName) -Force
+
+    if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_PATH) -and (Test-Path -LiteralPath $env:WINDOWS_CERT_PFX_PATH)) {
+        $SignTool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+        if ($SignTool) {
+            & $SignTool.Source sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $env:WINDOWS_CERT_PFX_PATH /p $env:WINDOWS_CERT_PASSWORD $ExeOut
+            if ($LASTEXITCODE -ne 0) {
+                throw "Authenticode signing failed with exit code $LASTEXITCODE"
+            }
+        }
+    }
+
+    Copy-Item -LiteralPath $ExeOut -Destination (Join-Path $StageDir "simpul.exe") -Force
+
+    $InstallScript = @'
+$ErrorActionPreference = "Stop"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Simpul"
+New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+$SourceExe = Join-Path $PSScriptRoot "simpul.exe"
+$TargetExe = Join-Path $InstallDir "simpul.exe"
+Copy-Item -LiteralPath $SourceExe -Destination $TargetExe -Force
+
+# Register Start Menu shortcut
+$StartMenu = [Environment]::GetFolderPath("Programs")
+$ShortcutPath = Join-Path $StartMenu "Simpul.lnk"
+$WshShell = New-Object -ComObject WScript.Shell
+$Shortcut = $WshShell.CreateShortcut($ShortcutPath)
+$Shortcut.TargetPath = $TargetExe
+$Shortcut.WorkingDirectory = $InstallDir
+$Shortcut.Description = "Simpul Swimlane Flowchart Editor"
+$Shortcut.Save()
+
+# Register per-user Open With capability for .vsdx and .drawio (no admin required)
+$AppKey = "HKCU:\Software\Classes\Applications\simpul.exe\shell\open\command"
+New-Item -Path $AppKey -Force | Out-Null
+Set-ItemProperty -Path $AppKey -Name "(Default)" -Value "`"$TargetExe`" `"%1`""
+foreach ($Ext in @(".vsdx", ".drawio")) {
+    $OpenWithKey = "HKCU:\Software\Classes\$Ext\OpenWithList\simpul.exe"
+    New-Item -Path $OpenWithKey -Force | Out-Null
+}
+Write-Host "Installed Simpul to $TargetExe and added Start Menu shortcut + Open With registration."
+'@
+    Set-Content -LiteralPath (Join-Path $StageDir "Install-Simpul.ps1") -Value $InstallScript -Encoding UTF8
 
     $FontLicense = Join-Path $RepoRoot "apps\desktop\assets\fonts\LICENSE.txt"
     if (Test-Path -LiteralPath $FontLicense) {

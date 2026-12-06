@@ -17,28 +17,16 @@ use crate::svg_path::path_polygons;
 use super::VsdxError;
 pub use super::geometry::{Align, Margins, ShapeStyle};
 use super::geometry::{
-    RowKind, label_point_inches, padded_path, write_box_geometry, write_common_style,
-    write_connections, write_inh_box_geometry, write_inh_text_box, write_master_step_geometry,
-    write_paragraph, write_properties, write_text_block, write_text_elem, write_text_style,
-    write_user_row,
+    ConnectRecord, RowKind, label_point_inches, padded_path, write_box_geometry,
+    write_common_style, write_connections, write_connects, write_inh_box_geometry,
+    write_inh_text_box, write_master_step_geometry, write_paragraph, write_properties,
+    write_text_block, write_text_elem, write_text_style, write_user_row,
 };
 use super::package::{MasterInfo, XmlWriter, num, write_cell_num, write_cell_str};
 
 pub const SWIMLANE_LIST_GUID: &str = "{B6A5E7C1-4F3A-4E2B-8D9A-100000000001}";
 
-#[derive(Debug, Clone, Copy)]
-pub struct Glue {
-    pub sheet: usize,
-    pub row: usize,
-}
-
-struct ConnectRecord {
-    from_sheet: usize,
-    from_cell: &'static str,
-    from_part: usize,
-    to_sheet: usize,
-    to_row: usize,
-}
+pub use super::geometry::{Glue, GlueTarget};
 
 pub struct PageWriter {
     shapes_writer: XmlWriter,
@@ -615,19 +603,26 @@ impl PageWriter {
 
         let width = end.x - begin.x;
         let height = end.y - begin.y;
-        let glue_formula = |g: Glue| {
-            format!(
+        let glue_formula = |g: Glue, is_begin: bool| match g.target {
+            GlueTarget::ConnectionRow(row) => format!(
                 "PAR(PNT(Sheet.{}!Connections.X{},Sheet.{}!Connections.Y{}))",
                 g.sheet,
-                g.row + 1,
+                row + 1,
                 g.sheet,
-                g.row + 1,
-            )
+                row + 1,
+            ),
+            GlueTarget::Dynamic => {
+                if is_begin {
+                    "_WALKGLUE(BegTrigger,EndTrigger,WalkPreference)".to_owned()
+                } else {
+                    "_WALKGLUE(EndTrigger,BegTrigger,WalkPreference)".to_owned()
+                }
+            }
         };
 
         let id_s = id.to_string();
-        let from_f = glue_formula(from);
-        let to_f = glue_formula(to);
+        let from_f = glue_formula(from, true);
+        let to_f = glue_formula(to, false);
         let beg_trig = format!("_XFTRIGGER(Sheet.{}!EventXFMod)", from.sheet);
         let end_trig = format!("_XFTRIGGER(Sheet.{}!EventXFMod)", to.sheet);
         let label_at = label.map(|_| label_point_inches(&points));
@@ -715,14 +710,14 @@ impl PageWriter {
             from_cell: "BeginX",
             from_part: 9,
             to_sheet: from.sheet,
-            to_row: from.row,
+            target: from.target,
         });
         self.connects.push(ConnectRecord {
             from_sheet: id,
             from_cell: "EndX",
             from_part: 12,
             to_sheet: to.sheet,
-            to_row: to.row,
+            target: to.target,
         });
         Ok(())
     }
@@ -758,28 +753,7 @@ impl PageWriter {
                     w.get_mut().write_all(&shapes_bytes)?;
                     Ok(())
                 })?;
-                if !self.connects.is_empty() {
-                    w.create_element("Connects").write_inner_content(|w| {
-                        for rec in &self.connects {
-                            let from_s = rec.from_sheet.to_string();
-                            let from_p = rec.from_part.to_string();
-                            let to_s = rec.to_sheet.to_string();
-                            let to_cell = format!("Connections.X{}", rec.to_row + 1);
-                            let to_p = (100 + rec.to_row).to_string();
-                            w.create_element("Connect")
-                                .with_attributes([
-                                    ("FromSheet", from_s.as_str()),
-                                    ("FromCell", rec.from_cell),
-                                    ("FromPart", from_p.as_str()),
-                                    ("ToSheet", to_s.as_str()),
-                                    ("ToCell", to_cell.as_str()),
-                                    ("ToPart", to_p.as_str()),
-                                ])
-                                .write_empty()?;
-                        }
-                        Ok(())
-                    })?;
-                }
+                write_connects(w, &self.connects)?;
                 Ok(())
             })?;
         Ok(writer.into_inner().into_inner())

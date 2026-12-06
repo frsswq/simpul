@@ -55,6 +55,10 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
     let mut saw_cff_title_h = false;
     let mut lane_dividers = 0usize;
     let mut connect_count = 0usize;
+    let mut dynamic_connect_count = 0usize;
+    let mut point_connect_count = 0usize;
+    let mut step_shape_count = 0usize;
+    let mut step_conn_row_counts: Vec<usize> = Vec::new();
 
     for idx in 0..archive.len() {
         let mut entry = archive
@@ -132,8 +136,11 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
 
             let mut reader = Reader::from_str(&content);
             let mut in_property_section = false;
+            let mut in_connection_section = false;
             let mut in_cff_container = false;
             let mut shape_depth = 0usize;
+            let mut shape_is_step = false;
+            let mut shape_conn_rows = 0usize;
             loop {
                 match reader.read_event() {
                     Ok(Event::Eof) => break,
@@ -142,6 +149,8 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
                         if tag.as_ref() == b"Shape" {
                             shape_depth += 1;
                             if shape_depth == 1 {
+                                shape_is_step = false;
+                                shape_conn_rows = 0;
                                 in_cff_container = e.attributes().flatten().any(|a| {
                                     a.key.as_ref() == b"NameU"
                                         && a.normalized_value(XmlVersion::Implicit1_0)
@@ -149,12 +158,29 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
                                 });
                             }
                         } else if tag.as_ref() == b"Section" {
-                            if e.attributes().flatten().any(|a| {
-                                a.key.as_ref() == b"N"
-                                    && a.normalized_value(XmlVersion::Implicit1_0)
-                                        .is_ok_and(|v| v == "Property")
-                            }) {
-                                in_property_section = true;
+                            for attr in e.attributes().flatten() {
+                                if attr.key.as_ref() == b"N"
+                                    && let Ok(v) = attr.normalized_value(XmlVersion::Implicit1_0)
+                                {
+                                    if v == "Property" {
+                                        in_property_section = true;
+                                    } else if v == "Connection" {
+                                        in_connection_section = true;
+                                    }
+                                }
+                            }
+                        } else if tag.as_ref() == b"Row" {
+                            if in_property_section
+                                && shape_depth == 1
+                                && e.attributes().flatten().any(|a| {
+                                    a.key.as_ref() == b"N"
+                                        && a.normalized_value(XmlVersion::Implicit1_0)
+                                            .is_ok_and(|v| v == "StepId")
+                                })
+                            {
+                                shape_is_step = true;
+                            } else if in_connection_section && shape_depth == 1 {
+                                shape_conn_rows += 1;
                             }
                         } else if tag.as_ref() == b"Connect" {
                             connect_count += 1;
@@ -164,6 +190,30 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
                         let tag = e.name();
                         if tag.as_ref() == b"Connect" {
                             connect_count += 1;
+                            let mut to_cell = None;
+                            let mut to_part = None;
+                            for attr in e.attributes().flatten() {
+                                if let Ok(v) = attr.normalized_value(XmlVersion::Implicit1_0) {
+                                    if attr.key.as_ref() == b"ToCell" {
+                                        to_cell = Some(v.into_owned());
+                                    } else if attr.key.as_ref() == b"ToPart" {
+                                        to_part = Some(v.into_owned());
+                                    }
+                                }
+                            }
+                            if to_cell.as_deref() == Some("PinX") && to_part.as_deref() == Some("3")
+                            {
+                                dynamic_connect_count += 1;
+                            } else if to_cell
+                                .as_deref()
+                                .is_some_and(|c| c.starts_with("Connections.X"))
+                                && to_part
+                                    .as_deref()
+                                    .and_then(|p| p.parse::<usize>().ok())
+                                    .is_some_and(|p| (100..=103).contains(&p))
+                            {
+                                point_connect_count += 1;
+                            }
                         } else if tag.as_ref() == b"Cell" {
                             let mut cell_n = None;
                             let mut cell_v = None;
@@ -203,8 +253,13 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
                         let tag = e.name();
                         if tag.as_ref() == b"Section" {
                             in_property_section = false;
+                            in_connection_section = false;
                         } else if tag.as_ref() == b"Shape" {
                             if shape_depth == 1 {
+                                if shape_is_step {
+                                    step_shape_count += 1;
+                                    step_conn_row_counts.push(shape_conn_rows);
+                                }
                                 in_cff_container = false;
                             }
                             shape_depth = shape_depth.saturating_sub(1);
@@ -246,6 +301,28 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
         format!(
             "{label}: Connect count {connect_count} != {}",
             flow.lines.len() * 2
+        ),
+    )?;
+    check(
+        step_shape_count == flow.steps.len() && step_conn_row_counts.iter().all(|&rows| rows == 4),
+        format!(
+            "{label}: expected all {} step shapes to have 4 Connection points, got {step_conn_row_counts:?}",
+            flow.steps.len()
+        ),
+    )?;
+    let expected_dynamic: usize = flow
+        .lines
+        .iter()
+        .map(|l| {
+            usize::from(l.via.is_empty() && l.from.side.is_none())
+                + usize::from(l.via.is_empty() && l.to.side.is_none())
+        })
+        .sum();
+    let expected_point = flow.lines.len() * 2 - expected_dynamic;
+    check(
+        dynamic_connect_count == expected_dynamic && point_connect_count == expected_point,
+        format!(
+            "{label}: glue mismatch dynamic={dynamic_connect_count} (exp {expected_dynamic}) point={point_connect_count} (exp {expected_point})"
         ),
     )?;
     Ok(())

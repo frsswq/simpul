@@ -40,6 +40,9 @@ pub struct DraftRecord {
     pub flow: Flow,
 }
 
+/// Maximum number of auto-saved local drafts retained by [`DraftStore::prune_excess`].
+pub const MAX_DRAFTS: usize = 50;
+
 /// Filesystem-backed local draft library storing one JSON file per draft with atomic writes.
 #[derive(Debug, Clone)]
 pub struct DraftStore {
@@ -190,6 +193,46 @@ impl DraftStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         Ok(drafts)
+    }
+
+    /// Find an existing draft associated with `file_path` so reopening and editing the same
+    /// file updates its draft instead of creating duplicates.
+    pub fn find_draft_id_for_path(existing: &[DraftMeta], file_path: &Path) -> Option<String> {
+        let needle = file_path.to_string_lossy();
+        existing
+            .iter()
+            .find(|meta| meta.file_path.as_deref() == Some(needle.as_ref()))
+            .map(|meta| meta.id.clone())
+    }
+
+    /// Update or insert `meta` in an in-memory draft list sorted newest-first without
+    /// re-reading every draft file from disk.
+    pub fn upsert_meta(drafts: &mut Vec<DraftMeta>, meta: DraftMeta) {
+        if let Some(slot) = drafts.iter_mut().find(|d| d.id == meta.id) {
+            *slot = meta;
+        } else {
+            drafts.push(meta);
+        }
+        drafts.sort_by(|a, b| {
+            b.updated_secs
+                .cmp(&a.updated_secs)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    /// Remove the oldest drafts beyond `max_drafts`, returning the removed draft IDs.
+    pub fn prune_excess(&self, max_drafts: usize) -> Result<Vec<String>, LibraryError> {
+        let drafts = self.list_drafts()?;
+        if drafts.len() <= max_drafts {
+            return Ok(Vec::new());
+        }
+        let mut removed = Vec::new();
+        for stale in drafts.into_iter().skip(max_drafts) {
+            if self.delete_draft(&stale.id).is_ok() {
+                removed.push(stale.id);
+            }
+        }
+        Ok(removed)
     }
 
     /// Remove persisted draft `id` if it exists.

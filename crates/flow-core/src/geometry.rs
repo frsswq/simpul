@@ -3,10 +3,13 @@
 
 use std::collections::HashMap;
 
-use crate::edits::resolve_all_line_sides;
+use crate::edits::resolve_all_line_sides_with_geometry;
 use crate::logo::Logo;
 use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
-use crate::route::{OccupiedSegment, orthogonal_path, path_through, route_orthogonal_avoiding};
+use crate::route::{
+    BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, orthogonal_path, path_through,
+    route_orthogonal_avoiding, segment_hits_any_obstacle,
+};
 use crate::template::template_for;
 
 /// Canonical grid cell width matching Process/Decision/Subprocess shapes.
@@ -321,8 +324,18 @@ pub fn nearest_side_rect(rect: Rect, point: Point) -> Side {
     best.0
 }
 
-/// Compute the complete deterministic layout and routed connectors for `flow`.
-pub fn layout_flow(flow: &Flow) -> ComputedLayout {
+/// Intermediate step and obstacle geometry computed from the grid before connector routing.
+pub(crate) struct GridGeometry {
+    pub(crate) columns: Vec<ColumnBand>,
+    pub(crate) lanes: Vec<LaneLayout>,
+    pub(crate) step_rects: HashMap<String, Rect>,
+    pub(crate) obstacles: Vec<Rect>,
+    pub(crate) total_height: f64,
+}
+
+/// Compute column bands, lane heights, step bounding boxes, and obstacle rectangles (steps +
+/// document callouts) without routing connectors.
+pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     let spec = template_for(&flow.template).frame;
 
     // 1. Determine occupied columns and whether each column holds a document callout.
@@ -428,9 +441,7 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
         step_rects.insert(step.id.clone(), Rect::new(x, y, w, h));
     }
 
-    // 4. Resolve connector ports and route all connectors with obstacle avoidance.
     // Include attached document callouts as obstacles so connectors route cleanly around them.
-    let resolved_ends = resolve_all_line_sides(flow);
     let mut obstacles: Vec<Rect> = Vec::with_capacity(flow.steps.len() * 2);
     for step in &flow.steps {
         let Some(&rect) = step_rects.get(&step.id) else {
@@ -444,10 +455,121 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
             }
         }
     }
-    let mut occupied: Vec<OccupiedSegment> = Vec::new();
-    let mut line_paths: Vec<Vec<Point>> = Vec::with_capacity(flow.lines.len());
 
-    for (idx, line) in flow.lines.iter().enumerate() {
+    GridGeometry {
+        columns,
+        lanes: lanes_layout,
+        step_rects,
+        obstacles,
+        total_height: cur_y,
+    }
+}
+
+/// Deterministic connector processing order returning indices into `flow.lines`.
+///
+/// When `manual_first` is true, connectors with user-placed `via` bends sort before automatic
+/// connectors so their segments claim `occupied` tracks first. Within each group, short forward
+/// same-lane connectors sort ahead of longer cross-lane or backward rework loops, breaking ties
+/// deterministically by original `flow.lines` index.
+pub(crate) fn connector_priority_order(flow: &Flow, manual_first: bool) -> Vec<usize> {
+    let lane_index: HashMap<&str, usize> = flow
+        .lanes
+        .iter()
+        .enumerate()
+        .map(|(idx, lane)| (lane.id.as_str(), idx))
+        .collect();
+    let steps = step_by_id(flow);
+
+    let mut order: Vec<usize> = (0..flow.lines.len()).collect();
+    order.sort_by_key(|&idx| {
+        let line = &flow.lines[idx];
+        let manual_rank = if manual_first {
+            u8::from(line.via.is_empty())
+        } else {
+            0
+        };
+        match (
+            steps.get(line.from.step.as_str()),
+            steps.get(line.to.step.as_str()),
+        ) {
+            (Some(&from), Some(&to)) => {
+                let from_lane = lane_index.get(from.lane.as_str()).copied().unwrap_or(0);
+                let to_lane = lane_index.get(to.lane.as_str()).copied().unwrap_or(0);
+                let backward_rank = u8::from(to.col < from.col);
+                let lane_span = from_lane.abs_diff(to_lane);
+                let col_span = usize::from(from.col.abs_diff(to.col));
+                let track_span = usize::from(from.track.abs_diff(to.track));
+                (
+                    manual_rank,
+                    backward_rank,
+                    lane_span,
+                    col_span,
+                    track_span,
+                    idx,
+                )
+            }
+            _ => (manual_rank, 2, usize::MAX, usize::MAX, usize::MAX, idx),
+        }
+    });
+    order
+}
+
+/// True when any segment of orthogonal `path` intersects an obstacle interior (allowing endpoint
+/// segments to touch their own shape edge).
+pub(crate) fn path_hits_any_obstacle(path: &[Point], obstacles: &[Rect]) -> bool {
+    if path.len() < 2 {
+        return false;
+    }
+    let last_seg = path.len() - 2;
+    for (seg_idx, pair) in path.windows(2).enumerate() {
+        let trim_start = seg_idx == 0;
+        let trim_end = seg_idx == last_seg;
+        if segment_hits_any_obstacle(pair[0], pair[1], obstacles, trim_start, trim_end) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when any interior segment of `path` strays into the swimlane header or title header band.
+pub(crate) fn path_violates_body_bounds(path: &[Point]) -> bool {
+    if path.len() < 4 {
+        return false;
+    }
+    let last_seg = path.len() - 2;
+    for (seg_idx, pair) in path.windows(2).enumerate() {
+        if seg_idx > 0
+            && seg_idx < last_seg
+            && (pair[0].x.min(pair[1].x) < BODY_MIN_X || pair[0].y.min(pair[1].y) < BODY_MIN_Y)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Compute the complete deterministic layout and routed connectors for `flow`.
+pub fn layout_flow(flow: &Flow) -> ComputedLayout {
+    let spec = template_for(&flow.template).frame;
+    let spacing = flow.spacing;
+    let GridGeometry {
+        columns,
+        lanes: mut lanes_layout,
+        step_rects,
+        obstacles,
+        total_height: cur_y,
+    } = compute_grid_geometry(flow);
+
+    // 4. Resolve obstacle-aware connector ports and route all connectors in priority order:
+    // manual `via` bends claim `occupied` tracks first, then short forward edges before long
+    // cross-lane or backward rework loops, while preserving exact `line_paths[i]` correspondence.
+    let resolved_ends = resolve_all_line_sides_with_geometry(flow, &step_rects, &obstacles);
+    let routing_order = connector_priority_order(flow, true);
+    let mut occupied: Vec<OccupiedSegment> = Vec::new();
+    let mut line_paths: Vec<Vec<Point>> = vec![Vec::new(); flow.lines.len()];
+
+    for idx in routing_order {
+        let line = &flow.lines[idx];
         let (from_side, to_side) = resolved_ends
             .get(idx)
             .copied()
@@ -474,7 +596,7 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
                 occupied.push(seg);
             }
         }
-        line_paths.push(path);
+        line_paths[idx] = path;
     }
 
     // 5. Compute tight frame width covering all steps, document callouts, and routed paths.

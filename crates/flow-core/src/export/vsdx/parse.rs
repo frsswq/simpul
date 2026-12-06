@@ -63,13 +63,14 @@ pub(super) struct RawConnect {
 pub(super) struct ParsedPage {
     pub page_name: String,
     pub page_height_in: f64,
+    pub page_count: usize,
     pub masters: HashMap<String, MasterDefaults>,
     pub shapes: Vec<RawShape>,
     pub connects: Vec<RawConnect>,
 }
 
 pub(super) fn parse_first_page(parts: &Parts) -> Result<ParsedPage, VsdxError> {
-    let (page_name, page_height_in, page_rel_id) = read_first_page_meta(parts)?;
+    let (page_name, page_height_in, page_rel_id, page_count) = read_first_page_meta(parts)?;
     let page_path = resolve_page_path(parts, page_rel_id.as_deref());
     let page_xml = part_text(parts, &page_path)?;
 
@@ -102,16 +103,19 @@ pub(super) fn parse_first_page(parts: &Parts) -> Result<ParsedPage, VsdxError> {
     Ok(ParsedPage {
         page_name,
         page_height_in,
+        page_count: page_count.max(1),
         masters,
         shapes,
         connects,
     })
 }
 
-fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>), VsdxError> {
+fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>, usize), VsdxError> {
     let pages_xml = part_text(parts, "visio/pages/pages.xml")?;
     let mut reader = Reader::from_str(&pages_xml);
     let mut in_first_page = false;
+    let mut saw_first_page = false;
+    let mut foreground_pages = 0usize;
     let mut page_name = String::new();
     let mut height = 8.5;
     let mut rel_id = None;
@@ -119,13 +123,27 @@ fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>), 
     loop {
         match reader.read_event()? {
             Event::Eof => break,
-            Event::Start(e) if e.name().as_ref() == b"Page" && !in_first_page => {
-                in_first_page = true;
-                page_name = attr_string(&e, b"Name")
-                    .or_else(|| attr_string(&e, b"NameU"))
-                    .unwrap_or_default();
+            Event::Start(e) if e.name().as_ref() == b"Page" => {
+                let is_background = attr_string(&e, b"Background").as_deref() == Some("1");
+                if !is_background {
+                    foreground_pages += 1;
+                }
+                if !saw_first_page && !is_background {
+                    saw_first_page = true;
+                    in_first_page = true;
+                    page_name = attr_string(&e, b"Name")
+                        .or_else(|| attr_string(&e, b"NameU"))
+                        .unwrap_or_default();
+                }
             }
-            Event::End(e) if in_first_page && e.name().as_ref() == b"Page" => break,
+            Event::Empty(e) if e.name().as_ref() == b"Page" => {
+                if attr_string(&e, b"Background").as_deref() != Some("1") {
+                    foreground_pages += 1;
+                }
+            }
+            Event::End(e) if in_first_page && e.name().as_ref() == b"Page" => {
+                in_first_page = false;
+            }
             Event::Empty(e) | Event::Start(e) if in_first_page && e.name().as_ref() == b"Cell" => {
                 if attr_string(&e, b"N").as_deref() == Some("PageHeight")
                     && let Some(v) = attr_f64(&e, b"V")
@@ -142,7 +160,7 @@ fn read_first_page_meta(parts: &Parts) -> Result<(String, f64, Option<String>), 
         }
     }
 
-    Ok((page_name, height, rel_id))
+    Ok((page_name, height, rel_id, foreground_pages.max(1)))
 }
 
 fn resolve_page_path(parts: &Parts, rel_id: Option<&str>) -> String {

@@ -33,12 +33,14 @@ pub use edits::{
     step_toward, toggle_page_break, toggle_step_number, update_step_kind, update_step_number,
     update_step_text, update_steps_kind,
 };
-pub use export::drawio::{read_drawio, write_drawio};
+pub use export::drawio::{read_drawio, read_drawio_with_info, write_drawio};
 pub use export::render::{
     RenderError, write_pdf, write_pdf_paginated, write_png, write_svg, write_svg_page,
     write_svg_pages,
 };
-pub use export::vsdx::{STARTER_VSDX, VsdxError, read_vsdx, write_vsdx, write_vsdx_with_starter};
+pub use export::vsdx::{
+    STARTER_VSDX, VsdxError, read_vsdx, read_vsdx_with_info, write_vsdx, write_vsdx_with_starter,
+};
 pub use geometry::{
     BODY_PAD_LEFT, CELL_HEIGHT, CELL_WIDTH, COL_GAP, COL_GAP_WITH_DOC, ColumnBand, ComputedLayout,
     DOC_HEIGHT, DOC_STACK_DX, DOC_STACK_DY, DOC_WIDTH, Frame, LANE_PAD_BOTTOM,
@@ -50,7 +52,9 @@ pub use geometry::{
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, svg_path_with_hops};
-pub use library::{DraftMeta, DraftRecord, DraftStore, LibraryError, write_file_atomic};
+pub use library::{
+    DraftMeta, DraftRecord, DraftStore, LibraryError, MAX_DRAFTS, write_file_atomic,
+};
 pub use logo::{
     Logo, LogoError, BRAND_LOGO, decode_logo_png_base64, import_logo_bytes, logo_svg, png_dimensions,
 };
@@ -67,7 +71,10 @@ pub use pagination::{
     compute_opc_layouts, is_opc_on_right, off_page_tag, opc_gutters, page_break_columns,
     split_flow_pages,
 };
-pub use parse::{FlowError, load_flow_bytes, parse_flow_json, write_flow_json};
+pub use parse::{
+    FlowError, LoadedFlow, load_flow_bytes, load_flow_bytes_with_info, parse_flow_json,
+    write_flow_json,
+};
 pub use quantize::{RawPlacedStep, quantize_steps_to_grid};
 pub use route::{
     OccupiedSegment, STUB, orthogonal_path, path_through, route_orthogonal_avoiding, simplify,

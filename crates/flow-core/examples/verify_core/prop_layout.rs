@@ -3,15 +3,16 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    DocumentStyle, End, GridSlot, Point, Side, StepKind, add_lane, add_line, chain_step,
-    chain_step_same_lane, compact_grid, connect_toward, delete_column, document_box_rect,
-    document_stack_back_rect, end_point_rect, insert_column, insert_lane_at, layout_flow,
-    line_hops, move_lane, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
-    move_steps_by_delta, new_flow, orthogonal_path, parse_flow_json, path_through, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
-    rename_lane, renumber, reorder_lane, reset_line_sides, resolve_all_line_sides,
-    route_orthogonal_avoiding, set_line_sides, simplify, step_visual_bottom_rect,
-    step_visual_right_rect, write_flow_json,
+    DocumentStyle, End, GridSlot, LayoutSpacing, Point, Side, StepKind, Waypoint, add_lane,
+    add_line, chain_step, chain_step_same_lane, compact_grid, connect_toward, delete_column,
+    document_box_rect, document_stack_back_rect, end_point_rect, insert_column, insert_lane_at,
+    layout_flow, line_hops, move_lane, move_step_to_new_column, move_step_to_new_track,
+    move_step_to_slot, move_steps_by_delta, new_flow, orthogonal_path, parse_flow_json,
+    path_through, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
+    remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_line_sides,
+    resolve_all_line_sides, route_orthogonal_avoiding, set_document, set_label, set_layout_spacing,
+    set_line_sides, set_line_via, simplify, step_visual_bottom_rect, step_visual_right_rect,
+    write_flow_json,
 };
 
 use crate::properties::{Rng, gen_valid_flow};
@@ -415,5 +416,350 @@ pub(crate) fn prop_routing_path_through_and_simplify(rng: &mut Rng) -> Result<()
             format!("trial {trial}: simplify is not idempotent"),
         )?;
     }
+    Ok(())
+}
+
+/// Priority-ordered routing, stale manual `via` reconciliation across layout shifts,
+/// and obstacle-aware automatic port selection.
+pub(crate) fn prop_connector_priority_vias_and_ports() -> Result<(), String> {
+    let base = new_flow("sop");
+    let l0 = base.lanes[0].id.clone();
+    let l1 = base.lanes[1].id.clone();
+
+    // 1. Manual `via` connectors claim occupied tracks before earlier-inserted automatic edges,
+    // while `line_paths[i]` still corresponds 1:1 to `flow.lines[i]`.
+    let (flow, Some(step_a)) = place_step(&base, StepKind::Process, GridSlot::new(&l0, 0, 0))
+    else {
+        return Err("failed placing step_a".to_owned());
+    };
+    let (flow, Some(step_b)) = place_step(&flow, StepKind::Process, GridSlot::new(&l0, 0, 2))
+    else {
+        return Err("failed placing step_b".to_owned());
+    };
+    let (flow, Some(step_c)) = place_step(&flow, StepKind::Process, GridSlot::new(&l1, 0, 0))
+    else {
+        return Err("failed placing step_c".to_owned());
+    };
+    let (flow, Some(step_d)) = place_step(&flow, StepKind::Process, GridSlot::new(&l1, 0, 2))
+    else {
+        return Err("failed placing step_d".to_owned());
+    };
+    // Insert auto connector first (index 0), manual connector second (index 1).
+    let (flow, Some(_l_auto)) = add_line(
+        &flow,
+        End::with_side(&step_a, Side::Bottom),
+        End::with_side(&step_b, Side::Bottom),
+    ) else {
+        return Err("failed adding auto line".to_owned());
+    };
+    let (flow, Some(l_manual)) = add_line(
+        &flow,
+        End::with_side(&step_c, Side::Top),
+        End::with_side(&step_d, Side::Top),
+    ) else {
+        return Err("failed adding manual line".to_owned());
+    };
+    let prelim = layout_flow(&flow);
+    let auto_mid_y = prelim.line_paths[0][1].y;
+    let c_top = end_point_rect(
+        prelim
+            .step_rect(&step_c)
+            .ok_or_else(|| "missing rect c".to_owned())?,
+        Side::Top,
+    );
+    let d_top = end_point_rect(
+        prelim
+            .step_rect(&step_d)
+            .ok_or_else(|| "missing rect d".to_owned())?,
+        Side::Top,
+    );
+    let flow = set_line_via(
+        &flow,
+        &l_manual,
+        vec![
+            Waypoint::from_point(Point::new(c_top.x, auto_mid_y)),
+            Waypoint::from_point(Point::new(d_top.x, auto_mid_y)),
+        ],
+    );
+    let routed = layout_flow(&flow);
+    let a_rect = routed
+        .step_rect(&step_a)
+        .ok_or_else(|| "missing rect a".to_owned())?;
+    check(
+        routed.line_paths[0]
+            .first()
+            .is_some_and(|p| p.distance(end_point_rect(a_rect, Side::Bottom)) < 0.5)
+            && routed.line_paths[1]
+                .first()
+                .is_some_and(|p| p.distance(c_top) < 0.5),
+        "priority routing broke line_paths[i] <-> flow.lines[i] correspondence",
+    )?;
+    let manual_has_claimed_y = routed.line_paths[1]
+        .windows(2)
+        .any(|w| (w[0].y - auto_mid_y).abs() < 1.0 && (w[1].y - auto_mid_y).abs() < 1.0);
+    let auto_overlaps_manual = routed.line_paths[0].windows(2).any(|a_seg| {
+        routed.line_paths[1].windows(2).any(|m_seg| {
+            let a_horiz = (a_seg[0].y - a_seg[1].y).abs() < 0.5;
+            let m_horiz = (m_seg[0].y - m_seg[1].y).abs() < 0.5;
+            if a_horiz && m_horiz && (a_seg[0].y - m_seg[0].y).abs() < 1.0 {
+                let lo = a_seg[0].x.min(a_seg[1].x).max(m_seg[0].x.min(m_seg[1].x));
+                let hi = a_seg[0].x.max(a_seg[1].x).min(m_seg[0].x.max(m_seg[1].x));
+                hi - lo > 1.0
+            } else if !a_horiz && !m_horiz && (a_seg[0].x - m_seg[0].x).abs() < 1.0 {
+                let lo = a_seg[0].y.min(a_seg[1].y).max(m_seg[0].y.min(m_seg[1].y));
+                let hi = a_seg[0].y.max(a_seg[1].y).min(m_seg[0].y.max(m_seg[1].y));
+                hi - lo > 1.0
+            } else {
+                false
+            }
+        })
+    });
+    check(
+        manual_has_claimed_y && !auto_overlaps_manual,
+        format!(
+            "auto connector did not yield to manual via corridor y={auto_mid_y}: auto={:?} manual={:?}",
+            routed.line_paths[0], routed.line_paths[1]
+        ),
+    )?;
+
+    // 2. Priority routing orders short forward same-lane connectors before earlier-inserted
+    // backward rework loops while keeping index correspondence.
+    let (pf, Some(p0)) = place_step(&base, StepKind::Process, GridSlot::new(&l0, 0, 0)) else {
+        return Err("failed placing p0".to_owned());
+    };
+    let (pf, Some(p1)) = place_step(&pf, StepKind::Process, GridSlot::new(&l0, 0, 1)) else {
+        return Err("failed placing p1".to_owned());
+    };
+    let (pf, Some(p2)) = place_step(&pf, StepKind::Process, GridSlot::new(&l0, 0, 2)) else {
+        return Err("failed placing p2".to_owned());
+    };
+    // Insert backward loop FIRST, direct short forward edge SECOND.
+    let (pf, Some(_back)) = add_line(&pf, End::auto(&p2), End::auto(&p0)) else {
+        return Err("failed adding back loop".to_owned());
+    };
+    let (pf, Some(_fwd)) = add_line(&pf, End::auto(&p0), End::auto(&p1)) else {
+        return Err("failed adding forward edge".to_owned());
+    };
+    let pf_layout = layout_flow(&pf);
+    check(
+        pf_layout.line_paths[1].len() == 2,
+        format!(
+            "short forward edge should claim direct straight segment, got {:?}",
+            pf_layout.line_paths[1]
+        ),
+    )?;
+
+    // 3. Stale manual `via` reconciliation across layout/grid shifts.
+    let orig_via = flow.lines[1].via.clone();
+    let before_c = routed
+        .step_rect(&step_c)
+        .ok_or_else(|| "missing rect c".to_owned())?;
+
+    // 3a. No-op layout edit (rename_lane) preserves manual via verbatim.
+    let renamed = rename_lane(&flow, &l0, "Updated Lane".to_owned());
+    check(
+        renamed.lines[1].via == orig_via,
+        "rename_lane unexpectedly altered manual via",
+    )?;
+
+    // 3b. Upstream insert_column(0) rigidly shifts manual via by exact +dx.
+    let shifted_col = insert_column(&flow, 0);
+    let after_c = layout_flow(&shifted_col)
+        .step_rect(&step_c)
+        .ok_or_else(|| "missing shifted rect c".to_owned())?;
+    let expected_dx = (after_c.x - before_c.x).round() as i32;
+    check(
+        expected_dx > 0
+            && shifted_col.lines[1].via.len() == orig_via.len()
+            && shifted_col.lines[1].via[0].x == orig_via[0].x + expected_dx
+            && shifted_col.lines[1].via[0].y == orig_via[0].y,
+        format!(
+            "upstream insert_column did not translate via cleanly: before={orig_via:?} after={:?} dx={expected_dx}",
+            shifted_col.lines[1].via
+        ),
+    )?;
+
+    // 3c. Moving a lane whose manual `via` would intrude into the title bar (`y < BODY_MIN_Y`)
+    // clears the stale via, whereas moving a lane whose manual `via` stays in body bounds
+    // rigidly translates the via by exact `dy`.
+    let moved_lane_oob = move_lane(&flow, 1, -1);
+    check(
+        moved_lane_oob.lines[1].via.is_empty(),
+        "move_lane pushing manual via into title header failed to clear stale via",
+    )?;
+    let with_third_lane = add_lane(&flow, "Lane 3");
+    let moved_lane_down = move_lane(&with_third_lane, 1, 1);
+    let after_lane_c = layout_flow(&moved_lane_down)
+        .step_rect(&step_c)
+        .ok_or_else(|| "missing lane-moved rect c".to_owned())?;
+    let expected_dy = (after_lane_c.y - before_c.y).round() as i32;
+    check(
+        expected_dy > 0
+            && moved_lane_down.lines[1].via.len() == orig_via.len()
+            && moved_lane_down.lines[1].via[0].x == orig_via[0].x
+            && moved_lane_down.lines[1].via[0].y == orig_via[0].y + expected_dy,
+        format!(
+            "move_lane did not translate in-bounds same-lane manual via cleanly: before={orig_via:?} after={:?} dy={expected_dy}",
+            moved_lane_down.lines[1].via
+        ),
+    )?;
+
+    // 3d. Inserting column BETWEEN endpoints clears stale via.
+    let split_col = insert_column(&flow, 1);
+    check(
+        split_col.lines[1].via.is_empty(),
+        "insert_column between endpoints failed to clear stale via",
+    )?;
+
+    // 3e. Moving a connected endpoint clears stale via.
+    let moved_step = move_step_to_slot(&flow, &step_d, GridSlot::new(&l1, 0, 3));
+    check(
+        moved_step.lines[1].via.is_empty(),
+        "move_step_to_slot on endpoint failed to clear stale via",
+    )?;
+
+    // 3f. Changing layout spacing clears stale via.
+    let spaced = set_layout_spacing(
+        &flow,
+        LayoutSpacing {
+            horizontal: Some(48),
+            vertical: Some(36),
+        },
+    );
+    check(
+        spaced.lines[1].via.is_empty(),
+        "set_layout_spacing failed to clear stale via",
+    )?;
+
+    // 3g. Reordering lanes across a cross-lane manual via clears stale via.
+    let (xf, Some(xl)) = add_line(&flow, End::auto(&step_a), End::auto(&step_d)) else {
+        return Err("failed adding cross-lane line".to_owned());
+    };
+    let xf = set_line_via(
+        &xf,
+        &xl,
+        vec![Waypoint::new(300, 200), Waypoint::new(400, 200)],
+    );
+    let xf_reordered = reorder_lane(&xf, &l1, 0);
+    check(
+        xf_reordered.lines[2].via.is_empty(),
+        "reorder_lane across cross-lane manual via failed to clear stale via",
+    )?;
+
+    // 3h. Placing a new step directly onto a clean manual via path clears stale via.
+    let (cf, Some(cs1)) = place_step(&base, StepKind::Process, GridSlot::new(&l0, 0, 0)) else {
+        return Err("failed placing cs1".to_owned());
+    };
+    let (cf, Some(cs2)) = place_step(&cf, StepKind::Process, GridSlot::new(&l0, 0, 2)) else {
+        return Err("failed placing cs2".to_owned());
+    };
+    let (cf, Some(cl)) = add_line(&cf, End::auto(&cs1), End::auto(&cs2)) else {
+        return Err("failed adding cl".to_owned());
+    };
+    let cf_layout = layout_flow(&cf);
+    let mid_y = cf_layout
+        .step_rect(&cs1)
+        .ok_or_else(|| "missing cs1".to_owned())?
+        .center()
+        .y;
+    let mid_x = cf_layout.col_x(&cf, 1) + 60.0;
+    let cf = set_line_via(
+        &cf,
+        &cl,
+        vec![
+            Waypoint::from_point(Point::new(mid_x - 20.0, mid_y)),
+            Waypoint::from_point(Point::new(mid_x + 20.0, mid_y)),
+        ],
+    );
+    let (cf_blocked, _) = place_step(&cf, StepKind::Process, GridSlot::new(&l0, 0, 1));
+    check(
+        cf_blocked.lines[0].via.is_empty(),
+        "place_step onto manual via path failed to clear stale via",
+    )?;
+
+    // 4. Obstacle-aware automatic port selection avoids obstacles & document callouts while
+    // preserving Decision Yes/No conventions and explicit overrides.
+    let (of, Some(o0)) = place_step(&base, StepKind::Process, GridSlot::new(&l0, 0, 0)) else {
+        return Err("failed placing o0".to_owned());
+    };
+    let of = set_document(&of, &o0, Some("Form A".to_owned()));
+    let (of, Some(o_mid)) = place_step(&of, StepKind::Process, GridSlot::new(&l0, 0, 1)) else {
+        return Err("failed placing o_mid".to_owned());
+    };
+    let (of, Some(o2)) = place_step(&of, StepKind::Process, GridSlot::new(&l0, 0, 2)) else {
+        return Err("failed placing o2".to_owned());
+    };
+    let (of, Some(ol)) = add_line(&of, End::auto(&o0), End::auto(&o2)) else {
+        return Err("failed adding obstacle skip line".to_owned());
+    };
+    let of_layout = layout_flow(&of);
+    let of_ends = of_layout.resolved_ends[0];
+    let o0_rect = of_layout
+        .step_rect(&o0)
+        .ok_or_else(|| "missing o0 rect".to_owned())?;
+    let o2_rect = of_layout
+        .step_rect(&o2)
+        .ok_or_else(|| "missing o2 rect".to_owned())?;
+    let of_simple = orthogonal_path(
+        end_point_rect(o0_rect, of_ends.0),
+        of_ends.0,
+        end_point_rect(o2_rect, of_ends.1),
+        of_ends.1,
+        None,
+    );
+    let doc_rect = document_box_rect(o0_rect);
+    let o_mid_rect = of_layout
+        .step_rect(&o_mid)
+        .ok_or_else(|| "missing o_mid rect".to_owned())?;
+    let hits_rect = |a: Point, b: Point, r: flow_core::Rect| -> bool {
+        let min_x = a.x.min(b.x);
+        let max_x = a.x.max(b.x);
+        let min_y = a.y.min(b.y);
+        let max_y = a.y.max(b.y);
+        max_x > r.x + 1.0
+            && min_x < r.right() - 1.0
+            && max_y > r.y + 1.0
+            && min_y < r.bottom() - 1.0
+    };
+    check(
+        of_ends != (Side::Right, Side::Left)
+            && of_ends != (Side::Bottom, Side::Bottom)
+            && of_ends.1 == Side::Top
+            && !of_simple
+                .windows(2)
+                .any(|w| hits_rect(w[0], w[1], o_mid_rect) || hits_rect(w[0], w[1], doc_rect)),
+        format!(
+            "expected obstacle+callout-aware skip to avoid o_mid and doc callout via Top entry, got {of_ends:?} path={of_simple:?}"
+        ),
+    )?;
+    // Explicit override must still be honored even across an obstructed corridor.
+    let of_explicit = set_line_sides(&of, &ol, Some(Side::Right), Some(Side::Left));
+    check(
+        resolve_all_line_sides(&of_explicit)[0] == (Side::Right, Side::Left),
+        "explicit side override was not honored",
+    )?;
+
+    // Decision Yes branch with bottom-right document callout keeps Right exit (Yes convention)
+    // and chooses clean Top entry on lower-right target instead of cutting through callout.
+    let (df, Some(dec)) = place_step(&base, StepKind::Decision, GridSlot::new(&l0, 0, 0)) else {
+        return Err("failed placing decision".to_owned());
+    };
+    let df = set_document(&df, &dec, Some("Checklist".to_owned()));
+    let (df, Some(tgt)) = place_step(&df, StepKind::Process, GridSlot::new(&l1, 0, 1)) else {
+        return Err("failed placing decision target".to_owned());
+    };
+    let (df, Some(dl)) = add_line(&df, End::auto(&dec), End::auto(&tgt)) else {
+        return Err("failed adding decision line".to_owned());
+    };
+    let df = set_label(&df, &dl, Some("Yes".to_owned()));
+    let df_ends = resolve_all_line_sides(&df);
+    check(
+        df_ends[0] == (Side::Right, Side::Top),
+        format!(
+            "Decision Yes with doc callout should choose (Right, Top), got {:?}",
+            df_ends[0]
+        ),
+    )?;
+
     Ok(())
 }

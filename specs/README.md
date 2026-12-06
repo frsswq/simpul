@@ -42,8 +42,16 @@ Models the explicit editor state machines in `apps/desktop/src/editor/state/`, `
 Models concurrent async file open, Save As, and unsaved-changes discard prompts interleaved with document edits, sync saves, draft ownership, and `New` in `apps/desktop/src/editor/state/io_machine.rs`, `apps/desktop/src/editor/discard.rs`, and `apps/desktop/src/editor/io.rs`.
 
 - Bounds: `MaxGen = 3`, `MaxOpenReq = 2`, `MaxSaveReq = 2`, `MaxDiscardReq = 1`.
-- Mapped actions: `EditDoc`, `SyncSave`, `ActionNew`, `StartOpen`, `CompleteOpen`, `CancelOpen`, `StartSaveAs`, `CompleteSaveAs`, `CancelSaveAs`, `StartDiscardPrompt`, `ConfirmDiscard`, and `CancelDiscard`.
+- Mapped actions: `EditDoc`, `SyncSave`, `ActionNew`, `StartOpen`, `CompleteOpen`, `CancelOpen`, `StartSaveAs`, `CompleteSaveAs`, `CancelSaveAs`, `StartDiscardPrompt`, `ConfirmDiscard`, `ConfirmSaveAsThenProceed`, and `CancelDiscard`.
 - Invariants: `TypeOK`, `CurrentFileBelongsToCurrentDoc`, `ActiveDraftBelongsToCurrentDoc`, `NoStaleAsyncOpenOverwrite`, `NoStaleAsyncSaveOverwrite`, and `NoStaleDiscardOverwrite`.
+
+### `DraftAutosave.tla`
+
+Models the debounced background draft autosave state machine in `apps/desktop/src/editor/state/draft_machine.rs`.
+
+- Bounds: `MaxGen = 3`, `MaxToken = 4`.
+- Mapped actions: `EditAndMarkDirty`, `DebounceExpires`, `WriteFinishes`, and `CancelAutosave`.
+- Invariants: `TypeOK`, `TokenConsistency`, `NoStaleDraftWriteStarted`, and `NoStaleDraftWriteFinished`.
 
 ## How to Run
 
@@ -61,9 +69,31 @@ npx --yes everystate specs/StepPolicy.tla -config specs/StepPolicy.cfg
 npx --yes everystate specs/UndoHistory.tla -config specs/UndoHistory.cfg
 npx --yes everystate specs/EditorStateMachine.tla -config specs/EditorStateMachine.cfg
 npx --yes everystate specs/DocumentIo.tla -config specs/DocumentIo.cfg
+npx --yes everystate specs/DraftAutosave.tla -config specs/DraftAutosave.cfg
+```
+
+## Model-to-Code Trace Conformance
+
+To prevent silent drift between the TLA+ specifications and the Rust state machines, the live verifiers record real execution traces and validate them with `everystate conform`.
+
+- `crates/flow-core/examples/verify_core/conformance.rs` exercises the real `flow-core` edit, parse, step-policy, and undo-history APIs and writes `FlowDocument.jsonl`, `StepPolicy.jsonl`, and `UndoHistory.jsonl`.
+- `apps/desktop/src/editor/state/verify/conformance/` exercises the real `simpul-desktop` state machines (`EditorMode`, `HoverState`, `OpenFileState`, `SaveFileState`, `DiscardPromptState`, `DraftAutosaveState`, and `reconcile_editor_state`) and writes `EditorStateMachine.jsonl`, `DocumentIo.jsonl`, and `DraftAutosave.jsonl`.
+- `./scripts/guardrails.sh` runs both verifiers with `--traces` and checks every `specs/*.tla` specification against its recorded JSON Lines trace via `npx --yes everystate conform -noconstraints -trace <trace> <spec>.tla -config <spec>.cfg`.
+- Every `.tla` file in `specs/` must have a matching non-empty `.jsonl` trace, or guardrails fail.
+
+Run trace conformance manually:
+
+```bash
+mkdir -p /tmp/simpul-traces
+cargo run -p flow-core --example verify_core -- --traces /tmp/simpul-traces
+cargo run -p simpul-desktop --example verify_desktop -- --traces /tmp/simpul-traces
+for tla in specs/*.tla; do
+    name="$(basename "$tla" .tla)"
+    npx --yes everystate conform -noconstraints -trace "/tmp/simpul-traces/${name}.jsonl" "$tla" -config "${tla%.tla}.cfg"
+done
 ```
 
 ## Updating Specifications
 
-Whenever you change a state transition in `flow-core`, `simpul-kernel`, or `simpul-desktop`, update the corresponding `.tla` file in the same change so the formal model stays aligned with the Rust code.
-When you add a new invariant, temporarily mutate the action that enforces it to confirm that `everystate` catches the violation with exit code `12`, then restore the fix.
+Whenever you change a state transition in `flow-core`, `simpul-kernel`, or `simpul-desktop`, update the corresponding `.tla` file and its conformance recorder in the same change so the formal model stays aligned with the Rust code.
+When you add a new invariant, temporarily mutate the action that enforces it to confirm that `everystate` catches the violation with exit code `12` (model checking) or `20` (trace conformance), then restore the fix.

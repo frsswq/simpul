@@ -1,28 +1,42 @@
-//! `CommandRegistry` catalog, unified command dispatch, clipboard/duplicate/select-all
-//! actions, Visio connect shortcut, and automatic local draft persistence.
+//! `CommandRegistry` catalog, unified command dispatch, OS + in-app clipboard/duplicate/select-all
+//! actions, Visio connect shortcut, and page splitting toggles.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, DraftStore, duplicate_steps, enable_auto_page_breaks,
-    extract_clipboard, new_flow, page_break_columns, paste_clipboard, remove_items,
-    reset_layout_spacing, reset_page_breaks, split_flow_pages,
+    DEFAULT_MAX_COLS_PER_PAGE, FlowClipboard, duplicate_steps, enable_auto_page_breaks,
+    extract_clipboard, page_break_columns, paste_clipboard, remove_items, reset_layout_spacing,
+    reset_page_breaks, split_flow_pages,
 };
-use gpui::{Context, Window};
+use gpui::{ClipboardItem, Context, Window};
 use simpul_kernel::{CommandRegistry, CommandSpec};
 
 use super::FlowchartEditor;
 use super::actions::{
     CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette, OpenFlow,
-    PasteClipboard, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll, StartConnectMode,
+    PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll, StartConnectMode,
     ToggleLibrary, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use super::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, CommandPaletteState,
-    ContextMenuState, DRAFT_SLOT, EditorMode, HoverEvent, PageViewMode, ToolbarMenu,
+    ContextMenuState, EditorMode, HoverEvent, PageViewMode, ToolbarMenu,
 };
+
+const CLIPBOARD_META_PREFIX: &str = "simpul-clipboard:v1:";
+
+macro_rules! mod_key {
+    ($suffix:literal) => {{
+        #[cfg(target_os = "macos")]
+        {
+            concat!("Cmd+", $suffix)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            concat!("Ctrl+", $suffix)
+        }
+    }};
+}
 
 /// Register all Simpul commands in a [`CommandRegistry`] for the command palette and menus.
 pub(super) fn default_command_registry() -> CommandRegistry {
@@ -32,25 +46,25 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             id: "file.new",
             title: "New Flowchart",
             category: "File",
-            shortcut: Some("Ctrl+N"),
+            shortcut: Some(mod_key!("N")),
         },
         CommandSpec {
             id: "file.open",
             title: "Open Flowchart",
             category: "File",
-            shortcut: Some("Ctrl+O"),
+            shortcut: Some(mod_key!("O")),
         },
         CommandSpec {
             id: "file.save",
             title: "Save Flowchart",
             category: "File",
-            shortcut: Some("Ctrl+S"),
+            shortcut: Some(mod_key!("S")),
         },
         CommandSpec {
             id: "file.save_as",
             title: "Save Flowchart As...",
             category: "File",
-            shortcut: Some("Ctrl+Shift+S"),
+            shortcut: Some(mod_key!("Shift+S")),
         },
         CommandSpec {
             id: "file.drafts",
@@ -86,43 +100,47 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             id: "edit.undo",
             title: "Undo",
             category: "Edit",
-            shortcut: Some("Ctrl+Z"),
+            shortcut: Some(mod_key!("Z")),
         },
         CommandSpec {
             id: "edit.redo",
             title: "Redo",
             category: "Edit",
-            shortcut: Some("Ctrl+Y"),
+            shortcut: Some(if cfg!(target_os = "macos") {
+                "Cmd+Shift+Z"
+            } else {
+                "Ctrl+Y"
+            }),
         },
         CommandSpec {
             id: "edit.select_all",
             title: "Select All Shapes & Connectors",
             category: "Edit",
-            shortcut: Some("Ctrl+A"),
+            shortcut: Some(mod_key!("A")),
         },
         CommandSpec {
             id: "edit.copy",
             title: "Copy Selected Shapes",
             category: "Edit",
-            shortcut: Some("Ctrl+C"),
+            shortcut: Some(mod_key!("C")),
         },
         CommandSpec {
             id: "edit.cut",
             title: "Cut Selected Shapes",
             category: "Edit",
-            shortcut: Some("Ctrl+X"),
+            shortcut: Some(mod_key!("X")),
         },
         CommandSpec {
             id: "edit.paste",
             title: "Paste Shapes",
             category: "Edit",
-            shortcut: Some("Ctrl+V"),
+            shortcut: Some(mod_key!("V")),
         },
         CommandSpec {
             id: "edit.duplicate",
             title: "Duplicate Selected Shapes",
             category: "Edit",
-            shortcut: Some("Ctrl+D"),
+            shortcut: Some(mod_key!("D")),
         },
         CommandSpec {
             id: "edit.delete",
@@ -140,7 +158,7 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             id: "edit.connect",
             title: "Connect From Selected Shape",
             category: "Edit",
-            shortcut: Some("Ctrl+3"),
+            shortcut: Some(mod_key!("3")),
         },
         CommandSpec {
             id: "design.renumber",
@@ -188,19 +206,19 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             id: "view.zoom_in",
             title: "Zoom In",
             category: "View",
-            shortcut: Some("Ctrl+="),
+            shortcut: Some(mod_key!("=")),
         },
         CommandSpec {
             id: "view.zoom_out",
             title: "Zoom Out",
             category: "View",
-            shortcut: Some("Ctrl+-"),
+            shortcut: Some(mod_key!("-")),
         },
         CommandSpec {
             id: "view.zoom_fit",
             title: "Fit to Window",
             category: "View",
-            shortcut: Some("Ctrl+0"),
+            shortcut: Some(mod_key!("0")),
         },
         CommandSpec {
             id: "view.grid",
@@ -219,6 +237,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             title: "Toggle Shapes Pane",
             category: "View",
             shortcut: None,
+        },
+        CommandSpec {
+            id: "app.quit",
+            title: "Quit Simpul",
+            category: "File",
+            shortcut: Some(mod_key!("Q")),
         },
     ] {
         registry.register(spec);
@@ -277,6 +301,7 @@ impl FlowchartEditor {
                 self.update_chrome(|chrome| chrome.shapes_pane.toggle());
                 cx.notify();
             }
+            "app.quit" => self.action_quit(&Quit, window, cx),
             _ => {}
         }
     }
@@ -303,6 +328,39 @@ impl FlowchartEditor {
         cx.notify();
     }
 
+    fn write_clipboard_everywhere(&mut self, clip: FlowClipboard, cx: &mut Context<Self>) {
+        let plain_text = clip
+            .steps
+            .iter()
+            .map(|s| {
+                let text = s.text.trim();
+                if text.is_empty() {
+                    s.kind.label().to_owned()
+                } else {
+                    text.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Ok(json) = clip.to_json() {
+            let meta = format!("{CLIPBOARD_META_PREFIX}{json}");
+            cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(plain_text, meta));
+        }
+        self.slots.insert(&CLIPBOARD_SLOT, Some(clip));
+    }
+
+    fn read_clipboard_any(&self, cx: &Context<Self>) -> Option<FlowClipboard> {
+        if let Some(item) = cx.read_from_clipboard()
+            && let Some(meta) = item.metadata()
+            && let Some(json) = meta.strip_prefix(CLIPBOARD_META_PREFIX)
+            && let Ok(clip) = FlowClipboard::from_json(json)
+            && !clip.is_empty()
+        {
+            return Some(clip);
+        }
+        self.slots.get(&CLIPBOARD_SLOT).and_then(Clone::clone)
+    }
+
     pub(super) fn action_copy(
         &mut self,
         _: &CopySelected,
@@ -315,7 +373,7 @@ impl FlowchartEditor {
         let step_ids = self.selected_step_ids();
         if let Some(clip) = extract_clipboard(self.flow(), &step_ids) {
             let count = clip.steps.len();
-            self.slots.insert(&CLIPBOARD_SLOT, Some(clip));
+            self.write_clipboard_everywhere(clip, cx);
             self.set_status(
                 format!("Copied {count} shape{}.", if count == 1 { "" } else { "s" }),
                 false,
@@ -336,7 +394,7 @@ impl FlowchartEditor {
         let step_ids = self.selected_step_ids();
         if let Some(clip) = extract_clipboard(self.flow(), &step_ids) {
             let count = clip.steps.len();
-            self.slots.insert(&CLIPBOARD_SLOT, Some(clip));
+            self.write_clipboard_everywhere(clip, cx);
             self.selection.clear();
             self.apply_edit_and_sync(|flow| remove_items(flow, &step_ids), window, cx);
             self.set_status(
@@ -356,7 +414,7 @@ impl FlowchartEditor {
         if self.mode.is_editing() || self.is_command_palette_open() {
             return;
         }
-        let Some(clip) = self.slots.get(&CLIPBOARD_SLOT).and_then(Clone::clone) else {
+        let Some(clip) = self.read_clipboard_any(cx) else {
             return;
         };
         let (next, pasted_ids) = paste_clipboard(self.flow(), &clip, 1);
@@ -511,128 +569,6 @@ impl FlowchartEditor {
         self.update_chrome(|chrome| chrome.page_view = next);
         self.fit_view();
         cx.notify();
-    }
-
-    // --- Local draft library persistence ---
-
-    pub(super) fn refresh_draft_list(&mut self) {
-        let Some(ref store) = self.draft_store else {
-            return;
-        };
-        if let Ok(drafts) = store.list_drafts() {
-            self.slots.update(&DRAFT_SLOT, |state| {
-                state.drafts = drafts;
-            });
-        }
-    }
-
-    pub(super) fn persist_active_draft(&mut self) {
-        let Some(store) = self.draft_store.clone() else {
-            return;
-        };
-        let draft_id = self.slots.update(&DRAFT_SLOT, |state| {
-            if let Some(ref existing) = state.active_draft_id {
-                existing.clone()
-            } else {
-                let next_id = DraftStore::next_draft_id(&state.drafts);
-                state.active_draft_id = Some(next_id.clone());
-                next_id
-            }
-        });
-        let now_secs = (self.wall_clock_secs)();
-        if store
-            .save_draft(
-                &draft_id,
-                self.flow(),
-                self.current_file.as_deref(),
-                now_secs,
-            )
-            .is_ok()
-        {
-            self.refresh_draft_list();
-        }
-    }
-
-    pub(super) fn open_draft_by_id(
-        &mut self,
-        draft_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(store) = self.draft_store.clone() else {
-            return;
-        };
-        match store.load_draft(draft_id) {
-            Ok(record) => {
-                self.close_popovers();
-                self.mode = EditorMode::Idle;
-                let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-                self.selection.clear();
-                self.selected_lane = None;
-                self.history.reset(record.flow.clone());
-                self.clean_snapshot = record.flow;
-                self.doc_gen = self.doc_gen.wrapping_add(1);
-                self.current_file = record.meta.file_path.map(PathBuf::from);
-                self.slots.update(&DRAFT_SLOT, |state| {
-                    state.active_draft_id = Some(record.meta.id.clone());
-                });
-                self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
-                self.needs_initial_fit = true;
-                self.sync_inspector_inputs(window, cx);
-                self.set_status(
-                    format!("Opened draft \"{}\".", record.meta.title),
-                    false,
-                    cx,
-                );
-            }
-            Err(err) => {
-                self.set_status(format!("Could not load draft: {err}"), true, cx);
-            }
-        }
-    }
-
-    pub(super) fn create_new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_popovers();
-        self.refresh_draft_list();
-        let next_id = self.slots.update(&DRAFT_SLOT, |state| {
-            let id = DraftStore::next_draft_id(&state.drafts);
-            state.active_draft_id = Some(id.clone());
-            id
-        });
-        self.mode = EditorMode::Idle;
-        let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
-        self.selection.clear();
-        self.selected_lane = None;
-        let fresh = new_flow("sop");
-        self.history.reset(fresh.clone());
-        self.clean_snapshot = fresh;
-        self.doc_gen = self.doc_gen.wrapping_add(1);
-        self.current_file = None;
-        self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
-        self.needs_initial_fit = true;
-        self.focus_handle.focus(window, cx);
-        self.sync_inspector_inputs(window, cx);
-        let now_secs = (self.wall_clock_secs)();
-        if let Some(ref store) = self.draft_store {
-            let _ = store.save_draft(&next_id, self.flow(), None, now_secs);
-            self.refresh_draft_list();
-        }
-        self.set_status("Created a new draft flowchart.", false, cx);
-    }
-
-    pub(super) fn delete_draft_by_id(&mut self, draft_id: &str, cx: &mut Context<Self>) {
-        let Some(ref store) = self.draft_store else {
-            return;
-        };
-        if store.delete_draft(draft_id).is_ok() {
-            self.slots.update(&DRAFT_SLOT, |state| {
-                if state.active_draft_id.as_deref() == Some(draft_id) {
-                    state.active_draft_id = None;
-                }
-            });
-            self.refresh_draft_list();
-            self.set_status("Deleted draft.", false, cx);
-        }
     }
 
     pub(super) fn toggle_page_splitting(&mut self, window: &mut Window, cx: &mut Context<Self>) {

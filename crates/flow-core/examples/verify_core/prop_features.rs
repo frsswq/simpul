@@ -526,15 +526,35 @@ pub(crate) fn prop_draft_library_persistence() -> Result<(), String> {
         .map_err(|e| format!("load draft-2 failed: {e}"))?;
     check(loaded.flow == flow_b, "DraftStore round-trip flow mismatch")?;
 
-    let listed = store
+    let mut listed = store
         .list_drafts()
         .map_err(|e| format!("list_drafts failed: {e}"))?;
     check(
         listed.len() == 2
             && listed[0].id == "draft-2"
             && listed[1].id == "draft-1"
-            && DraftStore::next_draft_id(&listed) == "draft-3",
-        format!("unexpected draft listing or next_draft_id: {listed:?}"),
+            && DraftStore::next_draft_id(&listed) == "draft-3"
+            && DraftStore::find_draft_id_for_path(&listed, Path::new("/tmp/example.json"))
+                .as_deref()
+                == Some("draft-2"),
+        format!("unexpected draft listing or lookup: {listed:?}"),
+    )?;
+
+    let updated_a = store
+        .save_draft("draft-1", &flow_a, None, 3000)
+        .map_err(|e| format!("resave draft-1 failed: {e}"))?;
+    DraftStore::upsert_meta(&mut listed, updated_a);
+    check(
+        listed.len() == 2 && listed[0].id == "draft-1",
+        "DraftStore::upsert_meta did not promote updated draft to newest",
+    )?;
+
+    let pruned = store
+        .prune_excess(1)
+        .map_err(|e| format!("prune_excess failed: {e}"))?;
+    check(
+        pruned == vec!["draft-2".to_owned()],
+        format!("prune_excess(1) expected [draft-2], got {pruned:?}"),
     )?;
 
     store
@@ -544,8 +564,8 @@ pub(crate) fn prop_draft_library_persistence() -> Result<(), String> {
         .list_drafts()
         .map_err(|e| format!("list_drafts after delete failed: {e}"))?;
     check(
-        after_del.len() == 1 && after_del[0].id == "draft-2",
-        "delete_draft did not remove draft-1 cleanly",
+        after_del.is_empty(),
+        "delete_draft did not remove remaining draft-1 cleanly",
     )?;
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,4 +1,5 @@
-//! Unsaved-changes confirmation prompts for `New`, `Open`, and window close.
+//! Unsaved-changes confirmation prompts for `New`, `Open`, dropped files, draft switches,
+//! and window close.
 //!
 //! All transitions flow through [`DiscardPromptState`] so prompts never re-enter GPUI and
 //! stale answers cannot discard edits made while the prompt was open.
@@ -12,14 +13,17 @@ use super::state::{DiscardEffect, DiscardEvent, DiscardIntent};
 impl FlowchartEditor {
     /// Window-close hook registered via `Window::on_window_should_close`.
     ///
-    /// Returns `true` immediately when the document has no unsaved edits (or after the user
-    /// confirmed closing); otherwise opens an unsaved-changes prompt and blocks immediate close.
+    /// Flushes any pending debounced draft before allowing close when clean (or after
+    /// confirmation); otherwise opens an unsaved-changes prompt and blocks immediate close.
     pub(crate) fn handle_window_should_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.discard_state.allows_close() || !self.is_dirty() {
+            if self.draft_autosave.has_pending_work() {
+                self.flush_active_draft_sync();
+            }
             return true;
         }
         self.request_discard_or_proceed(DiscardIntent::CloseWindow, window, cx);
@@ -64,60 +68,40 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         let has_file = self.current_file.is_some();
-        let (message, detail) = match intent {
-            DiscardIntent::NewFlow => (
-                "Start a new flowchart without saving?",
-                if has_file {
-                    "Your current file has unsaved changes."
-                } else {
-                    "Your edits are kept in the Draft Library, but have not been saved to a file yet."
-                },
-            ),
-            DiscardIntent::OpenFlow => (
-                "Open another flowchart without saving?",
-                if has_file {
-                    "Your current file has unsaved changes."
-                } else {
-                    "Your edits are kept in the Draft Library, but have not been saved to a file yet."
-                },
-            ),
-            DiscardIntent::CloseWindow => (
-                "Close Simpul without saving?",
-                if has_file {
-                    "Your current file has unsaved changes."
-                } else {
-                    "Your edits are kept in the Draft Library, but have not been saved to a file yet."
-                },
-            ),
-        };
-
-        let rx = if has_file {
-            window.prompt(
-                PromptLevel::Warning,
-                message,
-                Some(detail),
-                &["Save", "Discard Changes", "Cancel"],
-                cx,
-            )
+        let detail = if has_file {
+            "Your current file has unsaved changes."
         } else {
-            window.prompt(
-                PromptLevel::Warning,
-                message,
-                Some(detail),
-                &["Discard Changes", "Cancel"],
-                cx,
-            )
+            "Your edits are kept in the Draft Library, but have not been saved to a file yet."
         };
+        let message = match intent {
+            DiscardIntent::NewFlow | DiscardIntent::CreateNewDraft => {
+                "Start a new flowchart without saving?"
+            }
+            DiscardIntent::OpenFlow | DiscardIntent::OpenPath(_) => {
+                "Open another flowchart without saving?"
+            }
+            DiscardIntent::OpenDraft(_) => "Switch to another draft without saving?",
+            DiscardIntent::CloseWindow => "Close Simpul without saving?",
+        };
+        let save_label = if has_file { "Save" } else { "Save As..." };
+
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            message,
+            Some(detail),
+            &[save_label, "Discard Changes", "Cancel"],
+            cx,
+        );
 
         cx.spawn_in(window, async move |weak, cx| {
             let answer = rx.await.ok();
             let _ = weak.update_in(cx, |this, window, cx| {
-                let event = match (has_file, answer) {
-                    (true, Some(0)) => DiscardEvent::ConfirmSaveAndProceed {
+                let event = match answer {
+                    Some(0) => DiscardEvent::ConfirmSaveAndProceed {
                         request_id,
                         current_doc_gen: this.doc_gen,
                     },
-                    (true, Some(1)) | (false, Some(0)) => DiscardEvent::ConfirmDiscard {
+                    Some(1) => DiscardEvent::ConfirmDiscard {
                         request_id,
                         current_doc_gen: this.doc_gen,
                     },
@@ -146,6 +130,10 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.current_file.is_none() {
+            self.prompt_save_as_then(Some(intent), window, cx);
+            return;
+        }
         if !self.save_to_current_file_sync(cx) {
             return;
         }
@@ -155,7 +143,7 @@ impl FlowchartEditor {
         self.execute_discard_intent(intent, window, cx);
     }
 
-    fn execute_discard_intent(
+    pub(super) fn execute_discard_intent(
         &mut self,
         intent: DiscardIntent,
         window: &mut Window,
@@ -164,7 +152,15 @@ impl FlowchartEditor {
         match intent {
             DiscardIntent::NewFlow => self.execute_new_flow(window, cx),
             DiscardIntent::OpenFlow => self.begin_open_flow(cx),
-            DiscardIntent::CloseWindow => window.remove_window(),
+            DiscardIntent::OpenPath(path) => self.execute_open_path(path, window, cx),
+            DiscardIntent::OpenDraft(id) => self.execute_open_draft_by_id(&id, window, cx),
+            DiscardIntent::CreateNewDraft => self.execute_create_new_draft(window, cx),
+            DiscardIntent::CloseWindow => {
+                if self.draft_autosave.has_pending_work() {
+                    self.flush_active_draft_sync();
+                }
+                window.remove_window();
+            }
         }
     }
 }

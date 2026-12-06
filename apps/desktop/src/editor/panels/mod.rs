@@ -6,7 +6,7 @@ use flow_core::{DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, split_flow_pages};
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    div, px, rgb, svg,
+    canvas, div, px, rgb, svg,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
@@ -362,6 +362,7 @@ impl FlowchartEditor {
         let zoom_pct = format!("{}%", (self.camera.zoom * 100.0).round() as i32);
         let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0);
         let thumb_left = (slider_ratio * 84.0) as f32;
+        let slider_entity = cx.entity().downgrade();
         let show_minimap = self.show_minimap();
         let page_count = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE)
             .len()
@@ -515,11 +516,49 @@ impl FlowchartEditor {
                             )
                             .child(
                                 div()
+                                    .id("status-zoom-slider")
                                     .relative()
                                     .w(px(90.0))
                                     .h(px(14.0))
+                                    .cursor_pointer()
                                     .flex()
                                     .items_center()
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Drag or click to zoom (25%-250%)")
+                                            .build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                            let track_left =
+                                                f64::from(this.zoom_slider_bounds.origin.x);
+                                            let track_width =
+                                                f64::from(this.zoom_slider_bounds.size.width)
+                                                    .max(90.0);
+                                            this.set_zoom_from_slider_x(
+                                                f64::from(event.position.x),
+                                                track_left,
+                                                track_width,
+                                            );
+                                            this.mode = EditorMode::DraggingZoomSlider {
+                                                track_left,
+                                                track_width,
+                                            };
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        canvas(
+                                            move |bounds, _window, cx| {
+                                                let _ = slider_entity.update(cx, |this, _cx| {
+                                                    this.zoom_slider_bounds = bounds;
+                                                });
+                                            },
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
                                     .child(div().w_full().h(px(2.0)).bg(rgb(SLIDER_TRACK)))
                                     .child(
                                         div()

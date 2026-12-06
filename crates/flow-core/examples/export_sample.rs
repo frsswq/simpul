@@ -7,7 +7,8 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use flow_core::{
-    parse_flow_json, sample_flow, write_drawio, write_flow_json, write_pdf, write_png, write_vsdx,
+    load_flow_bytes_with_info, parse_flow_json, sample_flow, write_drawio, write_flow_json,
+    write_pdf, write_png, write_vsdx,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -76,7 +77,96 @@ fn verify_vsdx_bytes(bytes: &[u8], expected_connects: usize) -> Result<(), Strin
     Ok(())
 }
 
+fn collect_diagram_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_diagram_files(&path, out)?;
+        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            e.eq_ignore_ascii_case("drawio")
+                || e.eq_ignore_ascii_case("vsdx")
+                || e.eq_ignore_ascii_case("json")
+        }) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn check_corpus_dir(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut files = Vec::new();
+    collect_diagram_files(dir, &mut files)?;
+    files.sort();
+    let mut ok_count = 0usize;
+    let mut warn_count = 0usize;
+    let mut vector_pdf_count = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for path in &files {
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                failures.push(format!("{}: read error: {e}", path.display()));
+                continue;
+            }
+        };
+        let loaded = match load_flow_bytes_with_info(&bytes) {
+            Ok(l) => l,
+            Err(e) => {
+                failures.push(format!("{}: load error: {e}", path.display()));
+                continue;
+            }
+        };
+        if let Err(e) = loaded.flow.check_invariants() {
+            failures.push(format!("{}: invariant error: {e}", path.display()));
+            continue;
+        }
+        if !loaded.warnings.is_empty() {
+            warn_count += 1;
+        }
+        if let Err(e) = write_vsdx(&loaded.flow) {
+            failures.push(format!("{}: write_vsdx error: {e}", path.display()));
+            continue;
+        }
+        let pdf = match write_pdf(&loaded.flow) {
+            Ok(p) => p,
+            Err(e) => {
+                failures.push(format!("{}: write_pdf error: {e}", path.display()));
+                continue;
+            }
+        };
+        if String::from_utf8_lossy(&pdf).contains("/BaseFont /Helvetica") {
+            vector_pdf_count += 1;
+        }
+        ok_count += 1;
+    }
+
+    println!(
+        "Corpus check: total={} ok={} multi_page_warnings={} vector_pdf={} failures={}",
+        files.len(),
+        ok_count,
+        warn_count,
+        vector_pdf_count,
+        failures.len()
+    );
+    for fail in &failures {
+        eprintln!("  FAIL: {fail}");
+    }
+    if !failures.is_empty() {
+        return Err(format!("{} corpus files failed", failures.len()).into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args().nth(1).as_deref() == Some("--check-dir") {
+        let dir = env::args()
+            .nth(2)
+            .map(PathBuf::from)
+            .ok_or("missing directory after --check-dir")?;
+        return check_corpus_dir(&dir);
+    }
     let out_dir = env::args()
         .nth(1)
         .map_or_else(|| PathBuf::from("."), PathBuf::from);

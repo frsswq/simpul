@@ -119,17 +119,19 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Cancel edit, connect mode, or clear selection | `Escape` |
 | Drag shape to move, swap, insert column, or insert row | Drag onto an empty cell to move, an occupied cell to swap, a column gap/edge to insert a column, or a lane's top/bottom/between-row strip to open a new row in that same lane |
 | Compact empty columns and rows | `Compact Grid` toolbar button |
-| Zoom around cursor | Mouse wheel |
+| Zoom around cursor | Mouse wheel or `Ctrl`/`Cmd` + trackpad pinch/scroll |
 | Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (`Cmd+=` / `Cmd+-` / `Cmd+0` on macOS, or `Ctrl+Shift+W` / `Cmd+Shift+W` for Fit) |
-| Pan viewport | Middle-drag or `Space` + left-drag |
+| Pan viewport | Two-finger trackpad scroll, middle-drag, or `Space` + left-drag |
+| Open file by drag-and-drop | Drag a `.vsdx`, `.drawio`, or `.json` file onto the window |
+| Quit Simpul | `Ctrl+Q` / `Cmd+Q` |
 | Multi-select steps | `Shift` + click or drag marquee box |
 | Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the mini menu (Top and Bottom arrows offer both `Next lane`/`Prev lane` and `Same lane` rows) |
 | Drag stencil onto canvas or arrow | Drag a shape from the left stencil palette onto any cell, column gap/edge, same-lane row strip, or `AutoConnect` arrow |
 
 ## Additional Capabilities
 
-- Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during PDF/SVG export and in the bottom page tab strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
-- Local draft persistence automatically saves edits into a multi-flow Draft Library (`DraftStore`) accessible from the top toolbar or Command Palette.
+- Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during vector PDF/SVG export and in the bottom page tab strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
+- Local draft persistence automatically saves edits in the background into a deduplicated, auto-pruned Draft Library (`DraftStore`) accessible from the top toolbar or Command Palette, and restores the most recent draft on launch (pass `--sample` to start with the built-in sample).
 
 ## Planned Follow-Ups
 

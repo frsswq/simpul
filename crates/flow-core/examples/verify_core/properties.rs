@@ -563,6 +563,7 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_layout::prop_random_edit_sequences_preserve_invariants(&mut rng)?;
     prop_layout::prop_u16_max_overflow_and_col_count()?;
     prop_layout::prop_routing_path_through_and_simplify(&mut rng)?;
+    prop_layout::prop_connector_priority_vias_and_ports()?;
     prop_export::prop_vsdx_export_invariants(&mut rng)?;
     prop_export::prop_roundtrip_json_drawio_vsdx_svg(&mut rng)?;
     prop_export::prop_manual_connector_routing_and_doc_obstacles()?;

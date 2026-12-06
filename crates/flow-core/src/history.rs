@@ -42,6 +42,22 @@ impl<T: Clone + PartialEq> History<T> {
         !self.future.is_empty()
     }
 
+    pub fn past(&self) -> &VecDeque<T> {
+        &self.past
+    }
+
+    pub fn future(&self) -> &[T] {
+        &self.future
+    }
+
+    pub fn last_coalesce_group(&self) -> Option<&str> {
+        self.last_coalesce.as_ref().map(|(g, _)| g.as_str())
+    }
+
+    pub fn last_coalesce_at(&self) -> Option<Instant> {
+        self.last_coalesce.as_ref().map(|(_, at)| *at)
+    }
+
     /// Verify the history invariants modeled in `specs/UndoHistory.tla`.
     pub fn check_invariants(&self) -> Result<(), String> {
         if self.past.len() > self.max_depth {

@@ -42,7 +42,7 @@ LineTo(e) == "s2"
 StepTargetModes == {"inline_editing", "move_steps", "connect", "connect_kb"}
 LaneTargetModes == {"edit_lane", "reorder_lane", "palette_shape"}
 LineTargetModes == {"edit_line", "drag_segment"}
-TargetFreeModes == {"idle", "pan", "marquee"}
+TargetFreeModes == {"idle", "pan", "marquee", "drag_zoom"}
 
 Init ==
     /\ lanes = {"l1", "l2"}
@@ -265,10 +265,10 @@ StartSegmentDrag(e) ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs starts target-free viewport gesture (Panning / MarqueeSelect)
+\* editor/pointer.rs starts target-free viewport gesture (Panning / MarqueeSelect / DraggingZoomSlider)
 StartCanvasGesture(m) ==
     /\ mode = "idle"
-    /\ m \in {"pan", "marquee"}
+    /\ m \in {"pan", "marquee", "drag_zoom"}
     /\ mode' = m
     /\ modeTarget' = None
     /\ modeLane' = None
@@ -291,9 +291,9 @@ FinishEditInteraction ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    staleGraceHide, staleOpenApplied>>
 
-\* editor/pointer.rs completes pan / marquee without mutating the document
+\* editor/pointer.rs completes pan / marquee / zoom slider without mutating the document
 FinishCanvasGesture ==
-    /\ mode \in {"pan", "marquee"}
+    /\ mode \in {"pan", "marquee", "drag_zoom"}
     /\ mode' = "idle"
     /\ modeTarget' = None
     /\ modeLane' = None
@@ -528,7 +528,7 @@ Next ==
     \/ \E m \in {"reorder_lane", "palette_shape"}, l \in LaneIds : StartLaneInteraction(m, l)
     \/ \E e \in LineIds, s \in StepIds : StartReconnectInteraction(e, s)
     \/ \E e \in LineIds : StartSegmentDrag(e)
-    \/ \E m \in {"pan", "marquee"} : StartCanvasGesture(m)
+    \/ \E m \in {"pan", "marquee", "drag_zoom"} : StartCanvasGesture(m)
     \/ FinishEditInteraction
     \/ FinishCanvasGesture
     \/ \E s \in StepIds : HoverEnterStep(s)

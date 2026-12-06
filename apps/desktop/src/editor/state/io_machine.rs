@@ -4,6 +4,7 @@
 //! matching `specs/DocumentIo.tla` and `specs/EditorStateMachine.tla`.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use flow_core::{DraftMeta, FlowClipboard, Point};
 use simpul_kernel::{Effects, Seq, Slot, Token};
@@ -250,21 +251,23 @@ impl OpenFileState {
 
 /// Async Save As state machine fenced by `(Token, doc_gen)` so a stale Save As completion
 /// never attaches an old document's path to a newer document (`specs/DocumentIo.tla`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::editor) enum SaveFileState {
     #[default]
     Idle,
     Pending {
         request_id: Token,
         doc_gen: u64,
+        after_save: Option<DiscardIntent>,
     },
 }
 
 /// Input events for [`SaveFileState::step`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::editor) enum SaveEvent {
     Begin {
         doc_gen: u64,
+        after_save: Option<DiscardIntent>,
     },
     Saved {
         request_id: Token,
@@ -276,10 +279,10 @@ pub(in crate::editor) enum SaveEvent {
 }
 
 /// Effects emitted by [`SaveFileState::step`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::editor) enum SaveEffect {
     PromptForPath(Token),
-    AttachCurrentFile,
+    AttachCurrentFile { after_save: Option<DiscardIntent> },
 }
 
 impl SaveFileState {
@@ -289,33 +292,40 @@ impl SaveFileState {
         event: SaveEvent,
     ) -> Effects<SaveEffect> {
         match event {
-            SaveEvent::Begin { doc_gen } => {
+            SaveEvent::Begin {
+                doc_gen,
+                after_save,
+            } => {
                 let request_id = seq.issue();
                 *self = Self::Pending {
                     request_id,
                     doc_gen,
+                    after_save,
                 };
                 Effects::one(SaveEffect::PromptForPath(request_id))
             }
             SaveEvent::Saved {
                 request_id,
                 current_doc_gen,
-            } => match *self {
+            } => match std::mem::take(self) {
                 Self::Pending {
                     request_id: active_id,
                     doc_gen: expected_gen,
+                    after_save,
                 } if active_id == request_id => {
-                    *self = Self::Idle;
                     if expected_gen == current_doc_gen {
-                        Effects::one(SaveEffect::AttachCurrentFile)
+                        Effects::one(SaveEffect::AttachCurrentFile { after_save })
                     } else {
                         Effects::none()
                     }
                 }
-                Self::Idle | Self::Pending { .. } => Effects::none(),
+                other => {
+                    *self = other;
+                    Effects::none()
+                }
             },
             SaveEvent::Finished { request_id } => {
-                if matches!(*self, Self::Pending { request_id: active_id, .. } if active_id == request_id)
+                if matches!(self, Self::Pending { request_id: active_id, .. } if *active_id == request_id)
                 {
                     *self = Self::Idle;
                 }
@@ -326,16 +336,19 @@ impl SaveFileState {
 }
 
 /// Destructive document transition that requires confirmation when unsaved edits exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::editor) enum DiscardIntent {
     NewFlow,
     OpenFlow,
+    OpenPath(PathBuf),
+    OpenDraft(String),
+    CreateNewDraft,
     CloseWindow,
 }
 
 /// Explicit state machine preventing re-entrant GPUI confirmation prompts and fencing
 /// async prompt answers by monotonic [`Token`] and `doc_gen` (`specs/DocumentIo.tla`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::editor) enum DiscardPromptState {
     #[default]
     Idle,
@@ -349,7 +362,7 @@ pub(in crate::editor) enum DiscardPromptState {
 }
 
 /// Input events for [`DiscardPromptState::step`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::editor) enum DiscardEvent {
     Request {
         intent: DiscardIntent,
@@ -370,7 +383,7 @@ pub(in crate::editor) enum DiscardEvent {
 }
 
 /// Effects emitted by [`DiscardPromptState::step`] for the UI host to carry out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::editor) enum DiscardEffect {
     ShowPrompt {
         request_id: Token,
@@ -381,7 +394,7 @@ pub(in crate::editor) enum DiscardEffect {
 }
 
 impl DiscardPromptState {
-    pub(in crate::editor) const fn allows_close(self) -> bool {
+    pub(in crate::editor) const fn allows_close(&self) -> bool {
         matches!(self, Self::AllowClose)
     }
 
@@ -399,7 +412,7 @@ impl DiscardPromptState {
                 intent,
                 doc_gen,
                 is_dirty,
-            } => match *self {
+            } => match self {
                 Self::Idle if !is_dirty => {
                     if intent == DiscardIntent::CloseWindow {
                         *self = Self::AllowClose;
@@ -411,7 +424,7 @@ impl DiscardPromptState {
                     *self = Self::Prompting {
                         request_id,
                         doc_gen,
-                        intent,
+                        intent: intent.clone(),
                     };
                     Effects::one(DiscardEffect::ShowPrompt { request_id, intent })
                 }
@@ -420,7 +433,7 @@ impl DiscardPromptState {
             DiscardEvent::ConfirmDiscard {
                 request_id,
                 current_doc_gen,
-            } => match *self {
+            } => match std::mem::take(self) {
                 Self::Prompting {
                     request_id: active_id,
                     doc_gen: expected_gen,
@@ -438,12 +451,15 @@ impl DiscardPromptState {
                         Effects::none()
                     }
                 }
-                Self::Idle | Self::Prompting { .. } | Self::AllowClose => Effects::none(),
+                other => {
+                    *self = other;
+                    Effects::none()
+                }
             },
             DiscardEvent::ConfirmSaveAndProceed {
                 request_id,
                 current_doc_gen,
-            } => match *self {
+            } => match std::mem::take(self) {
                 Self::Prompting {
                     request_id: active_id,
                     doc_gen: expected_gen,
@@ -456,15 +472,18 @@ impl DiscardPromptState {
                         Effects::none()
                     }
                 }
-                Self::Idle | Self::Prompting { .. } | Self::AllowClose => Effects::none(),
+                other => {
+                    *self = other;
+                    Effects::none()
+                }
             },
             DiscardEvent::Cancel { request_id } => {
                 if matches!(
-                    *self,
+                    self,
                     Self::Prompting {
                         request_id: active_id,
                         ..
-                    } if active_id == request_id
+                    } if *active_id == request_id
                 ) {
                     *self = Self::Idle;
                 }

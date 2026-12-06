@@ -160,6 +160,15 @@ impl FlowchartEditor {
                 self.pan_to_minimap_screen(event.position);
                 cx.notify();
             }
+            EditorMode::DraggingZoomSlider {
+                track_left,
+                track_width,
+            } => {
+                let left = *track_left;
+                let width = *track_width;
+                self.set_zoom_from_slider_x(f64::from(event.position.x), left, width);
+                cx.notify();
+            }
             EditorMode::DraggingPageBreak { target_col, .. } => {
                 if let Some(next_col) = nearest_page_break_column(&layout, world_pt.x)
                     && *target_col != next_col
@@ -205,7 +214,8 @@ impl FlowchartEditor {
             | EditorMode::InlineEditing { .. }
             | EditorMode::ConnectingFromStep { .. }
             | EditorMode::Panning { .. }
-            | EditorMode::DraggingMinimap => {}
+            | EditorMode::DraggingMinimap
+            | EditorMode::DraggingZoomSlider { .. } => {}
             EditorMode::DraggingPageBreak {
                 original_col,
                 target_col,
@@ -548,6 +558,26 @@ impl FlowchartEditor {
         None
     }
 
+    pub(in crate::editor) fn set_zoom_from_slider_x(
+        &mut self,
+        screen_x: f64,
+        track_left: f64,
+        track_width: f64,
+    ) {
+        if track_width <= 1.0 {
+            return;
+        }
+        let ratio = ((screen_x - track_left) / track_width).clamp(0.0, 1.0);
+        let target_zoom = 0.25 + ratio * 2.25;
+        let center = Point::new(
+            f64::from(self.canvas_bounds.size.width) / 2.0,
+            f64::from(self.canvas_bounds.size.height) / 2.0,
+        );
+        if self.camera.zoom > 0.0 {
+            self.camera.zoom_at(center, target_zoom / self.camera.zoom);
+        }
+    }
+
     pub(in crate::editor) fn on_canvas_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
@@ -555,15 +585,38 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         let local = self.screen_to_local(event.position);
-        let delta_px = match event.delta {
-            ScrollDelta::Lines(lines) => lines.y * 36.0,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
-        };
-        if delta_px.abs() < 0.01 {
-            return;
+        let zoom_modifier = event.modifiers.control || event.modifiers.platform;
+        match event.delta {
+            ScrollDelta::Pixels(pixels) => {
+                let dx = f64::from(pixels.x);
+                let dy = f64::from(pixels.y);
+                if dx.abs() < 0.01 && dy.abs() < 0.01 {
+                    return;
+                }
+                if zoom_modifier {
+                    // Pinch-to-zoom or Ctrl/Cmd + trackpad: smooth exponential zoom around cursor.
+                    let factor = (dy.clamp(-120.0, 120.0) * 0.006).exp();
+                    self.camera.zoom_at(local, factor);
+                } else {
+                    // Two-finger trackpad scroll pans the canvas smoothly in both axes.
+                    self.camera.pan(dx, dy);
+                }
+            }
+            ScrollDelta::Lines(lines) => {
+                let lx = f64::from(lines.x);
+                let ly = f64::from(lines.y);
+                if lx.abs() < 0.001 && ly.abs() < 0.001 {
+                    return;
+                }
+                if event.modifiers.shift && !zoom_modifier {
+                    self.camera.pan(ly * 48.0 + lx * 48.0, 0.0);
+                } else {
+                    // Discrete mouse wheel zooms smoothly scaled by notch count.
+                    let factor = 1.12_f64.powf(ly.clamp(-4.0, 4.0));
+                    self.camera.zoom_at(local, factor);
+                }
+            }
         }
-        let factor = if delta_px > 0.0 { 1.12 } else { 1.0 / 1.12 };
-        self.camera.zoom_at(local, factor);
         cx.notify();
     }
 

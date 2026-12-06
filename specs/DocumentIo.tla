@@ -18,6 +18,7 @@ VARIABLES
     activeSaveReq,
     activeSaveGen,
     activeSaveDoc,
+    activeSaveAfterProceed,
     nextSaveReq,
     pendingSaves,
     discardState,
@@ -31,7 +32,7 @@ VARIABLES
 
 vars == <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
           openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-          saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+          saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
           discardState, activeDiscardReq, activeDiscardGen, nextDiscardReq, pendingDiscards,
           staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
@@ -52,6 +53,7 @@ Init ==
     /\ activeSaveReq = 0
     /\ activeSaveGen = 0
     /\ activeSaveDoc = None
+    /\ activeSaveAfterProceed = FALSE
     /\ nextSaveReq = 0
     /\ pendingSaves = {}
     /\ discardState = "idle"
@@ -70,7 +72,7 @@ EditDoc ==
     /\ activeDraftDoc' = docId
     /\ UNCHANGED <<docId, currentFileDoc,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                   saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                   saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                    discardState, activeDiscardReq, activeDiscardGen, nextDiscardReq, pendingDiscards,
                    staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
@@ -81,7 +83,7 @@ SyncSave ==
     /\ activeDraftDoc' = docId
     /\ UNCHANGED <<docId, docGen, currentFileDoc,
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                   saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                   saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                    discardState, activeDiscardReq, activeDiscardGen, nextDiscardReq, pendingDiscards,
                    staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
@@ -93,7 +95,7 @@ ActionNew ==
     /\ currentFileDoc' = None
     /\ activeDraftDoc' = None
     /\ UNCHANGED <<openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                   saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                   saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                    discardState, activeDiscardReq, activeDiscardGen, nextDiscardReq, pendingDiscards,
                    staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
@@ -106,7 +108,7 @@ StartOpen ==
        /\ activeOpenGen' = docGen
        /\ pendingOpens' = pendingOpens \cup {<<req, docGen>>}
        /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
-                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                       discardState, activeDiscardReq, activeDiscardGen, nextDiscardReq, pendingDiscards,
                       staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
@@ -132,7 +134,7 @@ CompleteOpen(pair) ==
           ELSE
               UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
                           openState, activeOpenReq, activeOpenGen, staleOpenApplied>>
-       /\ UNCHANGED <<nextOpenReq, saveState, activeSaveReq, activeSaveGen, activeSaveDoc,
+       /\ UNCHANGED <<nextOpenReq, saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed,
                       nextSaveReq, pendingSaves, discardState, activeDiscardReq, activeDiscardGen,
                       nextDiscardReq, pendingDiscards, staleSaveApplied, staleDiscardApplied>>
 
@@ -147,7 +149,7 @@ CancelOpen(pair) ==
           ELSE
               UNCHANGED <<openState, activeOpenReq, activeOpenGen>>
        /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc, nextOpenReq,
-                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                       discardState, activeDiscardReq, activeDiscardGen, nextDiscardReq, pendingDiscards,
                       staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
@@ -159,6 +161,7 @@ StartSaveAs ==
        /\ activeSaveReq' = req
        /\ activeSaveGen' = docGen
        /\ activeSaveDoc' = docId
+       /\ activeSaveAfterProceed' = FALSE
        /\ pendingSaves' = pendingSaves \cup {<<req, docGen, docId>>}
        /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
@@ -177,17 +180,26 @@ CompleteSaveAs(triple) ==
               /\ activeSaveReq' = 0
               /\ activeSaveGen' = 0
               /\ activeSaveDoc' = None
+              /\ activeSaveAfterProceed' = FALSE
               /\ IF activeSaveGen = docGen THEN
-                     /\ currentFileDoc' = capturedDoc
-                     /\ dirty' = FALSE
-                     /\ activeDraftDoc' = docId
+                     /\ IF activeSaveAfterProceed THEN
+                            /\ docId' = docId + 1
+                            /\ docGen' = docGen + 1
+                            /\ currentFileDoc' = None
+                            /\ dirty' = FALSE
+                            /\ activeDraftDoc' = None
+                        ELSE
+                            /\ UNCHANGED <<docId, docGen>>
+                            /\ currentFileDoc' = capturedDoc
+                            /\ dirty' = FALSE
+                            /\ activeDraftDoc' = docId
                      /\ staleSaveApplied' = (staleSaveApplied \/ (capturedDoc /= docId) \/ (capturedGen < docGen) \/ (req < nextSaveReq))
                  ELSE
-                     UNCHANGED <<currentFileDoc, dirty, activeDraftDoc, staleSaveApplied>>
+                     UNCHANGED <<docId, docGen, currentFileDoc, dirty, activeDraftDoc, staleSaveApplied>>
           ELSE
-              UNCHANGED <<currentFileDoc, dirty, activeDraftDoc, saveState, activeSaveReq,
-                          activeSaveGen, activeSaveDoc, staleSaveApplied>>
-       /\ UNCHANGED <<docId, docGen, openState, activeOpenReq, activeOpenGen,
+              UNCHANGED <<docId, docGen, currentFileDoc, dirty, activeDraftDoc, saveState, activeSaveReq,
+                          activeSaveGen, activeSaveDoc, activeSaveAfterProceed, staleSaveApplied>>
+       /\ UNCHANGED <<openState, activeOpenReq, activeOpenGen,
                       nextOpenReq, pendingOpens, nextSaveReq, discardState, activeDiscardReq,
                       activeDiscardGen, nextDiscardReq, pendingDiscards, staleOpenApplied,
                       staleDiscardApplied>>
@@ -201,8 +213,9 @@ CancelSaveAs(triple) ==
               /\ activeSaveReq' = 0
               /\ activeSaveGen' = 0
               /\ activeSaveDoc' = None
+              /\ activeSaveAfterProceed' = FALSE
           ELSE
-              UNCHANGED <<saveState, activeSaveReq, activeSaveGen, activeSaveDoc>>
+              UNCHANGED <<saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed>>
        /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       nextSaveReq, discardState, activeDiscardReq, activeDiscardGen,
@@ -221,7 +234,7 @@ StartDiscardPrompt ==
        /\ pendingDiscards' = pendingDiscards \cup {<<req, docGen>>}
        /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                       staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
 ConfirmDiscard(pair) ==
@@ -247,7 +260,40 @@ ConfirmDiscard(pair) ==
               UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
                           discardState, activeDiscardReq, activeDiscardGen, staleDiscardApplied>>
        /\ UNCHANGED <<openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
+                      nextDiscardReq, staleOpenApplied, staleSaveApplied>>
+
+\* Untitled document "Save As..." chosen in discard prompt spawns Save As with after_save continuation
+ConfirmSaveAsThenProceed(pair) ==
+    /\ pair \in pendingDiscards
+    /\ currentFileDoc = None
+    /\ LET req == pair[1]
+           capturedGen == pair[2]
+       IN
+       /\ pendingDiscards' = pendingDiscards \ {pair}
+       /\ IF discardState = "prompting" /\ activeDiscardReq = req THEN
+              /\ discardState' = "idle"
+              /\ activeDiscardReq' = 0
+              /\ activeDiscardGen' = 0
+              /\ IF activeDiscardGen = docGen THEN
+                     LET sreq == nextSaveReq + 1 IN
+                     /\ nextSaveReq' = sreq
+                     /\ saveState' = "pending"
+                     /\ activeSaveReq' = sreq
+                     /\ activeSaveGen' = docGen
+                     /\ activeSaveDoc' = docId
+                     /\ activeSaveAfterProceed' = TRUE
+                     /\ pendingSaves' = pendingSaves \cup {<<sreq, docGen, docId>>}
+                     /\ staleDiscardApplied' = (staleDiscardApplied \/ (capturedGen < docGen) \/ (req < nextDiscardReq))
+                 ELSE
+                     UNCHANGED <<saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed,
+                                 nextSaveReq, pendingSaves, staleDiscardApplied>>
+          ELSE
+              UNCHANGED <<discardState, activeDiscardReq, activeDiscardGen,
+                          saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed,
+                          nextSaveReq, pendingSaves, staleDiscardApplied>>
+       /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
+                      openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                       nextDiscardReq, staleOpenApplied, staleSaveApplied>>
 
 CancelDiscard(pair) ==
@@ -262,7 +308,7 @@ CancelDiscard(pair) ==
               UNCHANGED <<discardState, activeDiscardReq, activeDiscardGen>>
        /\ UNCHANGED <<docId, docGen, dirty, currentFileDoc, activeDraftDoc,
                       openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
-                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, nextSaveReq, pendingSaves,
+                      saveState, activeSaveReq, activeSaveGen, activeSaveDoc, activeSaveAfterProceed, nextSaveReq, pendingSaves,
                       nextDiscardReq, staleOpenApplied, staleSaveApplied, staleDiscardApplied>>
 
 Next ==
@@ -277,6 +323,7 @@ Next ==
     \/ \E t \in pendingSaves : CancelSaveAs(t)
     \/ StartDiscardPrompt
     \/ \E d \in pendingDiscards : ConfirmDiscard(d)
+    \/ \E d \in pendingDiscards : ConfirmSaveAsThenProceed(d)
     \/ \E d \in pendingDiscards : CancelDiscard(d)
 
 Spec == Init /\ [][Next]_vars
@@ -293,6 +340,7 @@ TypeOK ==
     /\ dirty \in BOOLEAN
     /\ openState \in {"idle", "pending"}
     /\ saveState \in {"idle", "pending"}
+    /\ activeSaveAfterProceed \in BOOLEAN
     /\ discardState \in {"idle", "prompting"}
     /\ staleOpenApplied \in BOOLEAN
     /\ staleSaveApplied \in BOOLEAN

@@ -2,6 +2,7 @@
 //! grid layout edits, legacy quantization, undo history coalescing, and SVG logo parsing.
 
 mod artifacts;
+mod conformance;
 mod prop_export;
 mod prop_features;
 mod prop_layout;
@@ -17,13 +18,13 @@ use flow_core::{
     DocumentStyle, End, GridSlot, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind,
     add_lane, add_line, chain_step, chain_step_same_lane, compact_grid, connect_toward,
     delete_column, document_box_rect, insert_column, insert_lane_at, layout_flow, line_hops,
-    load_flow_bytes, move_lane, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
-    move_steps_by_delta, new_flow, parse_flow_json, path_through, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
-    renumber, reorder_lane, reset_line_sides, route_orthogonal_avoiding, sample_flow, set_document,
-    set_document_style, set_line_sides, shows_number, simplify, step_at_slot,
-    step_visual_bottom_rect, svg_path_with_hops, toggle_step_number, update_step_kind,
-    write_drawio, write_pdf, write_png, write_svg, write_vsdx,
+    load_flow_bytes, load_flow_bytes_with_info, move_lane, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, parse_flow_json,
+    path_through, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
+    remove_items, remove_lane, renumber, reorder_lane, reset_line_sides, route_orthogonal_avoiding,
+    sample_flow, set_document, set_document_style, set_line_sides, shows_number, simplify,
+    step_at_slot, step_visual_bottom_rect, svg_path_with_hops, toggle_step_number,
+    update_step_kind, update_step_text, write_drawio, write_pdf, write_png, write_svg, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -530,11 +531,44 @@ fn verify_edits_and_history() -> Result<(), String> {
         "write_png did not produce a valid non-empty PNG",
     )?;
     let pdf_bytes = write_pdf(&sample).map_err(|e| format!("write_pdf failed: {e}"))?;
+    let pdf_ascii = String::from_utf8_lossy(&pdf_bytes);
     check(
         pdf_bytes.starts_with(b"%PDF-1.4\n")
             && pdf_bytes.windows(5).rev().any(|window| window == b"%%EOF")
-            && pdf_bytes.len() > 2048,
-        "write_pdf did not produce a valid PDF 1.4 document",
+            && pdf_ascii.contains("/BaseFont /Helvetica")
+            && pdf_ascii.contains("/Encoding /WinAnsiEncoding")
+            && pdf_bytes.len() > 1024,
+        "write_pdf did not produce a valid vector PDF 1.4 document",
+    )?;
+    // Non-WinAnsi Unicode text must fall back cleanly to rasterized PDF 1.4 without failing.
+    let unicode_flow = update_step_text(&sample, &sample.steps[1].id, "承認プロセス ✓".to_owned());
+    let unicode_pdf =
+        write_pdf(&unicode_flow).map_err(|e| format!("write_pdf(unicode) failed: {e}"))?;
+    check(
+        unicode_pdf.starts_with(b"%PDF-1.4\n")
+            && unicode_pdf
+                .windows(5)
+                .rev()
+                .any(|window| window == b"%%EOF")
+            && String::from_utf8_lossy(&unicode_pdf).contains("/Subtype /Image"),
+        "write_pdf did not fall back to raster PDF for non-WinAnsi Unicode",
+    )?;
+
+    // Multi-page draw.io import must preserve page 1 and report source_pages > 1 with a warning.
+    let multi_drawio = drawio_xml.replace(
+        "</mxfile>",
+        r#"<diagram id="page-2" name="Page-2"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>"#,
+    );
+    let loaded_multi = load_flow_bytes_with_info(multi_drawio.as_bytes())
+        .map_err(|e| format!("load_flow_bytes_with_info(multi-page) failed: {e}"))?;
+    check(
+        loaded_multi.flow == sample
+            && loaded_multi.source_pages == 2
+            && !loaded_multi.warnings.is_empty(),
+        format!(
+            "multi-page draw.io import did not report warning: pages={} warnings={:?}",
+            loaded_multi.source_pages, loaded_multi.warnings
+        ),
     )?;
 
     let reordered = move_lane(&with_lane, 0, 1);
@@ -619,11 +653,29 @@ fn verify_edits_and_history() -> Result<(), String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let out_dir = env::args().nth(1).map(PathBuf::from);
+    let mut out_dir: Option<PathBuf> = None;
+    let mut traces_dir: Option<PathBuf> = None;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--traces" {
+            let dir = args
+                .next()
+                .ok_or_else(|| "missing directory argument after --traces".to_owned())?;
+            traces_dir = Some(PathBuf::from(dir));
+        } else if out_dir.is_none() {
+            out_dir = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!("unexpected argument: {arg}").into());
+        }
+    }
+
     artifacts::verify_exports_and_parse(out_dir.as_deref())?;
     verify_routing_and_hops()?;
     verify_edits_and_history()?;
     properties::run_all_properties()?;
+    if let Some(dir) = traces_dir.as_deref() {
+        conformance::write_core_traces(dir)?;
+    }
     println!("All flow-core live verification and property checks PASSED.");
     Ok(())
 }

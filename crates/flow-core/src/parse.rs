@@ -320,18 +320,50 @@ pub fn write_flow_json(flow: &Flow) -> Result<String, FlowError> {
     Ok(serde_json::to_string_pretty(flow)?)
 }
 
+/// Validated `Flow` loaded from `.vsdx`, `.drawio`, or `.json`, along with source page metadata
+/// and any non-fatal import warnings (such as multi-page files where only page 1 was imported).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedFlow {
+    pub flow: Flow,
+    pub source_pages: usize,
+    pub warnings: Vec<String>,
+}
+
+impl LoadedFlow {
+    pub fn from_pages(flow: Flow, source_pages: usize) -> Self {
+        let pages = source_pages.max(1);
+        let mut warnings = Vec::new();
+        if pages > 1 {
+            warnings.push(format!(
+                "Opened page 1 of {pages}; additional pages were not imported."
+            ));
+        }
+        Self {
+            flow,
+            source_pages: pages,
+            warnings,
+        }
+    }
+}
+
 /// Load a Simpul flowchart from `.vsdx` (default native Visio archive), `.drawio` XML,
 /// or `.json` bytes.
 pub fn load_flow_bytes(bytes: &[u8]) -> Result<Flow, FlowError> {
+    load_flow_bytes_with_info(bytes).map(|loaded| loaded.flow)
+}
+
+/// Load a Simpul flowchart from `.vsdx`, `.drawio`, or `.json` bytes along with source page count
+/// and any non-fatal import warnings.
+pub fn load_flow_bytes_with_info(bytes: &[u8]) -> Result<LoadedFlow, FlowError> {
     if bytes.starts_with(b"PK\x03\x04") {
-        return crate::export::vsdx::read_vsdx(bytes);
+        return crate::export::vsdx::read_vsdx_with_info(bytes);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| {
         FlowError::Validation("file is not valid UTF-8 or Visio archive".to_owned())
     })?;
     let trimmed = text.trim_start();
     if trimmed.starts_with('<') {
-        return crate::export::drawio::read_drawio(trimmed);
+        return crate::export::drawio::read_drawio_with_info(trimmed);
     }
-    parse_flow_json(trimmed)
+    Ok(LoadedFlow::from_pages(parse_flow_json(trimmed)?, 1))
 }

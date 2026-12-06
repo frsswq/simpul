@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
     add_line, compact_lane_tracks, first_free_track, has_lane, has_step, is_slot_occupied,
-    place_step, remove_items, set_label,
+    place_step, reconcile_line_vias, remove_items, set_label,
 };
 use crate::model::{End, Flow, GridSlot, Side, Step, StepKind};
 
@@ -51,6 +51,7 @@ pub fn place_step_in_new_track(
             step.track += 1;
         }
     }
+    reconcile_line_vias(flow, &mut shifted);
     place_step(&shifted, kind, GridSlot::new(lane, insert_track, col))
 }
 
@@ -105,6 +106,7 @@ pub fn move_step_to_new_column(
         }
     }
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -136,6 +138,7 @@ pub fn move_step_to_new_track(
         step.col = col;
     }
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -204,6 +207,7 @@ pub fn move_step_to_slot(flow: &Flow, step_id: &str, target: GridSlot) -> Flow {
     }
 
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -274,6 +278,7 @@ pub fn move_steps_by_delta<S: std::hash::BuildHasher>(
         }
     }
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -295,6 +300,7 @@ pub fn insert_column(flow: &Flow, at_col: u16) -> Flow {
             step.col += 1;
         }
     }
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -307,13 +313,15 @@ pub fn delete_column(flow: &Flow, col: u16) -> Flow {
         .filter(|s| s.col == col)
         .map(|s| s.id.clone())
         .collect();
-    let mut out = remove_items(flow, &gone);
+    let pruned = remove_items(flow, &gone);
+    let mut out = pruned.clone();
     for step in &mut out.steps {
         if step.col > col {
             step.col -= 1;
         }
     }
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(&pruned, &mut out);
     out
 }
 
@@ -333,6 +341,7 @@ pub fn compact_grid(flow: &Flow) -> Flow {
         }
     }
     compact_lane_tracks(&mut out.steps);
+    reconcile_line_vias(flow, &mut out);
     out
 }
 
@@ -516,6 +525,7 @@ pub fn chain_step(
                         step.track += 1;
                     }
                 }
+                reconcile_line_vias(flow, &mut shifted);
                 (shifted, GridSlot::new(from.lane.clone(), 0, from.col))
             }
         }

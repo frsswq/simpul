@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::geometry::{
-    ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
-    logo_fit_rect, logo_place, number_box_rect, shows_number,
+    document_box_rect, document_stack_back_rect, end_point_rect, layout_flow, logo_fit_rect,
+    logo_place, number_box_rect, shows_number,
 };
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
@@ -31,7 +31,20 @@ use package::{
     MasterInfo, clean_package, part_text, read_masters, unzip_parts, update_pages_xml,
     update_windows_xml, zip_parts,
 };
-use page::{Align, Glue, Margins, PageWriter, ShapeStyle};
+use page::{Align, Glue, GlueTarget, Margins, PageWriter, ShapeStyle};
+
+/// Canonical 4 midpoint connection points emitted on every exported step shape so users
+/// editing in Visio can snap connectors to any side.
+const ALL_CONNECTION_SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
+
+const fn connection_row(side: Side) -> usize {
+    match side {
+        Side::Left => 0,
+        Side::Right => 1,
+        Side::Top => 2,
+        Side::Bottom => 3,
+    }
+}
 
 const CFF_CONTAINER_MASTER: &str = "CFF Container";
 const SWIMLANE_LIST_MASTER: &str = "Swimlane List";
@@ -69,7 +82,7 @@ pub enum VsdxError {
 }
 
 pub use geometry::padded_path;
-pub use read::read_vsdx;
+pub use read::{read_vsdx, read_vsdx_with_info};
 
 /// Export a flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
 pub fn write_vsdx(flow: &Flow) -> Result<Vec<u8>, VsdxError> {
@@ -428,7 +441,6 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
 
     // 5. Emit native `Dynamic connector` shapes BEFORE steps, badges, and Document callouts
     // so connectors render behind shapes and document callouts in Visio (1:1 with GPUI and SVG).
-    let ends = connection_rows(flow, &layout);
     let paths = &layout.line_paths;
     for (index, line) in flow.lines.iter().enumerate() {
         let (Some(&from_sheet), Some(&to_sheet)) = (
@@ -442,10 +454,12 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             .get(index)
             .copied()
             .unwrap_or((Side::Right, Side::Left));
-        let row_of = |step_id: &str, side: Side| -> usize {
-            ends.get(step_id)
-                .and_then(|list| list.iter().position(|&known| known == side))
-                .unwrap_or(0)
+        let glue_target = |explicit: Option<Side>, resolved: Side| -> GlueTarget {
+            if explicit.is_none() && line.via.is_empty() {
+                GlueTarget::Dynamic
+            } else {
+                GlueTarget::ConnectionRow(connection_row(resolved))
+            }
         };
         let same_lane_sheet = match (
             step_lane_map.get(line.from.step.as_str()),
@@ -479,11 +493,11 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             &paths[index],
             Glue {
                 sheet: from_sheet,
-                row: row_of(&line.from.step, from_side),
+                target: glue_target(line.from.side, from_side),
             },
             Glue {
                 sheet: to_sheet,
-                row: row_of(&line.to.step, to_side),
+                target: glue_target(line.to.side, to_side),
             },
             &connector_master,
             line.label.as_deref(),
@@ -503,11 +517,8 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         let sid = step_sheet_ids[idx];
         let master = step_master(&masters, step.kind)?;
         let local_rect = Rect::new(0.0, 0.0, rect.width, rect.height);
-        let connections: Vec<Point> = ends.get(step.id.as_str()).map_or_default(|list| {
-            list.iter()
-                .map(|&side| end_point_rect(local_rect, side))
-                .collect()
-        });
+        let connections: [Point; 4] =
+            ALL_CONNECTION_SIDES.map(|side| end_point_rect(local_rect, side));
         let name = if step.number.is_empty() {
             format!("Step {}", step.id)
         } else {
@@ -676,25 +687,4 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
 
     let clean = clean_package(parts, title)?;
     zip_parts(&clean)
-}
-
-fn connection_rows<'a>(flow: &'a Flow, layout: &ComputedLayout) -> HashMap<&'a str, Vec<Side>> {
-    let mut rows: HashMap<&'a str, Vec<Side>> = HashMap::new();
-    for (idx, line) in flow.lines.iter().enumerate() {
-        let (from_side, to_side) = layout
-            .resolved_ends
-            .get(idx)
-            .copied()
-            .unwrap_or((Side::Right, Side::Left));
-        for (step_id, side) in [
-            (line.from.step.as_str(), from_side),
-            (line.to.step.as_str(), to_side),
-        ] {
-            let list = rows.entry(step_id).or_default();
-            if !list.contains(&side) {
-                list.push(side);
-            }
-        }
-    }
-    rows
 }

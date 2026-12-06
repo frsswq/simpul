@@ -1,5 +1,6 @@
-//! Raster PNG and PDF 1.4 exporters powered by `write_svg` and `resvg`.
+//! Raster PNG and vector-first PDF 1.4 exporters powered by `pdf`, `write_svg`, and `resvg`.
 
+mod pdf;
 mod svg;
 
 use std::fmt::Write as _;
@@ -18,7 +19,7 @@ use crate::style::PX_PER_INCH;
 
 /// Export scale for PNG images (`2.0x` = 192 DPI).
 const PNG_SCALE: f32 = 2.0;
-/// Export scale for PDF pages (`3.0x` = 288 DPI).
+/// Fallback raster export scale for PDF pages with non-WinAnsi Unicode (`3.0x` = 288 DPI).
 const PDF_SCALE: f32 = 3.0;
 /// Standard PDF user-space points per inch.
 const PDF_POINTS_PER_INCH: f64 = 72.0;
@@ -78,18 +79,59 @@ pub fn write_png(flow: &Flow) -> Result<Vec<u8>, RenderError> {
         .map_err(|e| RenderError::PngEncode(e.to_string()))
 }
 
-/// Export `flow` as a PDF 1.4 document, automatically splitting wide flowcharts at column
-/// boundaries (`DEFAULT_MAX_COLS_PER_PAGE`) with paired Off-Page Connectors (`A`, `p. 2` <-> `p. 1`).
+/// Export `flow` as a vector-first PDF 1.4 document, automatically splitting wide flowcharts
+/// when page breaks are enabled with paired Off-Page Connectors (`A`, `p. 2` <-> `p. 1`).
 pub fn write_pdf(flow: &Flow) -> Result<Vec<u8>, RenderError> {
     write_pdf_paginated(flow, DEFAULT_MAX_COLS_PER_PAGE)
 }
 
+enum EncodedPdfPage {
+    Vector {
+        width_pt: f64,
+        height_pt: f64,
+        compressed_stream: Vec<u8>,
+        logo_image: Option<pdf::PdfImageXObject>,
+    },
+    Raster {
+        px_w: u32,
+        px_h: u32,
+        width_pt: f64,
+        height_pt: f64,
+        compressed_rgb: Vec<u8>,
+    },
+}
+
+fn flate_compress(data: &[u8]) -> Result<Vec<u8>, RenderError> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(data)
+        .map_err(|e| RenderError::PdfCompress(e.to_string()))?;
+    encoder
+        .finish()
+        .map_err(|e| RenderError::PdfCompress(e.to_string()))
+}
+
 /// Export `flow` as a single- or multi-page PDF 1.4 document using `max_cols_per_page`.
+///
+/// Emits crisp vector geometry and selectable text whenever all page strings fit in PDF
+/// `WinAnsiEncoding`, falling back automatically to 288 DPI rasterized pages for scripts
+/// outside `WinAnsiEncoding`.
 pub fn write_pdf_paginated(flow: &Flow, max_cols_per_page: u16) -> Result<Vec<u8>, RenderError> {
     let pages = split_flow_pages(flow, max_cols_per_page);
-    let mut rendered_pages: Vec<(u32, u32, f64, f64, Vec<u8>)> = Vec::with_capacity(pages.len());
+    let mut encoded_pages: Vec<EncodedPdfPage> = Vec::with_capacity(pages.len());
 
     for page in &pages {
+        if let Some(vec_page) = pdf::try_render_vector_page(page)? {
+            let compressed_stream = flate_compress(&vec_page.content_stream)?;
+            encoded_pages.push(EncodedPdfPage::Vector {
+                width_pt: vec_page.width_pt,
+                height_pt: vec_page.height_pt,
+                compressed_stream,
+                logo_image: vec_page.logo_image,
+            });
+            continue;
+        }
+
         let svg_xml = write_svg_page(page);
         let (pixmap, logical_w, logical_h) = rasterize_svg(&svg_xml, PDF_SCALE)?;
         let px_w = pixmap.width();
@@ -102,74 +144,165 @@ pub fn write_pdf_paginated(flow: &Flow, max_cols_per_page: u16) -> Result<Vec<u8
             rgb.push(chunk[2]);
         }
 
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(&rgb)
-            .map_err(|e| RenderError::PdfCompress(e.to_string()))?;
-        let compressed = encoder
-            .finish()
-            .map_err(|e| RenderError::PdfCompress(e.to_string()))?;
-        let page_w_pt = logical_w * PDF_POINTS_PER_INCH / PX_PER_INCH;
-        let page_h_pt = logical_h * PDF_POINTS_PER_INCH / PX_PER_INCH;
-        rendered_pages.push((px_w, px_h, page_w_pt, page_h_pt, compressed));
+        let compressed_rgb = flate_compress(&rgb)?;
+        let width_pt = logical_w * PDF_POINTS_PER_INCH / PX_PER_INCH;
+        let height_pt = logical_h * PDF_POINTS_PER_INCH / PX_PER_INCH;
+        encoded_pages.push(EncodedPdfPage::Raster {
+            px_w,
+            px_h,
+            width_pt,
+            height_pt,
+            compressed_rgb,
+        });
     }
 
-    let total_bytes: usize = rendered_pages.iter().map(|p| p.4.len()).sum();
-    let mut pdf = Vec::with_capacity(total_bytes + rendered_pages.len() * 512 + 512);
-    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut pdf_bytes = Vec::with_capacity(encoded_pages.len() * 8192 + 1024);
+    pdf_bytes.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
-    let mut offsets: Vec<usize> = Vec::with_capacity(2 + rendered_pages.len() * 3);
+    // Pre-assign object IDs:
+    // 1: Catalog
+    // 2: Pages
+    // 3..=6: Standard 14 Type 1 fonts (F1=Helvetica, F2=Helvetica-Bold, F3=Times-Roman, F4=Times-Bold)
+    let mut next_id: usize = 7;
+    let mut page_ids: Vec<usize> = Vec::with_capacity(encoded_pages.len());
+    let mut page_obj_layout: Vec<(usize, usize, Option<usize>)> =
+        Vec::with_capacity(encoded_pages.len());
+
+    for encoded in &encoded_pages {
+        let page_id = next_id;
+        let content_id = next_id + 1;
+        let img_id = match encoded {
+            EncodedPdfPage::Vector {
+                logo_image: None, ..
+            } => {
+                next_id += 2;
+                None
+            }
+            EncodedPdfPage::Vector {
+                logo_image: Some(_),
+                ..
+            }
+            | EncodedPdfPage::Raster { .. } => {
+                let id = next_id + 2;
+                next_id += 3;
+                Some(id)
+            }
+        };
+        page_ids.push(page_id);
+        page_obj_layout.push((page_id, content_id, img_id));
+    }
+
+    let mut offsets: Vec<usize> = Vec::with_capacity(next_id - 1);
 
     // 1: Catalog
-    offsets.push(pdf.len());
-    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets.push(pdf_bytes.len());
+    pdf_bytes.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
-    // 2: Pages root referencing every page object (IDs: 3, 6, 9, ...)
-    let kids: String = (0..rendered_pages.len())
-        .map(|i| format!("{} 0 R", 3 + i * 3))
+    // 2: Pages root
+    let kids: String = page_ids
+        .iter()
+        .map(|id| format!("{id} 0 R"))
         .collect::<Vec<_>>()
         .join(" ");
-    offsets.push(pdf.len());
+    offsets.push(pdf_bytes.len());
     let pages_obj = format!(
         "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {} >>\nendobj\n",
-        rendered_pages.len()
+        page_ids.len()
     );
-    pdf.extend_from_slice(pages_obj.as_bytes());
+    pdf_bytes.extend_from_slice(pages_obj.as_bytes());
 
-    for (idx, (px_w, px_h, page_w_pt, page_h_pt, compressed)) in rendered_pages.iter().enumerate() {
-        let page_id = 3 + idx * 3;
-        let img_id = page_id + 1;
-        let content_id = page_id + 2;
-        let content_stream = format!("q {page_w_pt:.2} 0 0 {page_h_pt:.2} 0 0 cm /Im0 Do Q\n");
-
-        // Page object
-        offsets.push(pdf.len());
-        let page_obj = format!(
-            "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w_pt:.2} {page_h_pt:.2}] /Resources << /XObject << /Im0 {img_id} 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
+    // 3..=6: Type 1 fonts with WinAnsiEncoding
+    for (obj_id, base_font) in [
+        (3, "Helvetica"),
+        (4, "Helvetica-Bold"),
+        (5, "Times-Roman"),
+        (6, "Times-Bold"),
+    ] {
+        offsets.push(pdf_bytes.len());
+        let font_obj = format!(
+            "{obj_id} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /Encoding /WinAnsiEncoding >>\nendobj\n"
         );
-        pdf.extend_from_slice(page_obj.as_bytes());
+        pdf_bytes.extend_from_slice(font_obj.as_bytes());
+    }
 
-        // Image XObject
-        offsets.push(pdf.len());
-        let img_header = format!(
-            "{img_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {px_w} /Height {px_h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
-            compressed.len()
-        );
-        pdf.extend_from_slice(img_header.as_bytes());
-        pdf.extend_from_slice(compressed);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    // Per-page objects
+    for (encoded, &(page_id, content_id, img_id)) in encoded_pages.iter().zip(&page_obj_layout) {
+        match encoded {
+            EncodedPdfPage::Vector {
+                width_pt,
+                height_pt,
+                compressed_stream,
+                logo_image,
+            } => {
+                let xobj_entry = img_id
+                    .map_or_else(String::new, |id| format!(" /XObject << /Logo0 {id} 0 R >>"));
+                offsets.push(pdf_bytes.len());
+                let page_obj = format!(
+                    "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width_pt:.2} {height_pt:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >>{xobj_entry} >> /Contents {content_id} 0 R >>\nendobj\n"
+                );
+                pdf_bytes.extend_from_slice(page_obj.as_bytes());
 
-        // Content stream
-        offsets.push(pdf.len());
-        let content_obj = format!(
-            "{content_id} 0 obj\n<< /Length {} >>\nstream\n{content_stream}endstream\nendobj\n",
-            content_stream.len()
-        );
-        pdf.extend_from_slice(content_obj.as_bytes());
+                offsets.push(pdf_bytes.len());
+                let content_header = format!(
+                    "{content_id} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+                    compressed_stream.len()
+                );
+                pdf_bytes.extend_from_slice(content_header.as_bytes());
+                pdf_bytes.extend_from_slice(compressed_stream);
+                pdf_bytes.extend_from_slice(b"\nendstream\nendobj\n");
+
+                if let (Some(id), Some(logo)) = (img_id, logo_image) {
+                    offsets.push(pdf_bytes.len());
+                    let img_header = format!(
+                        "{id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                        logo.width,
+                        logo.height,
+                        logo.flate_rgb.len()
+                    );
+                    pdf_bytes.extend_from_slice(img_header.as_bytes());
+                    pdf_bytes.extend_from_slice(&logo.flate_rgb);
+                    pdf_bytes.extend_from_slice(b"\nendstream\nendobj\n");
+                }
+            }
+            EncodedPdfPage::Raster {
+                px_w,
+                px_h,
+                width_pt,
+                height_pt,
+                compressed_rgb,
+            } => {
+                let Some(id) = img_id else {
+                    continue;
+                };
+                let content_stream =
+                    format!("q {width_pt:.2} 0 0 {height_pt:.2} 0 0 cm /Im0 Do Q\n");
+                offsets.push(pdf_bytes.len());
+                let page_obj = format!(
+                    "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width_pt:.2} {height_pt:.2}] /Resources << /XObject << /Im0 {id} 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
+                );
+                pdf_bytes.extend_from_slice(page_obj.as_bytes());
+
+                offsets.push(pdf_bytes.len());
+                let content_obj = format!(
+                    "{content_id} 0 obj\n<< /Length {} >>\nstream\n{content_stream}endstream\nendobj\n",
+                    content_stream.len()
+                );
+                pdf_bytes.extend_from_slice(content_obj.as_bytes());
+
+                offsets.push(pdf_bytes.len());
+                let img_header = format!(
+                    "{id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {px_w} /Height {px_h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                    compressed_rgb.len()
+                );
+                pdf_bytes.extend_from_slice(img_header.as_bytes());
+                pdf_bytes.extend_from_slice(compressed_rgb);
+                pdf_bytes.extend_from_slice(b"\nendstream\nendobj\n");
+            }
+        }
     }
 
     // Cross-reference table
-    let xref_offset = pdf.len();
+    let xref_offset = pdf_bytes.len();
     let mut trailer = String::new();
     let _ = writeln!(trailer, "xref\n0 {}", offsets.len() + 1);
     trailer.push_str("0000000000 65535 f \n");
@@ -181,7 +314,7 @@ pub fn write_pdf_paginated(flow: &Flow, max_cols_per_page: u16) -> Result<Vec<u8
         "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF",
         offsets.len() + 1
     );
-    pdf.extend_from_slice(trailer.as_bytes());
+    pdf_bytes.extend_from_slice(trailer.as_bytes());
 
-    Ok(pdf)
+    Ok(pdf_bytes)
 }

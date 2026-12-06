@@ -53,8 +53,9 @@ xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
     out_png="$2"
     log_dir="$3"
     unset WAYLAND_DISPLAY
+    export XDG_DATA_HOME="$log_dir/xdg"
 
-    "$app_bin" > "$log_dir/app.log" 2>&1 &
+    "$app_bin" --sample > "$log_dir/app.log" 2>&1 &
     app_pid=$!
     trap "kill $app_pid 2>/dev/null || true; wait $app_pid 2>/dev/null || true" EXIT
 

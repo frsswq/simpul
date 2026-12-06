@@ -27,8 +27,8 @@ const FRAME_MARGIN_PENALTY: f64 = 500.0;
 const OBSTACLE_PENALTY: f64 = 100_000.0;
 
 /// Minimum X and Y of the diagram body (outside lane header and title bar).
-const BODY_MIN_X: f64 = 128.0;
-const BODY_MIN_Y: f64 = 64.0;
+pub(crate) const BODY_MIN_X: f64 = 128.0;
+pub(crate) const BODY_MIN_Y: f64 = 64.0;
 
 /// An axis-aligned segment already used by a previously routed line.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -544,7 +544,7 @@ fn astar_channel_search(
     Some(rev_points)
 }
 
-fn segment_hits_any_obstacle(
+pub(crate) fn segment_hits_any_obstacle(
     a: Point,
     b: Point,
     obstacles: &[Rect],

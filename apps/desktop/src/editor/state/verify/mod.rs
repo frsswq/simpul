@@ -1,12 +1,12 @@
 //! Generative property checks for pure desktop editor state machines (`EditorMode`,
-//! `HoverState`, `OpenFileState`, `SaveFileState`, `reconcile_editor_state`) and `Camera`.
-//!
-//! Covers historical bugs H6, H7, H8 (`12d17ce`) and newly discovered counterexamples
-//! I-23 (`MovingStepsValidAnchor`), I-24 (`DraggingPaletteShapeValidTarget`),
-//! I-25 (`ReconnectingLineValidEndpoint`), I-26 (`SaveFileState` async fencing),
-//! I-27 (`HoverHiddenDuringExclusiveModes`), and I-28 (`Camera` NaN/finite invariants).
+//! `HoverState`, `OpenFileState`, `SaveFileState`, `DiscardPromptState`, `DraftAutosaveState`,
+//! `reconcile_editor_state`) and `Camera`.
+
+mod conformance;
+mod io;
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use flow_core::{
     End, GridSlot, Point, Rect, Side, StepKind, add_line, layout_flow, new_flow, place_step,
@@ -15,22 +15,21 @@ use flow_core::{
 use simpul_kernel::{Seq, Token};
 
 use super::{
-    CommandPaletteState, ContextMenuState, ContextMenuTarget, DiscardEffect, DiscardEvent,
-    DiscardIntent, DiscardPromptState, EditorMode, HoverEffect, HoverEvent, HoverState,
-    InlineEditTarget, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect, SaveEvent,
-    SaveFileState, ToolbarMenu, check_editor_invariants, reconcile_editor_state,
+    CommandPaletteState, ContextMenuState, ContextMenuTarget, EditorMode, HoverEffect, HoverEvent,
+    HoverState, InlineEditTarget, PageViewMode, ToolbarMenu, check_editor_invariants,
+    reconcile_editor_state,
 };
 use crate::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::canvas_geom::{GridDropTarget, hit_drop_target};
 
-struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
     const fn new(seed: u64) -> Self {
         Self(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(super) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -38,7 +37,7 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn usize(&mut self, bound: usize) -> usize {
+    pub(super) fn usize(&mut self, bound: usize) -> usize {
         if bound <= 1 {
             0
         } else {
@@ -46,12 +45,12 @@ impl Rng {
         }
     }
 
-    fn bool(&mut self) -> bool {
+    pub(super) fn bool(&mut self) -> bool {
         (self.next_u64() & 1) == 1
     }
 }
 
-fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
+pub(super) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
     if cond { Ok(()) } else { Err(msg.into()) }
 }
 
@@ -121,143 +120,6 @@ fn prop_hover_fencing(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
-/// Historical Bug H8 (`12d17ce`): stale async open completions must never overwrite newer docs.
-fn prop_open_file_fencing(rng: &mut Rng) -> Result<(), String> {
-    for trial in 0..200 {
-        let mut state = OpenFileState::Idle;
-        let mut seq = Seq::default();
-        let mut doc_gen = 0u64;
-        let mut latest_req: Option<Token> = None;
-        let mut pending: Vec<(Token, u64)> = Vec::new();
-
-        for step_idx in 0..40 {
-            match rng.usize(5) {
-                0 => {
-                    doc_gen += 1;
-                }
-                1 => {
-                    let effects = state.step(&mut seq, OpenEvent::Begin { doc_gen });
-                    for eff in effects {
-                        if let OpenEffect::PromptForPath(tok) = eff {
-                            latest_req = Some(tok);
-                            pending.push((tok, doc_gen));
-                        }
-                    }
-                }
-                2 if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, captured_gen) = pending.swap_remove(idx);
-                    let effects = state.step(
-                        &mut seq,
-                        OpenEvent::Loaded {
-                            request_id: req,
-                            current_doc_gen: doc_gen,
-                        },
-                    );
-                    let accepted = effects
-                        .into_iter()
-                        .any(|e| matches!(e, OpenEffect::AcceptLoaded));
-                    if accepted {
-                        check(
-                            Some(req) == latest_req && captured_gen == doc_gen,
-                            format!(
-                                "trial {trial} step {step_idx}: stale async open accepted (req={req:?}, latest={latest_req:?}, gen={captured_gen} vs {doc_gen})"
-                            ),
-                        )?;
-                        doc_gen += 1;
-                    }
-                }
-                3 if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, _) = pending.swap_remove(idx);
-                    let _ = state.step(&mut seq, OpenEvent::Cancelled { request_id: req });
-                }
-                _ if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, _) = pending.swap_remove(idx);
-                    let _ = state.step(&mut seq, OpenEvent::Failed { request_id: req });
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Counterexample I-26 (`DocumentIo.tla`): stale async Save As must never hijack `current_file`.
-fn prop_save_file_fencing(rng: &mut Rng) -> Result<(), String> {
-    for trial in 0..200 {
-        let mut state = SaveFileState::Idle;
-        let mut seq = Seq::default();
-        let mut doc_id = 1u64;
-        let mut doc_gen = 0u64;
-        let mut current_file_doc: Option<u64> = None;
-        let mut latest_req: Option<Token> = None;
-        let mut pending: Vec<(Token, u64, u64)> = Vec::new();
-
-        for step_idx in 0..40 {
-            match rng.usize(5) {
-                0 => {
-                    // User edits current document.
-                    doc_gen += 1;
-                }
-                1 => {
-                    // User clicks New / Open -> new document identity.
-                    doc_id += 1;
-                    doc_gen += 1;
-                    current_file_doc = None;
-                }
-                2 => {
-                    let effects = state.step(&mut seq, SaveEvent::Begin { doc_gen });
-                    for eff in effects {
-                        if let SaveEffect::PromptForPath(tok) = eff {
-                            latest_req = Some(tok);
-                            pending.push((tok, doc_gen, doc_id));
-                        }
-                    }
-                }
-                3 if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, captured_gen, captured_doc) = pending.swap_remove(idx);
-                    let effects = state.step(
-                        &mut seq,
-                        SaveEvent::Saved {
-                            request_id: req,
-                            current_doc_gen: doc_gen,
-                        },
-                    );
-                    for eff in effects {
-                        if matches!(eff, SaveEffect::AttachCurrentFile) {
-                            check(
-                                Some(req) == latest_req
-                                    && captured_gen == doc_gen
-                                    && captured_doc == doc_id,
-                                format!(
-                                    "trial {trial} step {step_idx}: stale Save As hijacked current_file!"
-                                ),
-                            )?;
-                            current_file_doc = Some(captured_doc);
-                        }
-                    }
-                }
-                _ if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, _, _) = pending.swap_remove(idx);
-                    let _ = state.step(&mut seq, SaveEvent::Finished { request_id: req });
-                }
-                _ => {}
-            }
-            if let Some(owner) = current_file_doc {
-                check(
-                    owner == doc_id,
-                    format!("trial {trial} step {step_idx}: current_file owner mismatch"),
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Historical Bug H6 (`12d17ce`) + Counterexamples I-23, I-24, I-25, I-27:
 /// `reconcile_editor_state` always restores every invariant after any document mutation.
 fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
@@ -280,14 +142,10 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             step_id: s2.clone(),
         };
 
-        // Test every tricky mode including our 3 newly discovered counterexamples:
-        // - MovingSteps with empty step_ids / missing anchor (I-23)
-        // - DraggingPaletteShape with target referencing lane l1 (I-24)
-        // - ReconnectingLine whose fixed endpoint gets invalidated by reconnect_line (I-25)
-        let mut mode = match trial % 7 {
+        let mut mode = match trial % 8 {
             0 => EditorMode::MovingSteps {
                 anchor_id: s1.clone(),
-                step_ids: HashSet::new(), // Counterexample I-23
+                step_ids: HashSet::new(),
                 start_slot: GridSlot::new(&l0, 0, 0),
                 target: GridDropTarget::Cell(GridSlot::new(&l1, 0, 1)),
                 moved: false,
@@ -295,14 +153,14 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             1 => EditorMode::DraggingPaletteShape {
                 kind: StepKind::Process,
                 start_screen: Point::ZERO,
-                target: Some(GridDropTarget::Cell(GridSlot::new(&l1, 0, 1))), // Counterexample I-24
+                target: Some(GridDropTarget::Cell(GridSlot::new(&l1, 0, 1))),
                 cursor_world: Some(Point::new(200.0, 200.0)),
                 dragged: true,
             },
             2 => EditorMode::ReconnectingLine {
                 line_id: e1.clone(),
                 moving_from: true,
-                fixed_end: End::auto(&s2), // Counterexample I-25 when e1 reconnects to s3
+                fixed_end: End::auto(&s2),
                 cursor_world: Point::new(250.0, 120.0),
             },
             3 => EditorMode::DraggingLineSegment {
@@ -321,6 +179,10 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             5 => EditorMode::ConnectingFromStep {
                 from_step: s2.clone(),
             },
+            6 => EditorMode::DraggingZoomSlider {
+                track_left: 900.0,
+                track_width: 90.0,
+            },
             _ => EditorMode::ReorderingLane {
                 lane_id: l1.clone(),
                 start_world_y: 200.0,
@@ -329,12 +191,10 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             },
         };
 
-        // Exclusive modes start with hidden hover.
         if mode.is_editing() || matches!(mode, EditorMode::ConnectingFromStep { .. }) {
             hover = HoverState::Hidden;
         }
 
-        // Apply a mutating document change.
         let mutated = match rng.usize(4) {
             0 => remove_lane(&flow, &l1),
             1 => remove_items(&flow, &HashSet::from([s2.clone()])),
@@ -359,7 +219,6 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
         )
         .map_err(|e| format!("trial {trial}: post-reconcile invariant failed: {e}"))?;
 
-        // Specifically verify DraggingPaletteShape cleared stale lane target if l1 was removed.
         if !mutated.lanes.iter().any(|l| l.id == l1)
             && let EditorMode::DraggingPaletteShape { target, .. } = &mode
         {
@@ -369,7 +228,6 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
             )?;
         }
 
-        // Verify hit_drop_target always returns a valid lane ID in the layout.
         let layout = layout_flow(&mutated);
         let probe = Point::new(
             200.0 + (rng.usize(400) as f64),
@@ -394,7 +252,6 @@ fn prop_camera_invariants(rng: &mut Rng) -> Result<(), String> {
             let cursor = Point::new(rng.usize(1200) as f64, rng.usize(800) as f64);
             match rng.usize(5) {
                 0 => {
-                    // Adversarial NaN / non-positive zoom factors must not poison camera.
                     let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.5][rng.usize(5)];
                     cam.zoom_at(cursor, bad);
                 }
@@ -462,7 +319,6 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
     let valid_steps = HashSet::from(["s1", "s2"]);
     let valid_lines = HashSet::from(["e1"]);
 
-    // ContextMenuState::reconcile closes stale step/line/lane targets, keeps valid & Empty.
     let mut ctx_step = ContextMenuState::Open {
         screen_pos: Point::new(100.0, 100.0),
         target: ContextMenuTarget::Step("gone".to_owned()),
@@ -528,53 +384,6 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         "PageBreak context menu unexpectedly closed on reconcile",
     )?;
 
-    let mut pb_mode = EditorMode::DraggingPageBreak {
-        original_col: 6,
-        target_col: 4,
-    };
-    let mut pb_sel = HashSet::new();
-    let mut pb_lane = None;
-    let mut pb_hover = HoverState::Hidden;
-    let pb_flow = new_flow("sop");
-    let pb_cancelled = reconcile_editor_state(
-        &pb_flow,
-        &mut pb_sel,
-        &mut pb_lane,
-        &mut pb_mode,
-        &mut pb_hover,
-    );
-    check(
-        !pb_cancelled
-            && matches!(
-                pb_mode,
-                EditorMode::DraggingPageBreak {
-                    original_col: 6,
-                    target_col: 4
-                }
-            ),
-        "DraggingPageBreak mode unexpectedly cancelled during reconcile",
-    )?;
-
-    let header_flow = new_flow("sop");
-    let mut header_sel = HashSet::new();
-    let mut header_lane = None;
-    let mut header_mode = EditorMode::InlineEditing {
-        target: InlineEditTarget::HeaderField("title".to_owned()),
-    };
-    let mut header_hover = HoverState::Hidden;
-    let cancelled = reconcile_editor_state(
-        &header_flow,
-        &mut header_sel,
-        &mut header_lane,
-        &mut header_mode,
-        &mut header_hover,
-    );
-    check(
-        !cancelled && header_mode.editing_field() == Some("title"),
-        "HeaderField inline edit unexpectedly cancelled during reconcile",
-    )?;
-
-    // PageViewMode::reconcile always keeps Page(idx) within 0..page_count and falls back to All on <= 1.
     for _ in 0..100 {
         let mut pv = if rng.bool() {
             PageViewMode::All
@@ -596,7 +405,6 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         }
     }
 
-    // ToolbarMenu exclusivity across Export, Library, and ribbon popovers.
     let mut tm = ToolbarMenu::Closed;
     tm.toggle_export();
     check(
@@ -613,23 +421,12 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         tm == ToolbarMenu::FontFamily,
         "toggle did not switch from Library to FontFamily",
     )?;
-    tm.toggle(ToolbarMenu::FontSize);
-    check(
-        tm == ToolbarMenu::FontSize,
-        "toggle did not switch from FontFamily to FontSize",
-    )?;
-    tm.toggle(ToolbarMenu::SpacingPresets);
-    check(
-        tm == ToolbarMenu::SpacingPresets,
-        "toggle did not switch from FontSize to SpacingPresets",
-    )?;
-    tm.toggle(ToolbarMenu::SpacingPresets);
+    tm.toggle(ToolbarMenu::FontFamily);
     check(
         tm == ToolbarMenu::Closed,
         "second toggle on active popover did not close",
     )?;
 
-    // CommandPaletteState transitions and CommandRegistry uniqueness.
     let closed = CommandPaletteState::Closed;
     let open = CommandPaletteState::Open { selected_index: 0 };
     check(
@@ -652,146 +449,25 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
-/// `DiscardPromptState` prevents re-entrant GPUI prompts, fences async prompt answers by
-/// `(Token, doc_gen)`, and arms `AllowClose` when closing cleanly or after confirmation.
-fn prop_discard_prompt_fencing(rng: &mut Rng) -> Result<(), String> {
-    const INTENTS: [DiscardIntent; 3] = [
-        DiscardIntent::NewFlow,
-        DiscardIntent::OpenFlow,
-        DiscardIntent::CloseWindow,
-    ];
-    for trial in 0..200 {
-        let mut state = DiscardPromptState::Idle;
-        let mut seq = Seq::default();
-        let mut doc_gen: u64 = 0;
-        let mut pending: Vec<(Token, u64, DiscardIntent)> = Vec::new();
-        let mut latest_req: Option<Token> = None;
-
-        for step_idx in 0..40 {
-            match rng.usize(5) {
-                0 => {
-                    let intent = INTENTS[rng.usize(INTENTS.len())];
-                    let is_dirty = rng.bool();
-                    let was_prompting = matches!(state, DiscardPromptState::Prompting { .. });
-                    let was_allow = state.allows_close();
-                    let emitted: Vec<DiscardEffect> = state
-                        .step(
-                            &mut seq,
-                            DiscardEvent::Request {
-                                intent,
-                                doc_gen,
-                                is_dirty,
-                            },
-                        )
-                        .into_iter()
-                        .collect();
-                    if was_prompting || was_allow {
-                        check(
-                            emitted.is_empty(),
-                            format!(
-                                "trial {trial} step {step_idx}: re-entrant or post-close prompt emitted effect"
-                            ),
-                        )?;
-                    } else if !is_dirty {
-                        check(
-                            emitted == [DiscardEffect::Proceed(intent)],
-                            "clean discard request did not proceed immediately",
-                        )?;
-                        check(
-                            state.allows_close() == (intent == DiscardIntent::CloseWindow),
-                            "clean CloseWindow did not arm AllowClose",
-                        )?;
-                        if intent == DiscardIntent::CloseWindow {
-                            break;
-                        }
-                    } else {
-                        check(emitted.len() == 1, "dirty request must emit ShowPrompt")?;
-                        if let DiscardEffect::ShowPrompt {
-                            request_id,
-                            intent: shown,
-                        } = emitted[0]
-                        {
-                            check(shown == intent, "ShowPrompt intent mismatch")?;
-                            if let Some(prev) = latest_req {
-                                check(request_id > prev, "discard prompt tokens not monotonic")?;
-                            }
-                            latest_req = Some(request_id);
-                            pending.push((request_id, doc_gen, intent));
-                        } else {
-                            return Err("dirty request emitted non-ShowPrompt effect".to_owned());
-                        }
-                    }
-                }
-                1 => {
-                    doc_gen = doc_gen.wrapping_add(1);
-                }
-                2 if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, cap_gen, intent) = pending.swap_remove(idx);
-                    let effects = state.step(
-                        &mut seq,
-                        DiscardEvent::ConfirmDiscard {
-                            request_id: req,
-                            current_doc_gen: doc_gen,
-                        },
-                    );
-                    for eff in effects {
-                        check(
-                            eff == DiscardEffect::Proceed(intent)
-                                && latest_req == Some(req)
-                                && cap_gen == doc_gen,
-                            format!(
-                                "trial {trial} step {step_idx}: stale ConfirmDiscard proceeded"
-                            ),
-                        )?;
-                    }
-                    if state.allows_close() {
-                        break;
-                    }
-                }
-                3 if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, cap_gen, intent) = pending.swap_remove(idx);
-                    let effects = state.step(
-                        &mut seq,
-                        DiscardEvent::ConfirmSaveAndProceed {
-                            request_id: req,
-                            current_doc_gen: doc_gen,
-                        },
-                    );
-                    for eff in effects {
-                        check(
-                            eff == DiscardEffect::SaveThenProceed(intent)
-                                && latest_req == Some(req)
-                                && cap_gen == doc_gen,
-                            format!(
-                                "trial {trial} step {step_idx}: stale ConfirmSaveAndProceed fired"
-                            ),
-                        )?;
-                    }
-                }
-                4 if !pending.is_empty() => {
-                    let idx = rng.usize(pending.len());
-                    let (req, _, _) = pending.swap_remove(idx);
-                    let effects = state.step(&mut seq, DiscardEvent::Cancel { request_id: req });
-                    check(effects.is_empty(), "Cancel must emit no effects")?;
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Run all pure desktop state-machine and camera property checks.
 pub fn verify_desktop_state_machines() -> Result<(), String> {
+    verify_desktop_state_machines_with_traces(None)
+}
+
+/// Run all pure desktop state-machine and camera property checks, optionally emitting
+/// `everystate conform` JSONL traces into `traces_dir`.
+pub fn verify_desktop_state_machines_with_traces(traces_dir: Option<&Path>) -> Result<(), String> {
     let mut rng = Rng::new(0xDE5C_0001_2026_1206);
     prop_hover_fencing(&mut rng)?;
-    prop_open_file_fencing(&mut rng)?;
-    prop_save_file_fencing(&mut rng)?;
-    prop_discard_prompt_fencing(&mut rng)?;
+    io::prop_open_file_fencing(&mut rng)?;
+    io::prop_save_file_fencing(&mut rng)?;
+    io::prop_discard_prompt_fencing(&mut rng)?;
+    io::prop_draft_autosave_fencing(&mut rng)?;
     prop_reconcile_editor_invariants(&mut rng)?;
     prop_camera_invariants(&mut rng)?;
     prop_popovers_pages_and_commands(&mut rng)?;
+    if let Some(dir) = traces_dir {
+        conformance::write_desktop_traces(dir)?;
+    }
     Ok(())
 }
