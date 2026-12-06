@@ -400,7 +400,7 @@ pub const MAX_LINE_WAYPOINTS: usize = 32;
 /// Discrete integer world-pixel waypoint for user-adjusted orthogonal connector bends.
 ///
 /// Integer coordinates are always finite, implement `Eq + Hash`, and round-trip losslessly
-/// across `.json`, `.drawio`, and `.vsdx`.
+/// across `.drawio` and `.vsdx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Waypoint {
     pub x: i32,

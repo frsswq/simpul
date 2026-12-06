@@ -6,7 +6,7 @@
 //! Options:
 //!   `--workload <all|sample|large|large_workbook|corpus>` (default: `all`)
 //!   `--op <all|layout|hops|vsdx|drawio|pdf|parse>`        (default: `all`)
-//!   `--corpus <dir>`                                      directory of `.vsdx`/`.drawio`/`.json` files
+//!   `--corpus <dir>`                                      directory of `.vsdx`/`.drawio` files
 //!   `--warmup <N>`                                        discarded warmup iterations (default: `2`)
 //!   `--iters <N>`                                         timed iterations (default: `15`)
 //!   `--json`                                              emit machine-readable summary JSON
@@ -487,9 +487,7 @@ fn collect_diagram_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Strin
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("vsdx")
-                    || ext.eq_ignore_ascii_case("drawio")
-                    || ext.eq_ignore_ascii_case("json")
+                ext.eq_ignore_ascii_case("vsdx") || ext.eq_ignore_ascii_case("drawio")
             })
         {
             out.push(path);
@@ -508,7 +506,7 @@ fn bench_corpus(
     collect_diagram_files(dir, &mut files)?;
     files.sort();
     if files.is_empty() {
-        return Err(format!("no .vsdx/.drawio/.json files in {}", dir.display()));
+        return Err(format!("no .vsdx/.drawio files in {}", dir.display()));
     }
 
     let mut loaded: Vec<(PathBuf, Vec<u8>, Workbook)> = Vec::with_capacity(files.len());

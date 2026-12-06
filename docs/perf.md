@@ -26,7 +26,7 @@ cargo run --profile perf -p simpul-bench -- --workload large --iters 15
 # Save raw per-iteration JSONL samples for before/after inspection.
 cargo run --profile perf -p simpul-bench -- --workload large --jsonl /tmp/after.jsonl
 
-# Benchmark a local corpus directory of .vsdx, .drawio, and .json workbooks.
+# Benchmark a local corpus directory of .vsdx and .drawio workbooks.
 cargo run --profile perf -p simpul-bench -- --workload corpus --corpus data/reference --iters 5
 ```
 

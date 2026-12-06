@@ -1,5 +1,5 @@
 //! Embedded vector logo definition and custom logo image normalization shared across the editor
-//! and all exporters (`.json`, `.svg`, `.png`, `.pdf`, `.drawio`, `.vsdx`).
+//! and all exporters (`.svg`, `.png`, `.pdf`, `.drawio`, `.vsdx`).
 
 use std::io::Cursor;
 
@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::model::FlowLogo;
 
 /// Maximum normalized pixel bounds for imported custom logos (crisp at 300 DPI while keeping
-/// embedded `.json`/`.drawio`/`.vsdx` payloads compact).
+/// embedded `.drawio`/`.vsdx` payloads compact).
 const MAX_LOGO_WIDTH: u32 = 512;
 const MAX_LOGO_HEIGHT: u32 = 256;
 

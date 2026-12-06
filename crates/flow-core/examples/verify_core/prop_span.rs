@@ -8,11 +8,10 @@ use std::path::Path;
 use flow_core::{
     CELL_HEIGHT, DocumentStyle, End, Flow, GridSlot, StepKind, add_lane, add_line,
     expand_step_lane_span, extract_clipboard, layout_flow, load_flow_bytes,
-    move_step_to_new_column, move_step_to_slot, move_steps_by_delta, new_flow, parse_flow_json,
-    paste_clipboard, place_step, read_drawio, read_vsdx, remove_lane, reorder_lane, set_document,
+    move_step_to_new_column, move_step_to_slot, move_steps_by_delta, new_flow, paste_clipboard,
+    place_step, read_drawio, read_vsdx, remove_lane, reorder_lane, set_document,
     set_document_style, set_page_breaks, set_step_end_lane, set_step_lane_span, split_flow_pages,
-    update_step_kind, update_step_text, write_drawio, write_flow_json, write_pdf, write_png,
-    write_svg, write_vsdx,
+    update_step_kind, update_step_text, write_drawio, write_pdf, write_png, write_svg, write_vsdx,
 };
 use zip::ZipArchive;
 
@@ -140,15 +139,7 @@ fn verify_fixture_layout_and_exports(flow: &Flow, out_dir: Option<&Path>) -> Res
         )?;
     }
 
-    // 1. JSON lossless round-trip
-    let json = write_flow_json(flow).map_err(|e| format!("write_flow_json: {e}"))?;
-    let from_json = parse_flow_json(&json).map_err(|e| format!("parse_flow_json: {e}"))?;
-    check(
-        &from_json == flow,
-        "multi-lane JSON round-trip did not preserve Flow exactly",
-    )?;
-
-    // 2. .drawio round-trip (verify parent="1" and simpulEndLane)
+    // 1. .drawio round-trip (verify parent="1" and simpulEndLane)
     let drawio = write_drawio(flow);
     check(
         drawio.contains("simpulEndLane="),

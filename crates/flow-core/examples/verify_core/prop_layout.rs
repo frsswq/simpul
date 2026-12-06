@@ -7,12 +7,11 @@ use flow_core::{
     add_line, chain_step, chain_step_same_lane, compact_grid, connect_toward, delete_column,
     document_box_rect, document_stack_back_rect, end_point_rect, insert_column, insert_lane_at,
     layout_flow, line_hops, move_lane, move_step_to_new_column, move_step_to_new_track,
-    move_step_to_slot, move_steps_by_delta, new_flow, orthogonal_path, parse_flow_json,
-    path_through, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
-    remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_line_sides,
-    resolve_all_line_sides, route_orthogonal_avoiding, set_document, set_label, set_layout_spacing,
-    set_line_sides, set_line_via, simplify, step_visual_bottom_rect, step_visual_right_rect,
-    write_flow_json,
+    move_step_to_slot, move_steps_by_delta, new_flow, orthogonal_path, path_through, place_step,
+    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
+    rename_lane, renumber, reorder_lane, reset_line_sides, resolve_all_line_sides,
+    route_orthogonal_avoiding, set_document, set_label, set_layout_spacing, set_line_sides,
+    set_line_via, simplify, step_visual_bottom_rect, step_visual_right_rect,
 };
 
 use crate::properties::{Rng, gen_valid_flow};
@@ -352,12 +351,7 @@ pub(crate) fn prop_u16_max_overflow_and_col_count() -> Result<(), String> {
         max_layout.col_count() == u16::MAX,
         format!("col_count() truncated 65536 to {}", max_layout.col_count()),
     )?;
-
-    // JSON round-trip of step at col = u16::MAX preserves invariants.
-    let json = write_flow_json(&f2).map_err(|e| format!("write_flow_json: {e}"))?;
-    let reparsed = parse_flow_json(&json).map_err(|e| format!("parse_flow_json: {e}"))?;
-    reparsed.check_invariants()?;
-    check(reparsed == f2, "JSON round-trip at u16::MAX failed")?;
+    f2.check_invariants()?;
 
     Ok(())
 }

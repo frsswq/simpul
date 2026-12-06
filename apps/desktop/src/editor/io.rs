@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 
 use flow_core::{
     Workbook, import_logo_bytes, load_workbook_bytes, set_logo, set_logo_scale_pct, template_for,
-    write_file_atomic, write_png, write_workbook_drawio, write_workbook_json, write_workbook_pdf,
-    write_workbook_vsdx,
+    write_file_atomic, write_png, write_workbook_drawio, write_workbook_pdf, write_workbook_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
@@ -247,7 +246,7 @@ impl FlowchartEditor {
         }
     }
 
-    pub(super) fn action_save_json(
+    pub(super) fn action_save(
         &mut self,
         _: &SaveFlow,
         window: &mut Window,
@@ -627,18 +626,11 @@ fn write_workbook_to_path(workbook: &Workbook, path: &Path) -> Result<(), String
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("drawio") => {
-            let xml = write_workbook_drawio(workbook);
-            write_file_atomic(path, xml.as_bytes()).map_err(|e| e.to_string())
-        }
-        Some("json") => {
-            let json = write_workbook_json(workbook).map_err(|e| e.to_string())?;
-            write_file_atomic(path, json.as_bytes()).map_err(|e| e.to_string())
-        }
-        _ => {
-            let bytes = write_workbook_vsdx(workbook).map_err(|e| e.to_string())?;
-            write_file_atomic(path, &bytes).map_err(|e| e.to_string())
-        }
+    if ext.as_deref() == Some("drawio") {
+        let xml = write_workbook_drawio(workbook);
+        write_file_atomic(path, xml.as_bytes()).map_err(|e| e.to_string())
+    } else {
+        let bytes = write_workbook_vsdx(workbook).map_err(|e| e.to_string())?;
+        write_file_atomic(path, &bytes).map_err(|e| e.to_string())
     }
 }

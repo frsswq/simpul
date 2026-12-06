@@ -1,4 +1,4 @@
-//! Generative export and round-trip property tests for `.vsdx`, `.drawio`, `.json`, and `.svg`
+//! Generative export and round-trip property tests for `.vsdx`, `.drawio`, and `.svg`
 //! covering historical bugs `2b9bacc`, `b642009`, `95ce455`, `7d00cf6`, and `1fa1349`.
 
 use std::collections::HashSet;
@@ -9,9 +9,9 @@ use flow_core::{
     DocumentStyle, End, Flow, LayoutSpacing, Point, Rect, Side, TextStylePatch,
     apply_text_style_to_items, apply_text_style_to_lane, document_box_rect,
     document_stack_back_rect, drag_path_segment, frame_of, has_manual_routing, layout_flow,
-    load_flow_bytes, new_flow, parse_flow_json, reconnect_line, reset_layout_spacing,
-    reset_line_routing, reset_line_via, sample_flow, set_layout_spacing, set_line_sides,
-    set_line_via, write_drawio, write_flow_json, write_svg, write_vsdx,
+    load_flow_bytes, new_flow, reconnect_line, reset_layout_spacing, reset_line_routing,
+    reset_line_via, sample_flow, set_layout_spacing, set_line_sides, set_line_via, write_drawio,
+    write_svg, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -356,9 +356,9 @@ pub(crate) fn prop_vsdx_export_invariants(rng: &mut Rng) -> Result<(), String> {
 }
 
 /// Historical Bug H13 (`7d00cf6`, `9851c37`, `f1d8393`, `1fa1349`) + Counterexample I-13:
-/// Lossless round-trip across `.json`, `.drawio`, and `.vsdx` (including `new_flow("sop")` with
+/// Lossless round-trip across `.drawio` and `.vsdx` (including `new_flow("sop")` with
 /// empty header fields) plus well-formed `.svg` output.
-pub(crate) fn prop_roundtrip_json_drawio_vsdx_svg(rng: &mut Rng) -> Result<(), String> {
+pub(crate) fn prop_roundtrip_drawio_vsdx_svg(rng: &mut Rng) -> Result<(), String> {
     let mut cases: Vec<(String, Flow)> = vec![("new_flow".to_owned(), new_flow("sop"))];
     for trial in 0..20 {
         cases.push((format!("rand-{trial}"), gen_valid_flow(rng, 4, 10)));
@@ -366,14 +366,6 @@ pub(crate) fn prop_roundtrip_json_drawio_vsdx_svg(rng: &mut Rng) -> Result<(), S
 
     for (label, flow) in cases {
         flow.check_invariants()?;
-
-        // JSON round-trip
-        let json = write_flow_json(&flow).map_err(|e| format!("{label} write_json: {e}"))?;
-        let from_json = parse_flow_json(&json).map_err(|e| format!("{label} parse_json: {e}"))?;
-        check(
-            from_json == flow,
-            format!("{label}: JSON round-trip mismatch"),
-        )?;
 
         // .drawio round-trip
         let drawio_xml = write_drawio(&flow);
@@ -432,7 +424,7 @@ fn seg_intersects_rect_interior(a: Point, b: Point, rect: Rect) -> bool {
 }
 
 /// Verify document callouts act as auto-routing obstacles and Visio-style manual segment
-/// dragging preserves orthogonality and round-trips losslessly across `.json`/`.drawio`/`.vsdx`.
+/// dragging preserves orthogonality and round-trips losslessly across `.drawio` and `.vsdx`.
 pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), String> {
     let sample = sample_flow();
     let layout = layout_flow(&sample);
@@ -473,7 +465,7 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
     }
 
     // 2. Drag segments on straight (`len == 2`), L-bend (`len == 3`), and multi-segment (`len >= 4`)
-    // connectors and verify orthogonality + lossless `.json`/`.drawio`/`.vsdx` round-trip.
+    // connectors and verify orthogonality + lossless `.drawio`/`.vsdx` round-trip.
     let mut dragged_flow = sample.clone();
     let mut exercised_count = 0usize;
     for (idx, line) in sample.lines.iter().enumerate() {
@@ -513,14 +505,7 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
         )?;
     }
 
-    // Lossless round-trip of `Line::via` across JSON, `.drawio`, and `.vsdx`.
-    let json = write_flow_json(&dragged_flow).map_err(|e| format!("via json: {e}"))?;
-    let from_json = parse_flow_json(&json).map_err(|e| format!("via parse json: {e}"))?;
-    check(
-        from_json == dragged_flow,
-        "Line::via JSON round-trip mismatch",
-    )?;
-
+    // Lossless round-trip of `Line::via` across `.drawio` and `.vsdx`.
     let drawio_xml = write_drawio(&dragged_flow);
     parse_xml_strict("via.drawio", &drawio_xml)?;
     let from_drawio =
@@ -571,7 +556,7 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
     )?;
 
     // 3. Batch single/multi-select and swimlane typography (Font, Size, StepSize, Bold, Reset)
-    // round-trips losslessly across `.json`, `.drawio`, and `.vsdx`.
+    // round-trips losslessly across `.drawio` and `.vsdx`.
     let batch_ids = HashSet::from([
         sample.steps[1].id.clone(),
         sample.steps[2].id.clone(),
@@ -611,11 +596,6 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
         "batch typography patch did not apply to multi-selected items and swimlane",
     )?;
 
-    let styled_json = write_flow_json(&styled).map_err(|e| format!("styled json: {e}"))?;
-    check(
-        parse_flow_json(&styled_json).map_err(|e| format!("styled parse json: {e}"))? == styled,
-        "TextStyle JSON round-trip mismatch",
-    )?;
     let styled_drawio = write_drawio(&styled);
     parse_xml_strict("styled.drawio", &styled_drawio)?;
     check(
@@ -643,7 +623,7 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
     )?;
 
     // 4. Custom horizontal and vertical margin spacing changes frame geometry and round-trips
-    // losslessly across `.json`, `.drawio`, and `.vsdx`.
+    // losslessly across `.drawio` and `.vsdx`.
     let base_frame = frame_of(&sample);
     let compact = set_layout_spacing(
         &sample,
@@ -673,11 +653,6 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
         format!(
             "LayoutSpacing did not resize frame as expected: compact={compact_frame:?}, base={base_frame:?}, spacious={spacious_frame:?}"
         ),
-    )?;
-    let sp_json = write_flow_json(&compact).map_err(|e| format!("spacing json: {e}"))?;
-    check(
-        parse_flow_json(&sp_json).map_err(|e| format!("spacing parse json: {e}"))? == compact,
-        "LayoutSpacing JSON round-trip mismatch",
     )?;
     let sp_drawio = write_drawio(&compact);
     parse_xml_strict("spacing.drawio", &sp_drawio)?;

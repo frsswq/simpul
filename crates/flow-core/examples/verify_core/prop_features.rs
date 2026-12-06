@@ -9,10 +9,10 @@ use flow_core::{
     DraftStore, End, FlowLogo, FlowPage, GridSlot, OffPageDirection, Rect, StepKind, add_line,
     auto_page_break_columns, compute_opc_layouts, duplicate_steps, enable_auto_page_breaks,
     extract_clipboard, import_logo_bytes, layout_flow, load_flow_bytes, move_page_break, new_flow,
-    off_page_tag, opc_gutters, page_break_columns, parse_flow_json, paste_clipboard, place_step,
-    read_vsdx, remove_lane, reset_page_breaks, sample_flow, set_label, set_logo, set_page_breaks,
-    split_flow_pages, toggle_page_break, write_drawio, write_file_atomic, write_flow_json,
-    write_pdf_paginated, write_png, write_svg, write_svg_pages, write_vsdx,
+    off_page_tag, opc_gutters, page_break_columns, paste_clipboard, place_step, read_vsdx,
+    remove_lane, reset_page_breaks, sample_flow, set_label, set_logo, set_page_breaks,
+    split_flow_pages, toggle_page_break, write_drawio, write_file_atomic, write_pdf_paginated,
+    write_png, write_svg, write_svg_pages, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -267,7 +267,7 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
             )?;
         }
 
-        // Verify user-adjustable page_breaks (custom cut, move, toggle to 1 page, JSON round-trip, reset).
+        // Verify user-adjustable page_breaks (custom cut, move, toggle to 1 page, draw.io round-trip, reset).
         let custom = set_page_breaks(&flow, vec![5, 2, 0, 2]);
         custom.check_invariants()?;
         check(
@@ -276,13 +276,12 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
                 && split_flow_pages(&custom, max_cols).len() == 3,
             format!("trial {trial}: custom page_breaks normalization or splitting mismatch"),
         )?;
-        let json_custom = write_flow_json(&custom)
-            .map_err(|e| format!("trial {trial}: write_flow_json failed: {e}"))?;
-        let parsed_custom = parse_flow_json(&json_custom)
-            .map_err(|e| format!("trial {trial}: parse_flow_json failed: {e}"))?;
+        let drawio_custom = write_drawio(&custom);
+        let parsed_custom = load_flow_bytes(drawio_custom.as_bytes())
+            .map_err(|e| format!("trial {trial}: load_flow_bytes(drawio) failed: {e}"))?;
         check(
             parsed_custom.page_breaks == Some(vec![2, 5]),
-            format!("trial {trial}: page_breaks lost on JSON round-trip"),
+            format!("trial {trial}: page_breaks lost on draw.io round-trip"),
         )?;
         let moved = move_page_break(&custom, 2, 3, max_cols);
         moved.check_invariants()?;
@@ -532,12 +531,12 @@ pub(crate) fn prop_draft_library_persistence() -> Result<(), String> {
         .save_draft(
             "draft-2",
             &flow_b,
-            Some(Path::new("/tmp/example.json")),
+            Some(Path::new("/tmp/example.vsdx")),
             2000,
         )
         .map_err(|e| format!("save draft-2 failed: {e}"))?;
     check(
-        meta_a.id == "draft-1" && meta_b.file_path.as_deref() == Some("/tmp/example.json"),
+        meta_a.id == "draft-1" && meta_b.file_path.as_deref() == Some("/tmp/example.vsdx"),
         "DraftMeta fields mismatch",
     )?;
 
@@ -554,7 +553,7 @@ pub(crate) fn prop_draft_library_persistence() -> Result<(), String> {
             && listed[0].id == "draft-2"
             && listed[1].id == "draft-1"
             && DraftStore::next_draft_id(&listed) == "draft-3"
-            && DraftStore::find_draft_id_for_path(&listed, Path::new("/tmp/example.json"))
+            && DraftStore::find_draft_id_for_path(&listed, Path::new("/tmp/example.vsdx"))
                 .as_deref()
                 == Some("draft-2"),
         format!("unexpected draft listing or lookup: {listed:?}"),
@@ -593,7 +592,7 @@ pub(crate) fn prop_draft_library_persistence() -> Result<(), String> {
 }
 
 /// Property check for custom PNG/SVG logo import, hidden logos, and lossless round-trip across
-/// `.json`, `.drawio`, `.vsdx`, `.svg`, and `.png`.
+/// `.drawio`, `.vsdx`, `.svg`, and `.png`.
 pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
     check(import_logo_bytes(&[]).is_err(), "empty logo should fail")?;
     check(
@@ -621,10 +620,6 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
     for (label, logo_opt) in [("empty-default", None), ("custom-png", Some(imported))] {
         let with_logo = set_logo(&sample, logo_opt);
         with_logo.check_invariants()?;
-
-        let json = write_flow_json(&with_logo).map_err(|e| format!("{label} json: {e}"))?;
-        let from_json = parse_flow_json(&json).map_err(|e| format!("{label} parse json: {e}"))?;
-        check(from_json == with_logo, format!("{label}: JSON mismatch"))?;
 
         let drawio = write_drawio(&with_logo);
         parse_xml_strict(&format!("{label}.drawio"), &drawio)?;
@@ -668,16 +663,8 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
         )?;
     }
 
-    // Legacy JSON files using `"logo": "hidden"` must still parse and export cleanly as empty.
+    // Hidden logos must export cleanly as empty.
     let legacy_hidden = set_logo(&sample, Some(FlowLogo::Hidden));
-    let legacy_json =
-        write_flow_json(&legacy_hidden).map_err(|e| format!("legacy hidden json: {e}"))?;
-    let reparsed_hidden =
-        parse_flow_json(&legacy_json).map_err(|e| format!("legacy hidden parse: {e}"))?;
-    check(
-        reparsed_hidden == legacy_hidden,
-        "legacy hidden logo JSON did not round-trip",
-    )?;
     let hidden_svg = write_svg(&legacy_hidden);
     check(
         !hidden_svg.contains("data:image/png;base64,") && !hidden_svg.contains("#1D3863"),
@@ -686,7 +673,7 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
     Ok(())
 }
 
-/// Property check for lossless `page_breaks` round-trip across `.json`/`.drawio`/`.vsdx`,
+/// Property check for lossless `page_breaks` round-trip across `.drawio` and `.vsdx`,
 /// atomic file writes leaving zero temporary files, and `.vsdx` archive safety limits.
 pub(crate) fn prop_page_breaks_atomic_and_zip_limits() -> Result<(), String> {
     let sample = sample_flow();
@@ -696,13 +683,6 @@ pub(crate) fn prop_page_breaks_atomic_and_zip_limits() -> Result<(), String> {
             Some(cols) => set_page_breaks(&sample, cols),
         };
         flow.check_invariants()?;
-
-        let json = write_flow_json(&flow).map_err(|e| format!("{label} json: {e}"))?;
-        let from_json = parse_flow_json(&json).map_err(|e| format!("{label} parse json: {e}"))?;
-        check(
-            from_json == flow,
-            format!("{label}: JSON page_breaks mismatch"),
-        )?;
 
         let drawio = write_drawio(&flow);
         parse_xml_strict(&format!("{label}.drawio"), &drawio)?;

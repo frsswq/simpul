@@ -3,12 +3,13 @@
 //! Drives real `Flow`, `EditorMode`, `HoverState`, `OpenFileState`, `reconcile_editor_state`,
 //! and `check_editor_invariants` across every modeled action and writes JSON Lines observations.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use flow_core::{
-    End, Flow, GridSlot, Point, Side, StepKind, parse_flow_json, remove_items, remove_lane,
+    DocumentStyle, End, Flow, GridSlot, Lane, LayoutSpacing, Line, Point, Side, Step, StepKind,
+    TextStyle, remove_items, remove_lane,
 };
 use simpul_kernel::{Seq, Token};
 
@@ -63,23 +64,69 @@ struct EditorDriver {
     stale_open_applied: bool,
 }
 
+fn make_conform_flow(id: &str, steps: Vec<Step>, lines: Vec<Line>) -> Result<Flow, String> {
+    let flow = Flow {
+        id: id.to_owned(),
+        template: "sop".to_owned(),
+        fields: BTreeMap::new(),
+        logo: None,
+        logo_scale_pct: None,
+        title_style: TextStyle::default(),
+        code_style: TextStyle::default(),
+        page_breaks: None,
+        spacing: LayoutSpacing::default(),
+        lanes: vec![
+            Lane {
+                id: "l1".to_owned(),
+                name: "Lane 1".to_owned(),
+                style: TextStyle::default(),
+            },
+            Lane {
+                id: "l2".to_owned(),
+                name: "Lane 2".to_owned(),
+                style: TextStyle::default(),
+            },
+        ],
+        steps,
+        lines,
+    };
+    flow.check_invariants()?;
+    Ok(flow)
+}
+
+fn make_step(id: &str, number: &str, text: &str, lane: &str, col: u16) -> Step {
+    Step {
+        id: id.to_owned(),
+        number: number.to_owned(),
+        kind: StepKind::Process,
+        text: text.to_owned(),
+        lane: lane.to_owned(),
+        end_lane: None,
+        track: 0,
+        col,
+        document: None,
+        document_style: DocumentStyle::Single,
+        style: TextStyle::default(),
+    }
+}
+
 impl EditorDriver {
     fn new() -> Result<Self, String> {
-        let flow = parse_flow_json(
-            r#"{
-                "id": "editor-conform",
-                "template": "sop",
-                "lanes": [{"id":"l1","name":"Lane 1"},{"id":"l2","name":"Lane 2"}],
-                "steps": [
-                    {"id":"s1","number":"1","kind":"process","text":"One","lane":"l1","track":0,"col":0},
-                    {"id":"s2","number":"2","kind":"process","text":"Two","lane":"l2","track":0,"col":1}
-                ],
-                "lines": [
-                    {"id":"e1","from":{"step":"s1"},"to":{"step":"s2"}}
-                ]
-            }"#,
-        )
-        .map_err(|e| format!("EditorStateMachine trace parse_flow_json failed: {e}"))?;
+        let flow = make_conform_flow(
+            "editor-conform",
+            vec![
+                make_step("s1", "1", "One", "l1", 0),
+                make_step("s2", "2", "Two", "l2", 1),
+            ],
+            vec![Line {
+                id: "e1".to_owned(),
+                from: End::auto("s1"),
+                to: End::auto("s2"),
+                label: None,
+                via: Vec::new(),
+                style: TextStyle::default(),
+            }],
+        )?;
         Ok(Self {
             flow,
             selection: HashSet::new(),
@@ -586,10 +633,7 @@ pub(super) fn record_editor_state_machine(path: &Path) -> Result<(), String> {
     trace.action("KeyDeleteSelectedLane", None, &ed.state_json()?)?;
 
     // 7. ActionNew, InspectorRemoveLane, async OpenFileState (Cancel, stale gen rejected, fresh accepted) + KeyDeleteSelected.
-    ed.flow = parse_flow_json(
-        r#"{"id":"new","template":"sop","lanes":[{"id":"l1","name":"L1"},{"id":"l2","name":"L2"}],"steps":[],"lines":[]}"#,
-    )
-    .map_err(|e| format!("ActionNew flow parse failed: {e}"))?;
+    ed.flow = make_conform_flow("new", Vec::new(), Vec::new())?;
     ed.selection.clear();
     ed.selected_lane = None;
     ed.mode = EditorMode::Idle;
@@ -640,10 +684,7 @@ pub(super) fn record_editor_state_machine(path: &Path) -> Result<(), String> {
     }
     trace.action("StartOpenDialog", None, &ed.state_json()?)?;
 
-    ed.flow = parse_flow_json(
-        r#"{"id":"new2","template":"sop","lanes":[{"id":"l1","name":"L1"},{"id":"l2","name":"L2"}],"steps":[],"lines":[]}"#,
-    )
-    .map_err(|e| format!("ActionNew flow parse failed: {e}"))?;
+    ed.flow = make_conform_flow("new2", Vec::new(), Vec::new())?;
     ed.selection.clear();
     ed.selected_lane = None;
     ed.mode = EditorMode::Idle;
@@ -693,10 +734,11 @@ pub(super) fn record_editor_state_machine(path: &Path) -> Result<(), String> {
             if cap_gen < ed.doc_gen || req.get() < ed.open_seq.current().map_or(0, Token::get) {
                 ed.stale_open_applied = true;
             }
-            ed.flow = parse_flow_json(
-                r#"{"id":"opened","template":"sop","lanes":[{"id":"l1","name":"L1"},{"id":"l2","name":"L2"}],"steps":[{"id":"s1","number":"1","kind":"process","text":"Loaded","lane":"l1","track":0,"col":0}],"lines":[]}"#,
-            )
-            .map_err(|e| format!("CompleteOpenDialog flow parse failed: {e}"))?;
+            ed.flow = make_conform_flow(
+                "opened",
+                vec![make_step("s1", "1", "Loaded", "l1", 0)],
+                Vec::new(),
+            )?;
             ed.selection.clear();
             ed.selected_lane = None;
             ed.mode = EditorMode::Idle;

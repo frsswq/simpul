@@ -1,5 +1,5 @@
 //! Pure Rust strict-grid swimlane flowchart model, deterministic layout, orthogonal routing,
-//! crossing hops, undo/redo history, and `.json`/`.drawio`/`.vsdx`/`.svg`/`.pdf`/`.png` I/O.
+//! crossing hops, undo/redo history, and `.vsdx`/`.drawio`/`.svg`/`.pdf`/`.png` I/O.
 
 pub mod edits;
 pub mod export;
@@ -87,7 +87,6 @@ pub use pagination::{
 };
 pub use parse::{
     FlowError, LoadedFlow, load_flow_bytes, load_flow_bytes_with_info, load_workbook_bytes,
-    parse_flow_json, write_flow_json,
 };
 pub use quantize::{RawPlacedStep, quantize_steps_to_grid};
 pub use route::{
@@ -96,4 +95,4 @@ pub use route::{
 };
 pub use sample::{large_sample_flow, large_sample_workbook, sample_flow};
 pub use template::{FrameSpec, SOP_TEMPLATE, Template, TemplateField, template_for};
-pub use workbook::{Sheet, Workbook, parse_workbook_json, write_workbook_json};
+pub use workbook::{Sheet, Workbook};

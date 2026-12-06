@@ -1,4 +1,4 @@
-//! Snap freeform pixel-positioned steps (from external `.drawio`, `.vsdx`, or legacy `.json`
+//! Snap freeform pixel-positioned steps (from external `.drawio` or `.vsdx`
 //! files) onto the strict swimlane-column grid without slot or cross-lane collisions.
 
 use std::collections::{HashMap, HashSet};

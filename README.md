@@ -5,14 +5,14 @@
 # Simpul
 
 Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
-It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, `.png`, and `.json` with matching layout and styles.
+It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, and `.png` with matching layout and styles.
 
 ## Architecture
 
 The Cargo workspace contains three crates:
 
 - `crates/flow-core`: Pure Rust domain crate with zero UI dependencies.
-  It defines the flowchart and multi-sheet workbook data model (`Workbook`, `Sheet`, `Flow`, `Lane`, `Step`, `StepKind`, `Line`, `End`, `Side`, `Point`, `Rect`, `Template`, `Logo`), layout frame calculations, per-column and per-row spacing overrides, orthogonal connector routing, line crossing jump arcs (`hops`), flow-order auto-numbering, undo/redo history, JSON schema validation, multi-page `.drawio` XML export, vector `.svg` / `.png` / multi-page `.pdf` rendering, and multi-page `.vsdx` Visio archive export with an embedded clean `starter.vsdx` template.
+  It defines the flowchart and multi-sheet workbook data model (`Workbook`, `Sheet`, `Flow`, `Lane`, `Step`, `StepKind`, `Line`, `End`, `Side`, `Point`, `Rect`, `Template`, `Logo`), layout frame calculations, per-column and per-row spacing overrides, orthogonal connector routing, line crossing jump arcs (`hops`), flow-order auto-numbering, undo/redo history, multi-page `.drawio` XML import/export, vector `.svg` / `.png` / multi-page `.pdf` rendering, and multi-page `.vsdx` Visio archive import/export with an embedded clean `starter.vsdx` template.
 - `crates/simpul-kernel`: Zero-dependency shell kernel crate providing explicit state-machine fencing tokens (`Seq`, `Token`), stack-inline effect lists (`Effects`), typed per-window `StateSlots`, and `CommandRegistry`.
 - `apps/desktop` (`simpul-desktop`, binary `simpul`): Native desktop GUI built on GPUI and `gpui-component`, structured as a shared library (`src/lib.rs`) with a thin native entrypoint (`src/main.rs`).
   It renders the two-row top ribbon, slim left stencil rail, custom `canvas()` viewport with explicit world-to-screen camera, Visio-style bottom sheet tabs, and status bar.
@@ -22,7 +22,7 @@ The Cargo workspace contains three crates:
 - Every step lives at a unique discrete grid slot `(lane, track, col)` with canonical shape sizes (`120x80` for `Process`, `Decision`, `Subprocess`; `80x30` for `Start` and `End`).
 - Deterministic layout projection (`layout_flow`) computes all column positions, automatic swimlane heights, document callouts (single or stacked multi-document), and obstacle-avoiding orthogonal connector paths.
 - Connectors are always glued to two valid distinct steps, pick clean orthogonal ports automatically with optional per-end side overrides, and render 8 px semicircular crossing jump arcs (`arc_to`).
-- Legacy freeform `.drawio`, `.vsdx`, and `.json` files automatically quantize onto the strict swimlane-column grid on load.
+- External freeform `.drawio` and `.vsdx` files automatically quantize onto the strict swimlane-column grid on load.
 - Shapes (`Process`, `Decision`, `Subprocess`, `Start`, `End`, and `Document` overlays) are drawn with GPUI `PathBuilder`.
 - Dashed grey lane dividers use `PathBuilder::dash_array`.
 - Bottom-to-top vertical lane headers render through `Window::paint_svg` with `TransformationMatrix::rotate`.
@@ -71,7 +71,7 @@ Or use the fast local iteration alias (skips debug symbols and maximizes paralle
 cargo dev-fast
 ```
 
-Export and validate the built-in non-confidential sample flowchart to `.json`, `.drawio`, and `.vsdx`:
+Export and validate the built-in non-confidential sample flowchart to `.drawio`, `.vsdx`, `.png`, and `.pdf`:
 
 ```bash
 cargo run -p flow-core --example export_sample -- ./out
@@ -97,7 +97,7 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Action | Shortcut / Gesture |
 | --- | --- |
 | New SOP flowchart | `Ctrl+N` / `Cmd+N` |
-| Open flowchart (`.vsdx`, `.drawio`, or `.json`) | `Ctrl+O` / `Cmd+O` |
+| Open flowchart (`.vsdx` or `.drawio`) | `Ctrl+O` / `Cmd+O` |
 | Save flowchart (defaults to `.vsdx`) | `Ctrl+S` / `Cmd+S` |
 | Save flowchart as a new file | `Ctrl+Shift+S` / `Cmd+Shift+S` |
 | Open Command Palette | `Ctrl+K` / `Cmd+K` or `Ctrl+Shift+P` / `Cmd+Shift+P` |
@@ -129,7 +129,7 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Zoom around cursor | `Ctrl`/`Cmd` + mouse wheel or `Ctrl`/`Cmd` + trackpad pinch/scroll |
 | Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (`Cmd+=` / `Cmd+-` / `Cmd+0` on macOS, or `Ctrl+Shift+W` / `Cmd+Shift+W` for Fit) |
 | Pan viewport | Middle-drag, `Space` + left-drag, or two-finger trackpad scroll |
-| Open file by drag-and-drop | Drag a `.vsdx`, `.drawio`, or `.json` file onto the window |
+| Open file by drag-and-drop | Drag a `.vsdx` or `.drawio` file onto the window |
 | Quit Simpul | `Ctrl+Q` / `Cmd+Q` |
 | Multi-select steps | `Shift` + click or drag marquee box |
 | Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the mini menu (Top and Bottom arrows offer both `Next lane`/`Prev lane` and `Same lane` rows) |
@@ -137,7 +137,7 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 
 ## Additional Capabilities
 
-- Visio-style multi-sheet workbooks keep multiple flowcharts in one `.vsdx`, `.drawio`, `.pdf`, or `.json` file with per-sheet undo history.
+- Visio-style multi-sheet workbooks keep multiple flowcharts in one `.vsdx`, `.drawio`, or `.pdf` file with per-sheet undo history.
 - Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during vector PDF/SVG export and in the bottom strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
 - Background local autosave persists the active workbook into `DraftStore` for crash recovery and restores the most recent workbook on launch (pass `--sample` to start with the built-in sample).
 

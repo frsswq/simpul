@@ -514,41 +514,6 @@ pub fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> 
     Ok(parts)
 }
 
-/// Extract legacy Simpul base64 payload from `<SolutionXML Name="simpul"><SimpulFlow>...</SimpulFlow></SolutionXML>`.
-pub fn extract_solution_xml(document_xml: &str) -> Result<Option<String>, VsdxError> {
-    let mut reader = Reader::from_str(document_xml);
-    let mut in_solution = false;
-    let mut in_flow = false;
-    let mut payload = String::new();
-    loop {
-        match reader.read_event()? {
-            Event::Eof => break,
-            Event::Start(e)
-                if e.name().as_ref() == b"SolutionXML"
-                    && attr_string(&e, b"Name").as_deref() == Some("simpul") =>
-            {
-                in_solution = true;
-            }
-            Event::End(e) if in_solution && e.name().as_ref() == b"SolutionXML" => {
-                return Ok((!payload.is_empty()).then_some(payload));
-            }
-            Event::Start(e) if in_solution && e.name().as_ref() == b"SimpulFlow" => {
-                in_flow = true;
-            }
-            Event::End(e) if in_flow && e.name().as_ref() == b"SimpulFlow" => {
-                in_flow = false;
-            }
-            Event::Text(t) if in_flow => {
-                if let Ok(text) = t.decode() {
-                    payload.push_str(&text);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
-}
-
 fn strip_custom_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Cursor::new(Vec::new()));

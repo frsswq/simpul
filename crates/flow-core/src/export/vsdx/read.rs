@@ -3,21 +3,18 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, Lane, LayoutSpacing, Line,
     MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
-use crate::parse::{FlowError, LoadedFlow, parse_flow_json};
+use crate::parse::{FlowError, LoadedFlow};
 use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
 use crate::template::template_for;
 use crate::workbook::{Sheet, Workbook};
 
 use super::media::extract_logo_from_vsdx;
-use super::package::{Parts, extract_solution_xml, part_text, unzip_parts};
+use super::package::{Parts, unzip_parts};
 use super::parse::{ParsedPage, parse_all_pages, parse_first_page};
 use super::resolve::{
     ResolvedShape, clean_visio_text, compute_frame_offset, extract_group_heading,
@@ -29,8 +26,7 @@ use super::resolve::{
 /// Read any Microsoft Visio `.vsdx` archive natively into a validated strict-grid `Flow`.
 ///
 /// Native Visio shapes, CFF swimlanes, master types, and `<Connects>` are always the
-/// source of truth so edits made in Microsoft Visio are preserved. Falls back to legacy
-/// `<SolutionXML Name="simpul">` only if no native flowchart shapes are present.
+/// source of truth so edits made in Microsoft Visio are preserved.
 pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
     read_vsdx_with_info(bytes).map(|loaded| loaded.flow)
 }
@@ -45,20 +41,6 @@ pub fn read_vsdx_with_info(bytes: &[u8]) -> Result<LoadedFlow, FlowError> {
     let source_pages = parsed.page_count;
 
     let flow = build_flow_from_page(parsed, &parts)?;
-    if flow.steps.is_empty()
-        && let Ok(doc_xml) = part_text(&parts, "visio/document.xml")
-        && let Ok(Some(encoded)) = extract_solution_xml(&doc_xml)
-    {
-        let decoded = STANDARD
-            .decode(encoded.trim().as_bytes())
-            .map_err(|err| FlowError::Validation(format!("corrupt Simpul Visio payload: {err}")))?;
-        let json = String::from_utf8(decoded).map_err(|_| {
-            FlowError::Validation("invalid UTF-8 in Simpul Visio payload".to_owned())
-        })?;
-        let fallback = parse_flow_json(&json)?;
-        return Ok(LoadedFlow::from_pages(fallback, source_pages));
-    }
-
     Ok(LoadedFlow::from_pages(flow, source_pages))
 }
 
@@ -77,17 +59,7 @@ pub fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
         } else {
             raw_name
         };
-        let mut flow = build_flow_from_page(parsed, &parts)?;
-        if idx == 0
-            && flow.steps.is_empty()
-            && let Ok(doc_xml) = part_text(&parts, "visio/document.xml")
-            && let Ok(Some(encoded)) = extract_solution_xml(&doc_xml)
-            && let Ok(decoded) = STANDARD.decode(encoded.trim().as_bytes())
-            && let Ok(json) = String::from_utf8(decoded)
-            && let Ok(fallback) = parse_flow_json(&json)
-        {
-            flow = fallback;
-        }
+        let flow = build_flow_from_page(parsed, &parts)?;
         sheets.push(Sheet {
             id: format!("sheet-{}", idx + 1),
             name,

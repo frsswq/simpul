@@ -256,7 +256,7 @@ impl FlowchartEditor {
         match id {
             "file.new" => self.action_new(&NewFlow, window, cx),
             "file.open" => self.action_open(&OpenFlow, window, cx),
-            "file.save" => self.action_save_json(&SaveFlow, window, cx),
+            "file.save" => self.action_save(&SaveFlow, window, cx),
             "file.save_as" => self.action_save_as(&SaveFlowAs, window, cx),
             "sheet.add" => self.add_sheet(window, cx),
             "file.export_vsdx" => self.action_export_vsdx(&ExportVsdx, window, cx),

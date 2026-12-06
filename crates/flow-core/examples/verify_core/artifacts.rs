@@ -1,4 +1,4 @@
-//! Export artifact validation for `.json`, `.drawio`, and `.vsdx` across sample and stress fixtures.
+//! Export artifact validation for `.drawio`, `.vsdx`, `.pdf`, and `.png` across sample and stress fixtures.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,9 +8,9 @@ use std::path::Path;
 use flow_core::{
     DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step,
     StepKind, TextStyle, end_point_rect, frame_of, large_sample_flow, large_sample_workbook,
-    layout_flow, line_hops, load_workbook_bytes, parse_flow_json, sample_flow, split_flow_pages,
-    write_drawio, write_flow_json, write_pdf, write_png, write_vsdx, write_workbook_drawio,
-    write_workbook_json, write_workbook_pdf, write_workbook_vsdx,
+    layout_flow, line_hops, load_flow_bytes, load_workbook_bytes, sample_flow, split_flow_pages,
+    write_drawio, write_pdf, write_png, write_vsdx, write_workbook_drawio, write_workbook_pdf,
+    write_workbook_vsdx,
 };
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
@@ -495,13 +495,6 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
             )?;
         }
 
-        let json = write_flow_json(&flow).map_err(|e| format!("{name}: write_flow_json: {e}"))?;
-        let reparsed = parse_flow_json(&json).map_err(|e| format!("{name}: reparse: {e}"))?;
-        check(
-            reparsed == flow,
-            format!("{name}: JSON round-trip mismatch"),
-        )?;
-
         let drawio = write_drawio(&flow);
         verify_drawio(&format!("{name}.drawio"), &flow, &drawio)?;
 
@@ -538,8 +531,6 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
 
         if let Some(dir) = out_dir {
             fs::create_dir_all(dir).map_err(|e| format!("create_dir_all: {e}"))?;
-            fs::write(dir.join(format!("{name}.json")), &json)
-                .map_err(|e| format!("write {name}.json: {e}"))?;
             fs::write(dir.join(format!("{name}.drawio")), &drawio)
                 .map_err(|e| format!("write {name}.drawio: {e}"))?;
             fs::write(dir.join(format!("{name}.vsdx")), &vsdx)
@@ -553,42 +544,17 @@ pub(crate) fn verify_exports_and_parse(out_dir: Option<&Path>) -> Result<(), Str
 
     verify_large_workbook_artifacts(out_dir)?;
 
-    let bad_inputs = [
-        (
-            "empty lanes",
-            r#"{"id":"x","template":"sop","lanes":[],"steps":[],"lines":[]}"#,
-        ),
-        (
-            "duplicate lane id",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A","height":150},{"id":"l1","name":"B","height":150}],"steps":[],"lines":[]}"#,
-        ),
-        (
-            "duplicate step id",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A","height":150}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l1","x":100,"y":100,"width":120,"height":80},{"id":"s1","number":"2","kind":"process","text":"B","lane":"l1","x":300,"y":100,"width":120,"height":80}],"lines":[]}"#,
-        ),
-        (
-            "missing line endpoint",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A","height":150}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l1","x":100,"y":100,"width":120,"height":80}],"lines":[{"id":"e1","from":{"step":"s1","side":"right","at":0.5},"to":{"step":"ghost","side":"left","at":0.5}}]}"#,
-        ),
-        (
-            "self-loop line",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A","height":150}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l1","x":100,"y":100,"width":120,"height":80}],"lines":[{"id":"e1","from":{"step":"s1","side":"right","at":0.5},"to":{"step":"s1","side":"left","at":0.5}}]}"#,
-        ),
-        (
-            "duplicate directed line",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A","height":150}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l1","x":100,"y":100,"width":120,"height":80},{"id":"s2","number":"2","kind":"process","text":"B","lane":"l1","x":300,"y":100,"width":120,"height":80}],"lines":[{"id":"e1","from":{"step":"s1","side":"right","at":0.5},"to":{"step":"s2","side":"left","at":0.5}},{"id":"e2","from":{"step":"s1","side":"bottom","at":0.5},"to":{"step":"s2","side":"top","at":0.5}}]}"#,
-        ),
-        (
-            "duplicate line id",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A","height":150}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l1","x":100,"y":100,"width":120,"height":80},{"id":"s2","number":"2","kind":"process","text":"B","lane":"l1","x":300,"y":100,"width":120,"height":80}],"lines":[{"id":"e1","from":{"step":"s1","side":"right","at":0.5},"to":{"step":"s2","side":"left","at":0.5}},{"id":"e1","from":{"step":"s2","side":"left","at":0.5},"to":{"step":"s1","side":"right","at":0.5}}]}"#,
-        ),
-    ];
-    for (case_name, raw) in bad_inputs {
-        check(
-            parse_flow_json(raw).is_err(),
-            format!("parse_flow_json accepted invalid input ({case_name})"),
-        )?;
-    }
+    // User-facing loaders accept `.vsdx` and `.drawio` only, rejecting `.json` payloads cleanly.
+    let json_payload =
+        br#"{"id":"x","template":"sop","lanes":[{"id":"l1","name":"A"}],"steps":[],"lines":[]}"#;
+    check(
+        load_flow_bytes(json_payload).is_err(),
+        "load_flow_bytes must reject unsupported .json payloads",
+    )?;
+    check(
+        load_workbook_bytes(json_payload).is_err(),
+        "load_workbook_bytes must reject unsupported .json payloads",
+    )?;
 
     Ok(())
 }
@@ -597,8 +563,6 @@ fn verify_large_workbook_artifacts(out_dir: Option<&Path>) -> Result<(), String>
     let wb = large_sample_workbook();
     wb.check_invariants()?;
 
-    let json =
-        write_workbook_json(&wb).map_err(|e| format!("large_workbook write_workbook_json: {e}"))?;
     let drawio = write_workbook_drawio(&wb);
     parse_xml_strict("large_workbook.drawio", &drawio)?;
     let vsdx =
@@ -610,11 +574,7 @@ fn verify_large_workbook_artifacts(out_dir: Option<&Path>) -> Result<(), String>
         "large_workbook: invalid PDF output",
     )?;
 
-    for (ext, bytes) in [
-        ("json", json.as_bytes()),
-        ("drawio", drawio.as_bytes()),
-        ("vsdx", vsdx.as_slice()),
-    ] {
+    for (ext, bytes) in [("drawio", drawio.as_bytes()), ("vsdx", vsdx.as_slice())] {
         let round = load_workbook_bytes(bytes)
             .map_err(|e| format!("large_workbook round-trip load ({ext}): {e}"))?;
         round.check_invariants()?;
@@ -651,8 +611,6 @@ fn verify_large_workbook_artifacts(out_dir: Option<&Path>) -> Result<(), String>
 
     if let Some(dir) = out_dir {
         fs::create_dir_all(dir).map_err(|e| format!("create_dir_all: {e}"))?;
-        fs::write(dir.join("large_workbook.json"), &json)
-            .map_err(|e| format!("write large_workbook.json: {e}"))?;
         fs::write(dir.join("large_workbook.drawio"), &drawio)
             .map_err(|e| format!("write large_workbook.drawio: {e}"))?;
         fs::write(dir.join("large_workbook.vsdx"), &vsdx)

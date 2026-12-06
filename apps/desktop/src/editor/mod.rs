@@ -739,7 +739,7 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_toggle_command_palette))
             .on_action(cx.listener(Self::action_new))
             .on_action(cx.listener(Self::action_open))
-            .on_action(cx.listener(Self::action_save_json))
+            .on_action(cx.listener(Self::action_save))
             .on_action(cx.listener(Self::action_save_as))
             .on_action(cx.listener(Self::action_export_drawio))
             .on_action(cx.listener(Self::action_export_vsdx))

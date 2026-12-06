@@ -1,5 +1,5 @@
-//! Export the built-in sample flowchart to `.json`, `.drawio`, and `.vsdx`
-//! and validate all three generated artifacts.
+//! Export the built-in sample flowchart to `.drawio`, `.vsdx`, `.png`, and `.pdf`
+//! and validate the generated artifacts.
 
 use std::env;
 use std::fs;
@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    layout_flow, line_hops, load_workbook_bytes, parse_flow_json, sample_flow, write_drawio,
-    write_flow_json, write_pdf, write_png, write_vsdx, write_workbook_drawio, write_workbook_pdf,
+    layout_flow, line_hops, load_flow_bytes, load_workbook_bytes, sample_flow, write_drawio,
+    write_pdf, write_png, write_vsdx, write_workbook_drawio, write_workbook_pdf,
     write_workbook_vsdx,
 };
 use quick_xml::Reader;
@@ -85,11 +85,11 @@ fn collect_diagram_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> std::
         let path = entry.path();
         if path.is_dir() {
             collect_diagram_files(&path, out)?;
-        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-            e.eq_ignore_ascii_case("drawio")
-                || e.eq_ignore_ascii_case("vsdx")
-                || e.eq_ignore_ascii_case("json")
-        }) {
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("drawio") || e.eq_ignore_ascii_case("vsdx"))
+        {
             out.push(path);
         }
     }
@@ -308,32 +308,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let flow = sample_flow();
     flow.check_invariants()?;
 
-    let json = write_flow_json(&flow)?;
     let drawio = write_drawio(&flow);
     let vsdx = write_vsdx(&flow)?;
     let png = write_png(&flow)?;
     let pdf = write_pdf(&flow)?;
 
-    let parsed = parse_flow_json(&json)?;
-    if parsed != flow {
-        return Err("sample.json round-trip mismatch".into());
-    }
     verify_xml_well_formed("sample.drawio", &drawio)?;
     verify_vsdx_bytes(&vsdx, flow.lines.len() * 2)?;
+    if load_flow_bytes(drawio.as_bytes())? != flow {
+        return Err("sample.drawio round-trip mismatch".into());
+    }
+    if load_flow_bytes(&vsdx)? != flow {
+        return Err("sample.vsdx round-trip mismatch".into());
+    }
 
-    let json_path = out_dir.join("sample.json");
     let drawio_path = out_dir.join("sample.drawio");
     let vsdx_path = out_dir.join("sample.vsdx");
     let png_path = out_dir.join("sample.png");
     let pdf_path = out_dir.join("sample.pdf");
 
-    fs::write(&json_path, &json)?;
     fs::write(&drawio_path, &drawio)?;
     fs::write(&vsdx_path, &vsdx)?;
     fs::write(&png_path, &png)?;
     fs::write(&pdf_path, &pdf)?;
 
-    println!("Wrote and verified {}", json_path.display());
     println!("Wrote and verified {}", drawio_path.display());
     println!("Wrote and verified {}", vsdx_path.display());
     println!("Wrote and verified {}", png_path.display());

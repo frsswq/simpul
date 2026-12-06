@@ -18,16 +18,17 @@ use std::time::{Duration, Instant};
 
 use flow_core::svg_path::path_polygons;
 use flow_core::{
-    DocumentStyle, End, GridSlot, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind,
-    add_lane, add_line, chain_step, chain_step_same_lane, compact_grid, connect_toward,
-    delete_column, document_box_rect, insert_column, insert_lane_at, layout_flow, line_hops,
-    load_flow_bytes, load_flow_bytes_with_info, move_lane, move_step_to_new_column,
-    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, parse_flow_json,
-    path_through, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
-    remove_items, remove_lane, renumber, reorder_lane, reset_line_sides, route_orthogonal_avoiding,
-    sample_flow, set_document, set_document_style, set_line_sides, shows_number, simplify,
-    step_at_slot, step_visual_bottom_rect, svg_path_with_hops, toggle_step_number,
-    update_step_kind, update_step_text, write_drawio, write_pdf, write_png, write_svg, write_vsdx,
+    DocumentStyle, End, GridSlot, History, Lane, OccupiedSegment, Point, RawPlacedStep, Rect,
+    BRAND_LOGO, Side, StepKind, TextStyle, add_lane, add_line, chain_step, chain_step_same_lane,
+    compact_grid, connect_toward, delete_column, document_box_rect, insert_column, insert_lane_at,
+    layout_flow, line_hops, load_flow_bytes, load_flow_bytes_with_info, move_lane,
+    move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
+    new_flow, path_through, place_step, place_step_in_new_column, place_step_in_new_track,
+    quantize_steps_to_grid, reconnect_line, remove_items, remove_lane, renumber, reorder_lane,
+    reset_line_sides, route_orthogonal_avoiding, sample_flow, set_document, set_document_style,
+    set_line_sides, shows_number, simplify, step_at_slot, step_visual_bottom_rect,
+    svg_path_with_hops, toggle_step_number, update_step_kind, update_step_text, write_drawio,
+    write_pdf, write_png, write_svg, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -464,24 +465,74 @@ fn verify_edits_and_history() -> Result<(), String> {
         "Switching Process to End did not clear document, document_style, and number",
     )?;
 
-    // Verify legacy pixel JSON upgrades cleanly onto the grid via quantizer.
-    let legacy_json = r#"{
-        "id": "legacy",
-        "template": "sop",
-        "lanes": [{"id":"l0","name":"A","height":150},{"id":"l1","name":"B","height":150}],
-        "steps": [
-            {"id":"s1","number":"","kind":"start","text":"Start","lane":"l0","x":160,"y":100,"width":80,"height":30},
-            {"id":"s2","number":"1","kind":"process","text":"Work","lane":"l0","x":340,"y":90,"width":120,"height":80},
-            {"id":"s3","number":"2","kind":"process","text":"Parallel","lane":"l0","x":350,"y":200,"width":120,"height":80}
+    // Verify freeform pixel-placed steps quantize cleanly onto the strict grid.
+    let q_lanes = vec![
+        Lane {
+            id: "l0".to_owned(),
+            name: "A".to_owned(),
+            style: TextStyle::default(),
+        },
+        Lane {
+            id: "l1".to_owned(),
+            name: "B".to_owned(),
+            style: TextStyle::default(),
+        },
+    ];
+    let quantized = quantize_steps_to_grid(
+        &q_lanes,
+        vec![
+            RawPlacedStep {
+                id: "s1".to_owned(),
+                number: String::new(),
+                kind: StepKind::Start,
+                text: "Start".to_owned(),
+                lane: "l0".to_owned(),
+                end_lane: None,
+                center_x: 200.0,
+                center_y: 115.0,
+                document: None,
+                document_style: DocumentStyle::Single,
+                explicit_col: None,
+                explicit_track: None,
+                style: TextStyle::default(),
+            },
+            RawPlacedStep {
+                id: "s2".to_owned(),
+                number: "1".to_owned(),
+                kind: StepKind::Process,
+                text: "Work".to_owned(),
+                lane: "l0".to_owned(),
+                end_lane: None,
+                center_x: 400.0,
+                center_y: 130.0,
+                document: None,
+                document_style: DocumentStyle::Single,
+                explicit_col: None,
+                explicit_track: None,
+                style: TextStyle::default(),
+            },
+            RawPlacedStep {
+                id: "s3".to_owned(),
+                number: "2".to_owned(),
+                kind: StepKind::Process,
+                text: "Parallel".to_owned(),
+                lane: "l0".to_owned(),
+                end_lane: None,
+                center_x: 410.0,
+                center_y: 240.0,
+                document: None,
+                document_style: DocumentStyle::Single,
+                explicit_col: None,
+                explicit_track: None,
+                style: TextStyle::default(),
+            },
         ],
-        "lines": [{"id":"e1","from":{"step":"s1","side":"right","at":0.5},"to":{"step":"s2","side":"left","at":0.5}}]
-    }"#;
-    let migrated = parse_flow_json(legacy_json)
-        .map_err(|e| format!("legacy pixel JSON migration failed: {e}"))?;
-    migrated.check_invariants()?;
+    );
     check(
-        migrated.steps.len() == 3 && migrated.steps[1].col == migrated.steps[2].col,
-        "legacy JSON quantizer did not cluster aligned steps into same column with distinct tracks",
+        quantized.len() == 3
+            && quantized[1].col == quantized[2].col
+            && quantized[1].track != quantized[2].track,
+        "quantizer did not cluster aligned steps into same column with distinct tracks",
     )?;
 
     // Verify lossless .vsdx and .drawio round-trip via load_flow_bytes.

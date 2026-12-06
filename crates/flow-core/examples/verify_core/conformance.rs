@@ -6,16 +6,16 @@
 //! Each recorder executes real `flow-core` functions, abstracts the resulting Rust state into the
 //! matching TLA+ state space, and writes JSON Lines observations consumed by `everystate conform`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flow_core::{
-    DocumentStyle, End, Flow, GridSlot, History, StepKind, Waypoint, add_lane, add_line,
-    delete_column, insert_column, move_step_to_new_track, move_step_to_slot, new_flow,
-    parse_flow_json, place_step, place_step_in_new_track, reconnect_line, remove_items,
+    DocumentStyle, End, Flow, GridSlot, History, Lane, LayoutSpacing, Line, Step, StepKind,
+    TextStyle, Waypoint, add_lane, add_line, delete_column, insert_column, move_step_to_new_track,
+    move_step_to_slot, new_flow, place_step, place_step_in_new_track, reconnect_line, remove_items,
     remove_lane, renumber, reset_line_via, set_document, set_document_style, set_line_via,
     set_step_end_lane, toggle_step_number, update_step_kind, update_step_number,
 };
@@ -520,21 +520,66 @@ impl FlowIdMap {
 }
 
 fn record_flow_document(path: &Path) -> Result<(), String> {
-    // Parse initial document through `parse_flow_json` so parse.rs stays aligned with Init.
-    let init_json = r#"{
-        "id": "conform-doc",
-        "template": "sop",
-        "lanes": [{"id":"l1","name":"Lane 1"},{"id":"l2","name":"Lane 2"}],
-        "steps": [
-            {"id":"s1","number":"1","kind":"process","text":"One","lane":"l1","track":0,"col":0},
-            {"id":"s2","number":"2","kind":"process","text":"Two","lane":"l2","track":0,"col":1}
+    let mut flow = Flow {
+        id: "conform-doc".to_owned(),
+        template: "sop".to_owned(),
+        fields: BTreeMap::new(),
+        logo: None,
+        logo_scale_pct: None,
+        title_style: TextStyle::default(),
+        code_style: TextStyle::default(),
+        page_breaks: None,
+        spacing: LayoutSpacing::default(),
+        lanes: vec![
+            Lane {
+                id: "l1".to_owned(),
+                name: "Lane 1".to_owned(),
+                style: TextStyle::default(),
+            },
+            Lane {
+                id: "l2".to_owned(),
+                name: "Lane 2".to_owned(),
+                style: TextStyle::default(),
+            },
         ],
-        "lines": [
-            {"id":"e1","from":{"step":"s1"},"to":{"step":"s2"}}
-        ]
-    }"#;
-    let mut flow = parse_flow_json(init_json)
-        .map_err(|e| format!("FlowDocument trace parse_flow_json failed: {e}"))?;
+        steps: vec![
+            Step {
+                id: "s1".to_owned(),
+                number: "1".to_owned(),
+                kind: StepKind::Process,
+                text: "One".to_owned(),
+                lane: "l1".to_owned(),
+                end_lane: None,
+                track: 0,
+                col: 0,
+                document: None,
+                document_style: DocumentStyle::Single,
+                style: TextStyle::default(),
+            },
+            Step {
+                id: "s2".to_owned(),
+                number: "2".to_owned(),
+                kind: StepKind::Process,
+                text: "Two".to_owned(),
+                lane: "l2".to_owned(),
+                end_lane: None,
+                track: 0,
+                col: 1,
+                document: None,
+                document_style: DocumentStyle::Single,
+                style: TextStyle::default(),
+            },
+        ],
+        lines: vec![Line {
+            id: "e1".to_owned(),
+            from: End::auto("s1"),
+            to: End::auto("s2"),
+            label: None,
+            via: Vec::new(),
+            style: TextStyle::default(),
+        }],
+    };
+    flow.check_invariants()?;
     let mut ids = FlowIdMap::new();
     let mut trace = TraceWriter::create(path)?;
     trace.init(ids.abstract_flow(&flow)?)?;

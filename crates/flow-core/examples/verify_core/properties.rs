@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use flow_core::{
-    DocumentStyle, End, Flow, GridSlot, History, Lane, LayoutSpacing, Side, StepKind, TextStyle,
-    add_line, parse_flow_json, place_step, reconnect_line, remove_lane, renumber, set_document,
+    DocumentStyle, End, Flow, GridSlot, History, Lane, LayoutSpacing, RawPlacedStep, Side,
+    StepKind, TextStyle, add_line, load_flow_bytes, load_workbook_bytes, place_step,
+    quantize_steps_to_grid, reconnect_line, remove_lane, renumber, set_document,
     set_document_style, set_label, set_lanes, toggle_step_number, update_step_kind,
     update_step_number, update_step_text,
 };
@@ -316,84 +317,113 @@ fn prop_set_lanes_and_lane_ops(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
-/// Historical Bug H4 (`12d17ce`) + Counterexamples I-2, I-3, I-8:
-/// `parse_flow_json` rejects invalid graphs/IDs/overflowing legacy coordinates and compacts
-/// tracks so every parsed `Flow` satisfies all invariants.
-fn prop_parse_flow_json_boundary(rng: &mut Rng) -> Result<(), String> {
-    // Reject colliding step/line IDs and overflowing legacy pixel centers (x + w/2 = inf).
-    let adversarial = [
+/// Boundary checks: `load_flow_bytes` and `load_workbook_bytes` reject unsupported `.json`,
+/// corrupt bytes, and invalid XML, while `quantize_steps_to_grid` normalizes arbitrary finite
+/// positions and gapped tracks into invariant-valid strict-grid steps.
+fn prop_load_and_quantize_boundary(rng: &mut Rng) -> Result<(), String> {
+    let rejected: [(&str, &[u8]); 5] = [
+        ("empty", b""),
         (
-            "colliding step and line id",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l0","name":"A"}],"steps":[{"id":"x1","number":"1","kind":"process","text":"A","lane":"l0","col":0},{"id":"x2","number":"2","kind":"process","text":"B","lane":"l0","col":1}],"lines":[{"id":"x1","from":{"step":"x1"},"to":{"step":"x2"}}]}"#,
+            "json object",
+            br#"{"id":"x","template":"sop","lanes":[],"steps":[],"lines":[]}"#,
         ),
-        (
-            "overflowing legacy center_x",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l0","name":"A"}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l0","x":1.5e308,"y":100,"width":1.5e308,"height":80}],"lines":[]}"#,
-        ),
-        (
-            "overflowing legacy center_y",
-            r#"{"id":"x","template":"sop","lanes":[{"id":"l0","name":"A"}],"steps":[{"id":"s1","number":"1","kind":"process","text":"A","lane":"l0","x":100,"y":1.5e308,"width":120,"height":1.5e308}],"lines":[]}"#,
-        ),
+        ("json array", b"[]"),
+        ("plain text", b"hello world"),
+        ("non-utf8", &[0xFF, 0xFE, 0x00, 0x01]),
     ];
-    for (name, raw) in adversarial {
+    for (name, raw) in rejected {
         check(
-            parse_flow_json(raw).is_err(),
-            format!("parse_flow_json accepted adversarial input: {name}"),
+            load_flow_bytes(raw).is_err(),
+            format!("load_flow_bytes accepted invalid input: {name}"),
+        )?;
+        check(
+            load_workbook_bytes(raw).is_err(),
+            format!("load_workbook_bytes accepted invalid input: {name}"),
         )?;
     }
 
-    // Random grid JSON with gapped tracks, unknown step lanes, and terminal docs/numbers
-    // must normalize cleanly into a fully invariant-valid Flow.
+    let lanes = vec![
+        Lane {
+            id: "l0".to_owned(),
+            name: "A".to_owned(),
+            style: TextStyle::default(),
+        },
+        Lane {
+            id: "l1".to_owned(),
+            name: "B".to_owned(),
+            style: TextStyle::default(),
+        },
+    ];
     for trial in 0..80 {
-        let track_gap = 2 + rng.usize(10);
-        let col = rng.usize(5);
-        let raw = format!(
-            r#"{{
-                "id": "norm-{trial}",
-                "template": "sop",
-                "lanes": [{{"id": "l0", "name": "A"}}, {{"id": "l1", "name": "B"}}],
-                "steps": [
-                    {{"id": "s1", "number": "99", "kind": "start", "text": "Go", "lane": "missing", "track": {track_gap}, "col": {col}, "document": "Bad", "document_style": "multiple"}},
-                    {{"id": "s2", "number": "1", "kind": "process", "text": "Do", "lane": "l0", "track": {track_gap}, "col": {col}, "document": "", "document_style": "multiple"}}
-                ],
-                "lines": [{{"id": "e1", "from": {{"step": "s1"}}, "to": {{"step": "s2"}}, "label": ""}}]
-            }}"#
-        );
-        let parsed = parse_flow_json(&raw)
-            .map_err(|e| format!("trial {trial} parse_flow_json failed: {e}"))?;
-        parsed
-            .check_invariants()
-            .map_err(|e| format!("trial {trial} post-parse invariants: {e}"))?;
-        check(
-            parsed.steps[0].track == 0 && parsed.steps[1].track == 1,
-            format!(
-                "trial {trial}: gapped/colliding tracks not normalized to 0, 1: {:?}",
-                parsed.steps
-            ),
-        )?;
-
-        // Random legacy pixel JSON with random finite positions must quantize cleanly.
+        let track_gap = 2 + (rng.usize(10) as u16);
+        let col = rng.usize(5) as u16;
         let x1 = 150.0 + (rng.usize(400) as f64);
         let y1 = 80.0 + (rng.usize(200) as f64);
         let x2 = 150.0 + (rng.usize(400) as f64);
         let y2 = 80.0 + (rng.usize(200) as f64);
-        let legacy = format!(
-            r#"{{
-                "id": "leg-{trial}",
-                "template": "sop",
-                "lanes": [{{"id": "l0", "name": "A"}}],
-                "steps": [
-                    {{"id": "s1", "number": "1", "kind": "process", "text": "A", "lane": "l0", "x": {x1}, "y": {y1}, "width": 120, "height": 80}},
-                    {{"id": "s2", "number": "2", "kind": "decision", "text": "B", "lane": "l0", "x": {x2}, "y": {y2}, "width": 120, "height": 80}}
-                ],
-                "lines": [{{"id": "e1", "from": {{"step": "s1"}}, "to": {{"step": "s2"}}}}]
-            }}"#
+        let steps = quantize_steps_to_grid(
+            &lanes,
+            vec![
+                RawPlacedStep {
+                    id: "s1".to_owned(),
+                    number: "99".to_owned(),
+                    kind: StepKind::Start,
+                    text: "Go".to_owned(),
+                    lane: "missing".to_owned(),
+                    end_lane: None,
+                    center_x: x1,
+                    center_y: y1,
+                    document: Some("Bad".to_owned()),
+                    document_style: DocumentStyle::Multiple,
+                    explicit_col: Some(col),
+                    explicit_track: Some(track_gap),
+                    style: TextStyle::default(),
+                },
+                RawPlacedStep {
+                    id: "s2".to_owned(),
+                    number: "1".to_owned(),
+                    kind: StepKind::Process,
+                    text: "Do".to_owned(),
+                    lane: "l0".to_owned(),
+                    end_lane: None,
+                    center_x: x2,
+                    center_y: y2,
+                    document: Some(String::new()),
+                    document_style: DocumentStyle::Multiple,
+                    explicit_col: Some(col),
+                    explicit_track: Some(track_gap),
+                    style: TextStyle::default(),
+                },
+            ],
         );
-        let migrated = parse_flow_json(&legacy)
-            .map_err(|e| format!("trial {trial} legacy parse failed: {e}"))?;
-        migrated
-            .check_invariants()
-            .map_err(|e| format!("trial {trial} legacy invariants: {e}"))?;
+        let flow = Flow {
+            id: format!("norm-{trial}"),
+            template: "sop".to_owned(),
+            fields: BTreeMap::new(),
+            logo: None,
+            logo_scale_pct: None,
+            title_style: TextStyle::default(),
+            code_style: TextStyle::default(),
+            page_breaks: None,
+            spacing: LayoutSpacing::default(),
+            lanes: lanes.clone(),
+            steps,
+            lines: Vec::new(),
+        };
+        flow.check_invariants()
+            .map_err(|e| format!("trial {trial} post-quantize invariants: {e}"))?;
+        check(
+            flow.steps[0].lane == "l0"
+                && flow.steps[0].number.is_empty()
+                && flow.steps[0].document.is_none()
+                && flow.steps.iter().all(|s| s.track <= 1)
+                && flow.steps[1].document.is_none()
+                && flow.steps[1].document_style == DocumentStyle::Single,
+            format!(
+                "trial {trial}: quantizer did not normalize terminal/document/track fields: {:?}",
+                flow.steps
+            ),
+        )?;
     }
     Ok(())
 }
@@ -559,7 +589,7 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     let mut rng = Rng::new(0x51A0_0001_2026_1206);
     prop_line_guards_and_disjoint_ids(&mut rng)?;
     prop_set_lanes_and_lane_ops(&mut rng)?;
-    prop_parse_flow_json_boundary(&mut rng)?;
+    prop_load_and_quantize_boundary(&mut rng)?;
     prop_history_coalescing_and_roundtrip(&mut rng)?;
     prop_step_policy_and_renumber(&mut rng)?;
     prop_layout::prop_layout_routing_ports_and_hops(&mut rng)?;
@@ -568,7 +598,7 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_layout::prop_routing_path_through_and_simplify(&mut rng)?;
     prop_layout::prop_connector_priority_vias_and_ports()?;
     prop_export::prop_vsdx_export_invariants(&mut rng)?;
-    prop_export::prop_roundtrip_json_drawio_vsdx_svg(&mut rng)?;
+    prop_export::prop_roundtrip_drawio_vsdx_svg(&mut rng)?;
     prop_export::prop_manual_connector_routing_and_doc_obstacles()?;
     prop_features::prop_clipboard_and_duplicate(&mut rng)?;
     prop_features::prop_pagination_and_multipage_exports(&mut rng)?;

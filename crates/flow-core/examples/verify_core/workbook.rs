@@ -8,11 +8,10 @@ use flow_core::{
     StepKind, TextStylePatch, Workbook, add_lane, add_line, apply_text_style_to_code,
     apply_text_style_to_title, compact_grid, compute_opc_layouts, delete_column, insert_column,
     layout_flow, load_workbook_bytes, move_step_to_new_column, move_step_to_new_track, new_flow,
-    opc_gutters, parse_flow_json, place_step, place_step_in_new_track, remove_items, remove_lane,
-    sample_flow, set_column_gap, set_left_margin, set_logo_scale_pct, set_page_breaks,
-    set_right_margin, set_row_gap, split_flow_pages, template_for, update_step_text,
-    write_flow_json, write_svg, write_workbook_drawio, write_workbook_json, write_workbook_pdf,
-    write_workbook_vsdx,
+    opc_gutters, place_step, place_step_in_new_track, remove_items, remove_lane, sample_flow,
+    set_column_gap, set_layout_spacing, set_left_margin, set_logo_scale_pct, set_page_breaks,
+    set_right_margin, set_row_gap, split_flow_pages, template_for, update_step_text, write_svg,
+    write_workbook_drawio, write_workbook_pdf, write_workbook_vsdx,
 };
 
 use crate::{check, is_orthogonal};
@@ -71,12 +70,6 @@ fn verify_header_wrap_and_logo_scale() -> Result<(), String> {
 
     let wb = Workbook::from_single_flow(flow, Some("HeaderTest".to_owned()));
     for (ext, bytes) in [
-        (
-            "json",
-            write_workbook_json(&wb)
-                .map_err(|e| format!("write_workbook_json failed: {e}"))?
-                .into_bytes(),
-        ),
         ("drawio", write_workbook_drawio(&wb).into_bytes()),
         (
             "vsdx",
@@ -206,12 +199,6 @@ fn verify_per_column_and_row_spacing() -> Result<(), String> {
 
     let wb = Workbook::from_single_flow(f_spaced, Some("Spacing".to_owned()));
     for (ext, bytes) in [
-        (
-            "json",
-            write_workbook_json(&wb)
-                .map_err(|e| format!("write_workbook_json failed: {e}"))?
-                .into_bytes(),
-        ),
         ("drawio", write_workbook_drawio(&wb).into_bytes()),
         (
             "vsdx",
@@ -286,12 +273,6 @@ fn verify_multi_sheet_workbook_roundtrip() -> Result<(), String> {
     )?;
 
     for (ext, bytes) in [
-        (
-            "json",
-            write_workbook_json(&wb)
-                .map_err(|e| format!("write_workbook_json failed: {e}"))?
-                .into_bytes(),
-        ),
         ("drawio", write_workbook_drawio(&wb).into_bytes()),
         (
             "vsdx",
@@ -417,10 +398,8 @@ fn prop_spacing_and_page_breaks_invariants() -> Result<(), String> {
         polluted.check_invariants().is_err(),
         "Flow::check_invariants must reject invalid row_gaps lane/track keys",
     )?;
-    let raw_json =
-        write_flow_json(&polluted).map_err(|e| format!("write_flow_json failed: {e}"))?;
-    let parsed = parse_flow_json(&raw_json).map_err(|e| format!("parse_flow_json failed: {e}"))?;
-    parsed.check_invariants()?;
+    let sanitized = set_layout_spacing(&polluted, polluted.spacing.clone());
+    sanitized.check_invariants()?;
 
     // Randomized edit fuzzing: 200 mutations combining spacing, page breaks, and grid/lane edits.
     let mut cur = shifted;

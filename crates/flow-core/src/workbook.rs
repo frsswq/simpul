@@ -1,4 +1,4 @@
-//! Multi-sheet Visio-style workbook model, invariants, pure edits, and backward-compatible JSON I/O.
+//! Multi-sheet Visio-style workbook model, invariants, and pure edits.
 
 use std::collections::HashSet;
 
@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::edits::new_flow;
 use crate::model::Flow;
-use crate::parse::{FlowError, parse_flow_json};
 
 /// A single named flowchart sheet inside a [`Workbook`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,77 +207,4 @@ fn unique_copy_name(sheets: &[Sheet], base: &str) -> String {
         }
         n += 1;
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct WireSheet {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    name: String,
-    flow: serde_json::Value,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireWorkbook {
-    sheets: Vec<WireSheet>,
-    #[serde(default)]
-    active_sheet: usize,
-}
-
-/// Parse a workbook JSON document (or seamlessly upgrade a legacy single-`Flow` JSON document).
-pub fn parse_workbook_json(input: &str) -> Result<Workbook, FlowError> {
-    let raw: serde_json::Value = serde_json::from_str(input)?;
-    if raw.get("sheets").is_some() {
-        let wire: WireWorkbook = serde_json::from_value(raw)?;
-        if wire.sheets.is_empty() {
-            return Err(FlowError::Validation(
-                "workbook must contain at least one sheet".to_owned(),
-            ));
-        }
-        let mut sheets = Vec::with_capacity(wire.sheets.len());
-        let mut used_ids: HashSet<String> = HashSet::new();
-        for (idx, ws) in wire.sheets.into_iter().enumerate() {
-            let flow_str = serde_json::to_string(&ws.flow)?;
-            let flow = parse_flow_json(&flow_str)?;
-            let mut id = ws.id.trim().to_owned();
-            if id.is_empty() || used_ids.contains(&id) {
-                let mut n = idx + 1;
-                loop {
-                    let cand = format!("sheet-{n}");
-                    if !used_ids.contains(&cand) {
-                        id = cand;
-                        break;
-                    }
-                    n += 1;
-                }
-            }
-            used_ids.insert(id.clone());
-            let name = {
-                let t = ws.name.trim();
-                if t.is_empty() {
-                    format!("Page-{}", idx + 1)
-                } else {
-                    t.to_owned()
-                }
-            };
-            sheets.push(Sheet { id, name, flow });
-        }
-        let active_sheet = wire.active_sheet.min(sheets.len() - 1);
-        let wb = Workbook {
-            sheets,
-            active_sheet,
-        };
-        wb.check_invariants().map_err(FlowError::Validation)?;
-        return Ok(wb);
-    }
-
-    let flow = parse_flow_json(input)?;
-    Ok(Workbook::from_single_flow(flow, None))
-}
-
-/// Serialize a [`Workbook`] to pretty-printed JSON.
-pub fn write_workbook_json(workbook: &Workbook) -> Result<String, FlowError> {
-    workbook.check_invariants().map_err(FlowError::Validation)?;
-    Ok(serde_json::to_string_pretty(workbook)?)
 }

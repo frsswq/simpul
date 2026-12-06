@@ -374,7 +374,7 @@ impl FlowchartEditor {
                         true,
                         false,
                         cx.listener(|this, _, window, cx| {
-                            this.action_save_json(&SaveFlow, window, cx);
+                            this.action_save(&SaveFlow, window, cx);
                         }),
                     ))
                     .child(toolbar_divider())
