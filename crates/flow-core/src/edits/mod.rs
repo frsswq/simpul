@@ -20,7 +20,7 @@ pub use self::lanes::{
 pub use self::ports::{
     best_sides_between, has_side_override, reset_line_sides, resolve_all_line_sides, set_line_sides,
 };
-use crate::model::{DocumentStyle, End, Flow, GridSlot, Line, Step, StepKind};
+use crate::model::{DocumentStyle, End, Flow, FlowLogo, GridSlot, Line, Step, StepKind};
 
 pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let used: HashSet<&str> = taken.into_iter().collect();
@@ -403,5 +403,12 @@ pub fn remove_items<S: std::hash::BuildHasher>(flow: &Flow, ids: &HashSet<String
 pub fn set_field(flow: &Flow, key: &str, value: String) -> Flow {
     let mut out = flow.clone();
     out.fields.insert(key.to_owned(), value);
+    out
+}
+
+/// Replace, hide, or restore (`None`) the top-left flowchart brand logo.
+pub fn set_logo(flow: &Flow, logo: Option<FlowLogo>) -> Flow {
+    let mut out = flow.clone();
+    out.logo = logo;
     out
 }

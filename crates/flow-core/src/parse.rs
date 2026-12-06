@@ -6,7 +6,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::edits::compact_lane_tracks;
-use crate::model::{DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind};
+use crate::model::{DocumentStyle, End, Flow, FlowLogo, Lane, Line, Side, Step, StepKind};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 
 #[derive(Debug, Error)]
@@ -23,6 +23,8 @@ struct WireFlow {
     template: String,
     #[serde(default)]
     fields: BTreeMap<String, String>,
+    #[serde(default)]
+    logo: Option<FlowLogo>,
     lanes: Vec<WireLane>,
     steps: Vec<WireStep>,
     lines: Vec<WireLine>,
@@ -259,6 +261,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         id: wire.id,
         template: wire.template,
         fields: wire.fields,
+        logo: wire.logo,
         lanes,
         steps,
         lines,

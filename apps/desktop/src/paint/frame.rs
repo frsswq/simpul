@@ -3,14 +3,18 @@
 use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
 use std::hash::{Hash as _, Hasher as _};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use flow_core::style::{
     CODE_FONT_SIZE, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE, TITLE_FONT, TITLE_FONT_SIZE,
 };
-use flow_core::{Flow, Frame, Point, logo_place, logo_svg};
+use flow_core::{
+    Flow, FlowLogo, Frame, Point, decode_logo_png_base64, logo_fit_rect, logo_place, logo_svg,
+};
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, SharedString,
-    TextAlign, TransformationMatrix, Window, fill, point, px, quad, radians, rgb, rgba, size,
+    App, BorderStyle, Bounds, Corners, Edges, FontWeight, Image, ImageFormat, PathBuilder, Pixels,
+    RenderImage, SharedString, TextAlign, TransformationMatrix, Window, fill, point, px, quad,
+    radians, rgb, rgba, size,
 };
 
 use super::{
@@ -18,7 +22,30 @@ use super::{
     rect_to_screen, to_screen, xml_escape,
 };
 use crate::camera::Camera;
-use crate::theme::{CONTAINER_ACTIVE, LANE_INSERT, LANE_SELECTED};
+use crate::theme::{CONTAINER_ACTIVE, DISABLED_FOREGROUND, LANE_INSERT, LANE_SELECTED};
+
+fn cached_custom_logo(data_base64: &str, cx: &App) -> Option<Arc<RenderImage>> {
+    static CACHE: OnceLock<Mutex<Option<(u64, Arc<RenderImage>)>>> = OnceLock::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data_base64.hash(&mut hasher);
+    let key = hasher.finish();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_key, img)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return Some(Arc::clone(img));
+    }
+
+    let (png_bytes, _, _) = decode_logo_png_base64(data_base64)?;
+    let image = Image::from_bytes(ImageFormat::Png, png_bytes);
+    let rendered = image.to_image_data(cx.svg_renderer()).ok()?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((key, Arc::clone(&rendered)));
+    }
+    Some(rendered)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_frame(
@@ -28,6 +55,7 @@ pub(super) fn paint_frame(
     frame: &Frame,
     template: &flow_core::Template,
     editing_lane: Option<&str>,
+    editing_field: Option<&str>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -55,25 +83,53 @@ pub(super) fn paint_frame(
         BorderStyle::Solid,
     ));
 
-    // vector logo rendered via SVG
-    let mark = logo_place(frame.logo, &template.logo);
-    let mark_bounds = rect_to_screen(viewport, camera, mark);
-    let logo_xml = logo_svg(&template.logo);
-    let _ = window.paint_svg(
-        mark_bounds,
-        SharedString::from("brand-template-logo"),
-        Some(logo_xml.as_bytes()),
-        TransformationMatrix::unit(),
-        color_logo(),
-        cx,
-    );
+    // Brand logo (default vector, custom raster PNG, or hidden)
+    match &flow.logo {
+        None => {
+            let mark = logo_place(frame.logo, &template.logo);
+            let mark_bounds = rect_to_screen(viewport, camera, mark);
+            let logo_xml = logo_svg(&template.logo);
+            let _ = window.paint_svg(
+                mark_bounds,
+                SharedString::from("brand-template-logo"),
+                Some(logo_xml.as_bytes()),
+                TransformationMatrix::unit(),
+                color_logo(),
+                cx,
+            );
+        }
+        Some(FlowLogo::Hidden) => {}
+        Some(FlowLogo::Png {
+            width,
+            height,
+            data_base64,
+        }) => {
+            if let Some(render_img) = cached_custom_logo(data_base64, cx) {
+                let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+                let mark_bounds = rect_to_screen(viewport, camera, mark);
+                let _ = window.paint_image(
+                    mark_bounds,
+                    mark_bounds,
+                    Corners::all(px(0.0)),
+                    render_img,
+                    0,
+                    false,
+                );
+            }
+        }
+    }
 
-    // Title text (Georgia 18 px bold centered)
-    let title = flow
-        .fields
-        .get(template.title_field)
-        .map_or("", String::as_str);
-    if !title.is_empty() {
+    // Title text (Georgia 18 px bold centered; hidden while editing inline)
+    if editing_field != Some(template.title_field) {
+        let title = flow
+            .fields
+            .get(template.title_field)
+            .map_or("", String::as_str);
+        let (display_title, title_color) = if title.is_empty() {
+            ("Click to add title", rgb(DISABLED_FOREGROUND).into())
+        } else {
+            (title, color_ink())
+        };
         let pad_left = (frame.logo.width + 40.0) * camera.zoom;
         let pad_right = (frame.code.width + 40.0) * camera.zoom;
         let text_bounds = Bounds::new(
@@ -88,23 +144,28 @@ pub(super) fn paint_frame(
         );
         paint_wrapped_text(
             text_bounds,
-            title,
+            display_title,
             TITLE_FONT,
             (TITLE_FONT_SIZE * camera.zoom) as f32,
             FontWeight::BOLD,
-            color_ink(),
+            title_color,
             TextAlign::Center,
             window,
             cx,
         );
     }
 
-    // Code text (Georgia 17 px bold right-aligned, no border)
-    let code = flow
-        .fields
-        .get(template.code_field)
-        .map_or("", String::as_str);
-    if !code.is_empty() {
+    // Code text (Georgia 17 px bold right-aligned, no border; hidden while editing inline)
+    if editing_field != Some(template.code_field) {
+        let code = flow
+            .fields
+            .get(template.code_field)
+            .map_or("", String::as_str);
+        let (display_code, code_color) = if code.is_empty() {
+            ("Code", rgb(DISABLED_FOREGROUND).into())
+        } else {
+            (code, color_ink())
+        };
         let code_bounds = rect_to_screen(viewport, camera, frame.code);
         let pad_right = px((20.0 * camera.zoom) as f32);
         let text_bounds = Bounds::new(
@@ -116,11 +177,11 @@ pub(super) fn paint_frame(
         );
         paint_wrapped_text(
             text_bounds,
-            code,
+            display_code,
             TITLE_FONT,
             (CODE_FONT_SIZE * camera.zoom) as f32,
             FontWeight::BOLD,
-            color_ink(),
+            code_color,
             TextAlign::Right,
             window,
             cx,

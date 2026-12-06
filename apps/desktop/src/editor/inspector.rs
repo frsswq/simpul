@@ -397,19 +397,6 @@ impl FlowchartEditor {
             );
         }
 
-        body = body.child(
-            v_flex()
-                .gap(px(SPACE_2))
-                .pb(px(SPACE_3))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .child(section_heading("Header"))
-                .child(field_label("Title"))
-                .child(Input::new(&self.title_input).small())
-                .child(field_label("Code"))
-                .child(Input::new(&self.code_input).small()),
-        );
-
         let mut lanes_section = v_flex().gap(px(SPACE_1)).child(
             h_flex()
                 .w_full()

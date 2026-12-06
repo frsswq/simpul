@@ -27,6 +27,7 @@ pub(super) enum InlineEditTarget {
     Step(String),
     Lane(String),
     Line(String),
+    HeaderField(String),
 }
 
 /// Mutually exclusive strict-grid editor interaction mode.
@@ -128,6 +129,15 @@ impl EditorMode {
         }
     }
 
+    pub(super) fn editing_field(&self) -> Option<&str> {
+        match self {
+            Self::InlineEditing {
+                target: InlineEditTarget::HeaderField(key),
+            } => Some(key.as_str()),
+            _ => None,
+        }
+    }
+
     /// Take the active `InlineEditing` target and transition back to `Idle`.
     pub(super) fn take_inline_editing(&mut self) -> Option<InlineEditTarget> {
         if matches!(self, Self::InlineEditing { .. }) {
@@ -169,6 +179,7 @@ impl EditorMode {
                 InlineEditTarget::Step(step_id) => valid_steps.contains(step_id.as_str()),
                 InlineEditTarget::Lane(lane_id) => valid_lanes.contains(lane_id.as_str()),
                 InlineEditTarget::Line(line_id) => valid_lines.contains(line_id.as_str()),
+                InlineEditTarget::HeaderField(_) => true,
             },
             Self::ReorderingLane { lane_id, .. } => valid_lanes.contains(lane_id.as_str()),
             Self::MovingSteps {
@@ -425,6 +436,7 @@ pub(super) fn check_editor_invariants(
                     ));
                 }
             }
+            InlineEditTarget::HeaderField(_) => {}
         },
         EditorMode::ReorderingLane { lane_id, .. } => {
             if !valid_lanes.contains(lane_id.as_str()) {

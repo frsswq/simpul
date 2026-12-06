@@ -6,7 +6,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::model::{DocumentStyle, End, Flow, Lane, Line, Point, Rect, Side, StepKind};
+use crate::logo::decode_logo_png_base64;
+use crate::model::{DocumentStyle, End, Flow, FlowLogo, Lane, Line, Point, Rect, Side, StepKind};
 use crate::parse::FlowError;
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
@@ -35,6 +36,9 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     let mut template_id = "sop".to_owned();
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_ids: HashSet<&str> = HashSet::new();
+    let mut saw_logo_box = false;
+    let mut saw_logo_image = false;
+    let mut custom_logo: Option<FlowLogo> = None;
 
     for cell in &diagram.cells {
         match cell_role(cell) {
@@ -62,7 +66,27 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                     fields.insert("code".to_owned(), cell.value.clone());
                 }
             }
-            Some("logo" | "logo-image" | "document-back") => {
+            Some("logo") => {
+                chrome_ids.insert(cell.id.as_str());
+                saw_logo_box = true;
+            }
+            Some("logo-image") => {
+                chrome_ids.insert(cell.id.as_str());
+                saw_logo_image = true;
+                if let Some(img) = cell.style.get("image")
+                    && let Some(b64) = img
+                        .strip_prefix("data:image/png,")
+                        .or_else(|| img.strip_prefix("data:image/png;base64,"))
+                    && let Some((_, width, height)) = decode_logo_png_base64(b64)
+                {
+                    custom_logo = Some(FlowLogo::Png {
+                        width,
+                        height,
+                        data_base64: b64.trim().to_owned(),
+                    });
+                }
+            }
+            Some("document-back") => {
                 chrome_ids.insert(cell.id.as_str());
             }
             _ => {
@@ -455,6 +479,9 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         });
     }
 
+    let logo =
+        custom_logo.or_else(|| (saw_logo_box && !saw_logo_image).then_some(FlowLogo::Hidden));
+
     let flow = Flow {
         id: if diagram.id.is_empty() {
             "imported".to_owned()
@@ -463,6 +490,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         },
         template: template_id,
         fields,
+        logo,
         lanes,
         steps,
         lines,

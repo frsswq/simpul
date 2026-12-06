@@ -50,6 +50,7 @@ pub(in crate::editor) enum ContextMenuTarget {
     Step(String),
     Line(String),
     Lane { lane_id: String, index: usize },
+    Logo,
     Empty { world_pt: Point },
 }
 
@@ -83,7 +84,7 @@ impl ContextMenuState {
         let valid = match self {
             Self::Closed
             | Self::Open {
-                target: ContextMenuTarget::Empty { .. },
+                target: ContextMenuTarget::Empty { .. } | ContextMenuTarget::Logo,
                 ..
             } => true,
             Self::Open {

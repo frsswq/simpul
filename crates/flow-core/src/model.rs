@@ -328,6 +328,20 @@ pub struct Line {
     pub label: Option<String>,
 }
 
+/// Optional replacement for the top-left flowchart brand mark (`None` uses the template default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FlowLogo {
+    /// Hide the logo inside the top-left header box.
+    Hidden,
+    /// Custom logo normalized to PNG (`width x height` pixels), stored as standard base64.
+    Png {
+        width: u32,
+        height: u32,
+        data_base64: String,
+    },
+}
+
 /// The strict swimlane-column grid flowchart document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
@@ -336,6 +350,9 @@ pub struct Flow {
     /// Values of template fields, such as title, code, and version.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
+    /// Optional custom or hidden logo overriding the template brand mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<FlowLogo>,
     pub lanes: Vec<Lane>,
     pub steps: Vec<Step>,
     pub lines: Vec<Line>,
@@ -344,6 +361,18 @@ pub struct Flow {
 impl Flow {
     /// Verify the structural invariants modeled in `specs/FlowDocument.tla` and `specs/StepPolicy.tla`.
     pub fn check_invariants(&self) -> Result<(), String> {
+        if let Some(FlowLogo::Png {
+            width,
+            height,
+            data_base64,
+        }) = &self.logo
+            && (*width == 0 || *height == 0 || data_base64.is_empty())
+        {
+            return Err(
+                "ValidCustomLogo violated: PNG logo must have positive size and data".to_owned(),
+            );
+        }
+
         if self.lanes.is_empty() {
             return Err("AtLeastOneLane violated: flow has no lanes".to_owned());
         }

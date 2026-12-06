@@ -32,6 +32,7 @@ impl FlowchartEditor {
         let selected_lane = self.selected_lane.clone();
         let editing_step = self.mode.editing_step_id().map(str::to_owned);
         let editing_lane = self.mode.editing_lane_id().map(str::to_owned);
+        let editing_field = self.mode.editing_field().map(str::to_owned);
         let hovered_step = self.hover.step_id().map(str::to_owned);
         let hovered_arrow = self.hover.arrow().map(|(id, side)| (id.to_owned(), side));
         let autoconnect_target = hovered_arrow
@@ -206,6 +207,31 @@ impl FlowchartEditor {
                     box_h,
                 ))
             }
+            InlineEditTarget::HeaderField(field_key) => {
+                if field_key == "code" {
+                    let local = camera.world_rect_to_local(layout.frame.code);
+                    Some(Rect::new(
+                        local.x.max(8.0),
+                        local.y.max(4.0),
+                        local.width.max(140.0),
+                        local.height.max(38.0),
+                    ))
+                } else {
+                    let title_world = Rect::new(
+                        layout.frame.logo.right() + 24.0,
+                        layout.frame.title.y,
+                        (layout.frame.code.x - layout.frame.logo.right() - 48.0).max(200.0),
+                        layout.frame.title.height,
+                    );
+                    let local = camera.world_rect_to_local(title_world);
+                    Some(Rect::new(
+                        local.x.max(8.0),
+                        local.y.max(4.0),
+                        local.width.max(200.0),
+                        local.height.max(40.0),
+                    ))
+                }
+            }
         });
 
         div()
@@ -253,6 +279,7 @@ impl FlowchartEditor {
                             lane_insert_index,
                             editing_step: editing_step.as_deref(),
                             editing_lane: editing_lane.as_deref(),
+                            editing_field: editing_field.as_deref(),
                             hovered_step: hovered_step.as_deref(),
                             hovered_arrow: hovered_arrow
                                 .as_ref()

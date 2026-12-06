@@ -26,8 +26,8 @@ pub use edits::{
     new_flow, next_step_id, paste_clipboard, place_step, place_step_in_new_column,
     place_step_in_new_track, reconnect_line, remove_items, remove_lane, rename_lane, renumber,
     reorder_lane, reset_line_sides, resolve_all_line_sides, set_document, set_document_style,
-    set_field, set_label, set_lanes, set_line_sides, step_at_slot, step_toward, toggle_step_number,
-    update_step_kind, update_step_number, update_step_text,
+    set_field, set_label, set_lanes, set_line_sides, set_logo, step_at_slot, step_toward,
+    toggle_step_number, update_step_kind, update_step_number, update_step_text,
 };
 pub use export::drawio::{read_drawio, write_drawio};
 pub use export::render::{
@@ -40,15 +40,18 @@ pub use geometry::{
     DOC_HEIGHT, DOC_STACK_DX, DOC_STACK_DY, DOC_WIDTH, Frame, LANE_PAD_BOTTOM,
     LANE_PAD_BOTTOM_WITH_DOC, LANE_PAD_TOP, LaneBox, LaneLayout, TRACK_GAP, TRACK_GAP_WITH_DOC,
     document_box_rect, document_stack_back_rect, end_point_rect, frame_of, layout_flow,
-    line_label_point, line_path_in_layout, logo_place, nearest_side_rect, number_box_rect,
-    route_all_lines, shows_number, step_by_id, step_visual_bottom_rect, step_visual_right_rect,
+    line_label_point, line_path_in_layout, logo_fit_rect, logo_place, nearest_side_rect,
+    number_box_rect, route_all_lines, shows_number, step_by_id, step_visual_bottom_rect,
+    step_visual_right_rect,
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, svg_path_with_hops};
 pub use library::{DraftMeta, DraftRecord, DraftStore, LibraryError};
-pub use logo::{Logo, BRAND_LOGO, logo_svg};
+pub use logo::{
+    Logo, LogoError, BRAND_LOGO, decode_logo_png_base64, import_logo_bytes, logo_svg, png_dimensions,
+};
 pub use model::{
-    DocumentStyle, End, Flow, GridSlot, Lane, Line, Point, Rect, Side, Step, StepKind,
+    DocumentStyle, End, Flow, FlowLogo, GridSlot, Lane, Line, Point, Rect, Side, Step, StepKind,
 };
 pub use pagination::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowPage, OffPageConnector, OffPageDirection, off_page_tag,

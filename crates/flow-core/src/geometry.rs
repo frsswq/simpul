@@ -279,20 +279,27 @@ pub fn line_label_point(points: &[Point]) -> Option<Point> {
     ))
 }
 
+/// Fit any aspect-ratio logo centered inside `box_rect` with a 12 px margin.
+pub fn logo_fit_rect(box_rect: Rect, width: f64, height: f64) -> Rect {
+    let margin = 12.0;
+    let safe_w = width.max(1.0);
+    let safe_h = height.max(1.0);
+    let scale = ((box_rect.width - 2.0 * margin) / safe_w)
+        .min((box_rect.height - 2.0 * margin) / safe_h)
+        .max(0.0);
+    let w = safe_w * scale;
+    let h = safe_h * scale;
+    Rect::new(
+        box_rect.x + (box_rect.width - w) / 2.0,
+        box_rect.y + (box_rect.height - h) / 2.0,
+        w,
+        h,
+    )
+}
+
 /// Logo bounding box centered inside `box_rect` with a 12 px margin.
 pub fn logo_place(box_rect: Rect, logo: &Logo) -> Rect {
-    let margin = 12.0;
-    let scale = ((box_rect.width - 2.0 * margin) / logo.width)
-        .min((box_rect.height - 2.0 * margin) / logo.height)
-        .max(0.0);
-    let width = logo.width * scale;
-    let height = logo.height * scale;
-    Rect::new(
-        box_rect.x + (box_rect.width - width) / 2.0,
-        box_rect.y + (box_rect.height - height) / 2.0,
-        width,
-        height,
-    )
+    logo_fit_rect(box_rect, logo.width, logo.height)
 }
 
 /// Return the side of `rect` closest to `point`.

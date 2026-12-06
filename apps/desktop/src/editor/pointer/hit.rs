@@ -51,6 +51,9 @@ pub(in crate::editor) enum CanvasHit {
         lane_id: String,
         index: usize,
     },
+    HeaderLogo,
+    HeaderTitle,
+    HeaderCode,
     Empty,
 }
 
@@ -65,9 +68,11 @@ impl CanvasHit {
         }
         match self {
             Self::Minimap | Self::Empty => CursorStyle::Arrow,
-            Self::AutoConnectMenuItem { .. } | Self::AutoConnectArrow { .. } | Self::Line(_) => {
-                CursorStyle::PointingHand
-            }
+            Self::AutoConnectMenuItem { .. }
+            | Self::AutoConnectArrow { .. }
+            | Self::Line(_)
+            | Self::HeaderLogo => CursorStyle::PointingHand,
+            Self::HeaderTitle | Self::HeaderCode => CursorStyle::IBeam,
             Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => CursorStyle::Crosshair,
             Self::Step(_) | Self::LaneHeader { .. } => CursorStyle::OpenHand,
         }
@@ -201,6 +206,15 @@ impl FlowchartEditor {
         }
         if let Some((lane_id, index)) = hit_lane_header(&layout, world_pt) {
             return CanvasHit::LaneHeader { lane_id, index };
+        }
+        if layout.frame.logo.contains(world_pt) {
+            return CanvasHit::HeaderLogo;
+        }
+        if layout.frame.code.contains(world_pt) {
+            return CanvasHit::HeaderCode;
+        }
+        if layout.frame.title.contains(world_pt) {
+            return CanvasHit::HeaderTitle;
         }
         CanvasHit::Empty
     }

@@ -121,6 +121,7 @@ fn stress_flow() -> Flow {
         id: "stress".to_owned(),
         template: "sop".to_owned(),
         fields,
+        logo: None,
         lanes: vec![
             Lane {
                 id: "l0".to_owned(),

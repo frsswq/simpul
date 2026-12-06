@@ -20,7 +20,7 @@ use std::time::Instant;
 use flow_core::{
     DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History,
     OffPageConnector, StepKind, page_break_columns, rename_lane, sample_flow, set_document,
-    set_field, set_label, split_flow_pages, update_step_number, update_step_text,
+    set_label, split_flow_pages, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -73,8 +73,6 @@ pub struct FlowchartEditor {
     palette_query_input: Entity<InputState>,
 
     // Inspector inputs
-    title_input: Entity<InputState>,
-    code_input: Entity<InputState>,
     step_text_input: Entity<TextareaState>,
     step_number_input: Entity<InputState>,
     step_doc_input: Entity<InputState>,
@@ -110,8 +108,6 @@ impl FlowchartEditor {
         let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         let palette_query_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type a command or shortcut..."));
-        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Flowchart title"));
-        let code_input = cx.new(|cx| InputState::new(window, cx).placeholder("SOP-01.02.03"));
         let step_text_input = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         let step_number_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 1 or 9a"));
@@ -139,25 +135,6 @@ impl FlowchartEditor {
                 }
             },
         ));
-
-        // Header fields
-        for (entity, field_key) in [(&title_input, "title"), (&code_input, "code")] {
-            let key = field_key.to_owned();
-            subscriptions.push(cx.subscribe_in(
-                entity,
-                window,
-                move |this, state, event: &InputEvent, _window, cx| {
-                    if !this.syncing_inputs && matches!(event, InputEvent::Change) {
-                        let val = state.read(cx).value().to_string();
-                        this.apply_coalesced_edit(
-                            format!("field:{key}"),
-                            |flow| set_field(flow, &key, val.clone()),
-                            cx,
-                        );
-                    }
-                },
-            ));
-        }
 
         // Selected step inputs
         subscriptions.push(cx.subscribe_in(
@@ -291,8 +268,6 @@ impl FlowchartEditor {
             focus_handle,
             inline_editor,
             palette_query_input,
-            title_input,
-            code_input,
             step_text_input,
             step_number_input,
             step_doc_input,
@@ -517,19 +492,6 @@ impl FlowchartEditor {
         self.syncing_inputs = true;
 
         let flow = self.flow().clone();
-        let title = flow.fields.get("title").cloned().unwrap_or_default();
-        let code = flow.fields.get("code").cloned().unwrap_or_default();
-
-        self.title_input.update(cx, |s, cx| {
-            if s.value().as_ref() != title {
-                s.set_value(title, window, cx);
-            }
-        });
-        self.code_input.update(cx, |s, cx| {
-            if s.value().as_ref() != code {
-                s.set_value(code, window, cx);
-            }
-        });
 
         if let Some(step_id) = self.single_selected_step_id()
             && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)

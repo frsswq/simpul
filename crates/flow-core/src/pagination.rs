@@ -222,6 +222,7 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
                 id: format!("{}-p{}", flow.id, p_idx + 1),
                 template: flow.template.clone(),
                 fields: flow.fields.clone(),
+                logo: flow.logo.clone(),
                 lanes: flow.lanes.clone(),
                 steps,
                 lines: valid_lines,

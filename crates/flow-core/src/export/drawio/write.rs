@@ -8,10 +8,11 @@ use base64::engine::general_purpose::STANDARD;
 use quick_xml::Writer;
 
 use crate::geometry::{
-    document_box_rect, document_stack_back_rect, layout_flow, logo_place, shows_number, step_by_id,
+    document_box_rect, document_stack_back_rect, layout_flow, logo_fit_rect, logo_place,
+    shows_number, step_by_id,
 };
 use crate::logo::{Logo, logo_svg};
-use crate::model::{DocumentStyle, Flow, Point, Side, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
@@ -247,22 +248,52 @@ pub fn write_drawio(flow: &Flow) -> String {
                                     frame.logo.height,
                                 )?;
 
-                                let mark = logo_place(frame.logo, &template.logo);
-                                let logo_img_style = format!(
-                                    "shape=image;imageAspect=1;aspect=fixed;image={};simpulRole=logo-image;",
-                                    logo_data_uri(&template.logo)
-                                );
-                                write_vertex(
-                                    w,
-                                    "logo-image",
-                                    "1",
-                                    "",
-                                    &logo_img_style,
-                                    mark.x,
-                                    mark.y,
-                                    mark.width,
-                                    mark.height,
-                                )?;
+                                match &flow.logo {
+                                    None => {
+                                        let mark = logo_place(frame.logo, &template.logo);
+                                        let logo_img_style = format!(
+                                            "shape=image;imageAspect=1;aspect=fixed;image={};simpulRole=logo-image;",
+                                            logo_data_uri(&template.logo)
+                                        );
+                                        write_vertex(
+                                            w,
+                                            "logo-image",
+                                            "1",
+                                            "",
+                                            &logo_img_style,
+                                            mark.x,
+                                            mark.y,
+                                            mark.width,
+                                            mark.height,
+                                        )?;
+                                    }
+                                    Some(FlowLogo::Hidden) => {}
+                                    Some(FlowLogo::Png {
+                                        width,
+                                        height,
+                                        data_base64,
+                                    }) => {
+                                        let mark = logo_fit_rect(
+                                            frame.logo,
+                                            f64::from(*width),
+                                            f64::from(*height),
+                                        );
+                                        let logo_img_style = format!(
+                                            "shape=image;imageAspect=1;aspect=fixed;image=data:image/png,{data_base64};simpulRole=logo-image;"
+                                        );
+                                        write_vertex(
+                                            w,
+                                            "logo-image",
+                                            "1",
+                                            "",
+                                            &logo_img_style,
+                                            mark.x,
+                                            mark.y,
+                                            mark.width,
+                                            mark.height,
+                                        )?;
+                                    }
+                                }
 
                                 let code_style = format!(
                                     "whiteSpace=nowrap;rounded=0;fillColor=none;strokeColor=none;dashed=0;overflow=hidden;spacingRight=20;fontFamily={TITLE_FONT};fontStyle=1;fontSize={CODE_FONT_SIZE};align=right;verticalAlign=middle;simpulRole=code;"

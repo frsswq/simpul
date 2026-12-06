@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 
 use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
-    line_label_point, logo_place, number_box_rect, shows_number,
+    line_label_point, logo_fit_rect, logo_place, number_box_rect, shows_number,
 };
 use crate::hops::{line_hops, svg_path_with_hops};
-use crate::model::{DocumentStyle, Flow, Point, Rect, Side, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Side, Step, StepKind};
 use crate::pagination::{FlowPage, OffPageConnector, OffPageDirection, split_flow_pages};
 use crate::route::orthogonal_path;
 use crate::style::{
@@ -107,23 +107,40 @@ fn render_frame(
     write_rect(out, frame.title, PAPER, FRAME_LINE, FRAME_STROKE);
     write_rect(out, frame.logo, "none", FRAME_LINE, FRAME_STROKE);
 
-    // Embedded vector logo
-    let mark = logo_place(frame.logo, &template.logo);
-    let scale_x = mark.width / template.logo.width;
-    let scale_y = mark.height / template.logo.height;
-    let _ = writeln!(
-        out,
-        r#"<g transform="translate({:.2},{:.2}) scale({:.6},{:.6})">"#,
-        mark.x, mark.y, scale_x, scale_y
-    );
-    for path in template.logo.paths {
-        let _ = writeln!(
-            out,
-            r#"<path fill="{}" d="{}"/>"#,
-            template.logo.color, path
-        );
+    // Brand logo (default vector, custom embedded PNG, or hidden)
+    match &flow.logo {
+        None => {
+            let mark = logo_place(frame.logo, &template.logo);
+            let scale_x = mark.width / template.logo.width;
+            let scale_y = mark.height / template.logo.height;
+            let _ = writeln!(
+                out,
+                r#"<g transform="translate({:.2},{:.2}) scale({:.6},{:.6})">"#,
+                mark.x, mark.y, scale_x, scale_y
+            );
+            for path in template.logo.paths {
+                let _ = writeln!(
+                    out,
+                    r#"<path fill="{}" d="{}"/>"#,
+                    template.logo.color, path
+                );
+            }
+            out.push_str("</g>\n");
+        }
+        Some(FlowLogo::Hidden) => {}
+        Some(FlowLogo::Png {
+            width,
+            height,
+            data_base64,
+        }) => {
+            let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+            let _ = writeln!(
+                out,
+                r#"<image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{data_base64}"/>"#,
+                mark.x, mark.y, mark.width, mark.height
+            );
+        }
     }
-    out.push_str("</g>\n");
 
     // Title text (centered Georgia bold)
     let title = flow

@@ -721,6 +721,15 @@ impl PageWriter {
         Ok(())
     }
 
+    /// Emit a native Visio `Type="Foreign"` PNG bitmap shape linked via `rIdLogo`.
+    pub fn foreign_logo(&mut self, id: usize, rect: Rect) -> Result<(), VsdxError> {
+        let width = rect.width / PX_PER_INCH;
+        let height = rect.height / PX_PER_INCH;
+        let pin_x = self.x(rect.x) + width / 2.0;
+        let pin_y = self.y(rect.y) - height / 2.0;
+        super::media::write_foreign_logo_shape(&mut self.shapes_writer, id, rect, pin_x, pin_y)
+    }
+
     pub fn into_xml_bytes(self) -> Result<Vec<u8>, VsdxError> {
         let shapes_bytes = self.shapes_writer.into_inner().into_inner();
         let mut writer = Writer::new(Cursor::new(Vec::new()));

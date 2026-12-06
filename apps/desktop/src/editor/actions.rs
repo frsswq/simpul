@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use flow_core::{
     Point, Rect, Side, StepKind, chain_step, chain_step_same_lane, compact_grid, connect_toward,
-    frame_of, new_flow, remove_items, remove_lane, rename_lane, renumber, set_label, step_toward,
-    update_step_text,
+    frame_of, new_flow, remove_items, remove_lane, rename_lane, renumber, set_field, set_label,
+    step_toward, update_step_text,
 };
 use gpui::{Context, KeyDownEvent, Window, actions};
 
@@ -534,6 +534,26 @@ impl FlowchartEditor {
         self.focus_inline_editor(label, window, cx);
     }
 
+    pub(super) fn begin_inline_header_edit(
+        &mut self,
+        field_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self
+            .flow()
+            .fields
+            .get(field_key)
+            .cloned()
+            .unwrap_or_default();
+        self.selection.clear();
+        self.selected_lane = None;
+        self.mode = EditorMode::InlineEditing {
+            target: InlineEditTarget::HeaderField(field_key.to_owned()),
+        };
+        self.focus_inline_editor(value, window, cx);
+    }
+
     fn focus_inline_editor(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.inline_editor.update(cx, |state, cx| {
@@ -578,6 +598,13 @@ impl FlowchartEditor {
                     let label = (!trimmed.is_empty()).then_some(trimmed);
                     self.apply_edit_and_sync(
                         |flow| set_label(flow, &line_id, label.clone()),
+                        window,
+                        cx,
+                    );
+                }
+                InlineEditTarget::HeaderField(field_key) => {
+                    self.apply_edit_and_sync(
+                        |flow| set_field(flow, &field_key, trimmed.clone()),
                         window,
                         cx,
                     );

@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use flow_core::{
-    Flow, load_flow_bytes, template_for, write_drawio, write_flow_json, write_pdf, write_png,
-    write_vsdx,
+    Flow, FlowLogo, import_logo_bytes, load_flow_bytes, set_logo, template_for, write_drawio,
+    write_flow_json, write_pdf, write_png, write_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
@@ -523,6 +523,82 @@ impl FlowchartEditor {
             .and_then(|p| p.parent().map(PathBuf::from))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// Open a native image picker (`.png`, `.jpg`, `.webp`, `.svg`) to replace the top-left logo.
+    pub(super) fn action_replace_logo(&mut self, cx: &mut Context<Self>) {
+        self.close_popovers();
+        let expected_gen = self.doc_gen;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from(
+                "Select Flowchart Logo (PNG, JPG, WebP, or SVG)",
+            )),
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            match std::fs::read(&path) {
+                Ok(bytes) => match import_logo_bytes(&bytes) {
+                    Ok(logo) => {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.doc_gen != expected_gen {
+                                this.set_status(
+                                    "Ignored logo import because the flowchart changed while picking a file.",
+                                    false,
+                                    cx,
+                                );
+                                return;
+                            }
+                            let next = set_logo(this.flow(), Some(logo));
+                            if this.history.push(next) {
+                                this.reconcile_after_flow_change(None, cx);
+                                this.set_status("Updated flowchart logo.", false, cx);
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.set_status(format!("Could not import logo: {err}"), true, cx);
+                        });
+                    }
+                },
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.set_status(
+                            format!("Failed to read {}: {err}", path.display()),
+                            true,
+                            cx,
+                        );
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn action_reset_logo(&mut self, cx: &mut Context<Self>) {
+        self.close_popovers();
+        let next = set_logo(self.flow(), None);
+        if self.history.push(next) {
+            self.reconcile_after_flow_change(None, cx);
+            self.set_status("Restored default flowchart logo.", false, cx);
+        }
+    }
+
+    pub(super) fn action_hide_logo(&mut self, cx: &mut Context<Self>) {
+        self.close_popovers();
+        let next = set_logo(self.flow(), Some(FlowLogo::Hidden));
+        if self.history.push(next) {
+            self.reconcile_after_flow_change(None, cx);
+            self.set_status("Hidden flowchart logo.", false, cx);
+        }
     }
 
     fn suggested_file_stem(&self) -> String {

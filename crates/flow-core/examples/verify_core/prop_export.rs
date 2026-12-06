@@ -6,10 +6,11 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    DraftStore, End, Flow, GridSlot, OffPageDirection, StepKind, add_line, duplicate_steps,
-    extract_clipboard, frame_of, load_flow_bytes, new_flow, off_page_tag, page_break_columns,
-    parse_flow_json, paste_clipboard, place_step, remove_lane, split_flow_pages, write_drawio,
-    write_flow_json, write_pdf_paginated, write_svg, write_svg_pages, write_vsdx,
+    DraftStore, End, Flow, FlowLogo, GridSlot, OffPageDirection, StepKind, add_line,
+    duplicate_steps, extract_clipboard, frame_of, import_logo_bytes, load_flow_bytes, new_flow,
+    off_page_tag, page_break_columns, parse_flow_json, paste_clipboard, place_step, remove_lane,
+    sample_flow, set_logo, split_flow_pages, write_drawio, write_flow_json, write_pdf_paginated,
+    write_png, write_svg, write_svg_pages, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -610,5 +611,79 @@ pub(crate) fn prop_draft_library_persistence() -> Result<(), String> {
     )?;
 
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Property check for custom PNG/SVG logo import, hidden logos, and lossless round-trip across
+/// `.json`, `.drawio`, `.vsdx`, `.svg`, and `.png`.
+pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
+    check(import_logo_bytes(&[]).is_err(), "empty logo should fail")?;
+    check(
+        import_logo_bytes(b"not an image").is_err(),
+        "corrupt logo should fail",
+    )?;
+
+    let svg_logo = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80" viewBox="0 0 200 80"><rect width="200" height="80" fill="#2B579A"/></svg>"##;
+    let imported =
+        import_logo_bytes(svg_logo).map_err(|e| format!("import_logo_bytes(svg) failed: {e}"))?;
+    let FlowLogo::Png {
+        width,
+        height,
+        ref data_base64,
+    } = imported
+    else {
+        return Err("expected FlowLogo::Png from SVG import".to_owned());
+    };
+    check(
+        width > 0 && height > 0 && !data_base64.is_empty(),
+        "imported logo had empty dimensions or data",
+    )?;
+
+    let sample = sample_flow();
+    for (label, logo_opt) in [
+        ("custom-png", Some(imported)),
+        ("hidden", Some(FlowLogo::Hidden)),
+    ] {
+        let with_logo = set_logo(&sample, logo_opt);
+        with_logo.check_invariants()?;
+
+        // JSON round-trip
+        let json = write_flow_json(&with_logo).map_err(|e| format!("{label} json: {e}"))?;
+        let from_json = parse_flow_json(&json).map_err(|e| format!("{label} parse json: {e}"))?;
+        check(from_json == with_logo, format!("{label}: JSON mismatch"))?;
+
+        // draw.io round-trip
+        let drawio = write_drawio(&with_logo);
+        parse_xml_strict(&format!("{label}.drawio"), &drawio)?;
+        let from_drawio =
+            load_flow_bytes(drawio.as_bytes()).map_err(|e| format!("{label} load drawio: {e}"))?;
+        check(
+            from_drawio == with_logo,
+            format!("{label}: draw.io round-trip mismatch"),
+        )?;
+
+        // VSDX round-trip
+        let vsdx = write_vsdx(&with_logo).map_err(|e| format!("{label} write vsdx: {e}"))?;
+        let from_vsdx = load_flow_bytes(&vsdx).map_err(|e| format!("{label} load vsdx: {e}"))?;
+        check(
+            from_vsdx == with_logo,
+            format!("{label}: VSDX round-trip mismatch"),
+        )?;
+
+        // SVG + PNG rasterization
+        let svg = write_svg(&with_logo);
+        parse_xml_strict(&format!("{label}.svg"), &svg)?;
+        if matches!(with_logo.logo, Some(FlowLogo::Png { .. })) {
+            check(
+                svg.contains("data:image/png;base64,"),
+                "SVG missing embedded custom PNG logo",
+            )?;
+        }
+        let png = write_png(&with_logo).map_err(|e| format!("{label} write_png: {e}"))?;
+        check(
+            png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 2048,
+            format!("{label}: invalid PNG output"),
+        )?;
+    }
     Ok(())
 }

@@ -237,6 +237,18 @@ impl FlowchartEditor {
                 self.press_lane_header(lane_id, index, event, world_pt, window, cx);
                 return;
             }
+            CanvasHit::HeaderLogo => {
+                self.open_logo_menu(window, cx);
+                return;
+            }
+            CanvasHit::HeaderTitle => {
+                self.begin_inline_header_edit("title", window, cx);
+                return;
+            }
+            CanvasHit::HeaderCode => {
+                self.begin_inline_header_edit("code", window, cx);
+                return;
+            }
             CanvasHit::Empty => {
                 // Double-clicking empty canvas space inside a swimlane drops the active shape
                 // directly (snapping to the cell, inserting a column, or opening a new row).

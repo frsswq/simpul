@@ -1,6 +1,7 @@
 //! Native Microsoft Visio `.vsdx` export and import.
 
 mod geometry;
+mod media;
 mod package;
 mod page;
 mod parse;
@@ -13,9 +14,9 @@ use thiserror::Error;
 
 use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
-    logo_place, number_box_rect, shows_number,
+    logo_fit_rect, logo_place, number_box_rect, shows_number,
 };
-use crate::model::{DocumentStyle, Flow, Point, Rect, Side, StepKind};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind};
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE,
     PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT,
@@ -348,11 +349,26 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             ..ShapeStyle::default()
         },
     )?;
-    page.logo(
-        logo_id,
-        logo_place(frame.logo, &template.logo),
-        &template.logo,
-    )?;
+    match &flow.logo {
+        None => {
+            page.logo(
+                logo_id,
+                logo_place(frame.logo, &template.logo),
+                &template.logo,
+            )?;
+        }
+        Some(FlowLogo::Hidden) => {}
+        Some(FlowLogo::Png {
+            width,
+            height,
+            data_base64,
+        }) => {
+            if media::embed_logo_png(&mut parts, data_base64)? {
+                let mark = logo_fit_rect(frame.logo, f64::from(*width), f64::from(*height));
+                page.foreign_logo(logo_id, mark)?;
+            }
+        }
+    }
     page.box_shape(
         code_id,
         frame.code,

@@ -11,7 +11,8 @@ use crate::parse::{FlowError, parse_flow_json};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 use crate::template::template_for;
 
-use super::package::{extract_solution_xml, part_text, unzip_parts};
+use super::media::extract_logo_from_vsdx;
+use super::package::{Parts, extract_solution_xml, part_text, unzip_parts};
 use super::parse::{ParsedPage, parse_first_page};
 use super::resolve::{
     ResolvedShape, clean_visio_text, compute_frame_offset, extract_group_heading,
@@ -32,7 +33,7 @@ pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
     let parsed = parse_first_page(&parts)
         .map_err(|err| FlowError::Validation(format!("could not parse Visio page: {err}")))?;
 
-    let flow = build_flow_from_page(parsed)?;
+    let flow = build_flow_from_page(parsed, &parts)?;
     if flow.steps.is_empty()
         && let Ok(doc_xml) = part_text(&parts, "visio/document.xml")
         && let Ok(Some(encoded)) = extract_solution_xml(&doc_xml)
@@ -49,7 +50,7 @@ pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
     Ok(flow)
 }
 
-fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
+fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowError> {
     let resolved: Vec<ResolvedShape<'_>> = page
         .shapes
         .iter()
@@ -427,10 +428,12 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
         });
     }
 
+    let logo = extract_logo_from_vsdx(&resolved, parts);
     let flow = Flow {
         id: flow_id,
         template: template_id,
         fields,
+        logo,
         lanes,
         steps,
         lines,

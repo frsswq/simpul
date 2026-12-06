@@ -85,6 +85,7 @@ pub(crate) fn gen_valid_flow(rng: &mut Rng, max_lanes: usize, max_steps: usize) 
             ),
             ("version".to_owned(), format!("{}.0", 1 + rng.usize(5))),
         ]),
+        logo: None,
         lanes: (0..lane_count)
             .map(|i| Lane {
                 id: format!("l{i}"),
@@ -561,5 +562,6 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_export::prop_clipboard_and_duplicate(&mut rng)?;
     prop_export::prop_pagination_and_multipage_exports(&mut rng)?;
     prop_export::prop_draft_library_persistence()?;
+    prop_export::prop_custom_logo_roundtrip()?;
     Ok(())
 }

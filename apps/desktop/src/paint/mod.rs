@@ -81,6 +81,7 @@ pub struct CanvasPaintState<'a> {
     pub lane_insert_index: Option<usize>,
     pub editing_step: Option<&'a str>,
     pub editing_lane: Option<&'a str>,
+    pub editing_field: Option<&'a str>,
     pub hovered_step: Option<&'a str>,
     pub hovered_arrow: Option<(&'a str, Side)>,
     pub autoconnect_target: Option<&'a str>,
@@ -205,6 +206,7 @@ pub fn paint_canvas(
         frame,
         template,
         state.editing_lane,
+        state.editing_field,
         window,
         cx,
     );

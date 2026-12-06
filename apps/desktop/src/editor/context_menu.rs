@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    Point, StepKind, has_side_override, insert_lane_at, layout_flow, place_step,
-    place_step_in_new_column, place_step_in_new_track, remove_items, remove_lane, reset_line_sides,
-    step_at_slot, update_step_kind,
+    FlowLogo, Point, StepKind, frame_of, has_side_override, insert_lane_at, layout_flow,
+    place_step, place_step_in_new_column, place_step_in_new_track, remove_items, remove_lane,
+    reset_line_sides, step_at_slot, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -30,6 +30,32 @@ use crate::theme::{
 const MENU_WIDTH: f32 = 216.0;
 
 impl FlowchartEditor {
+    /// Open the compact Logo menu anchored cleanly under the top-left header logo box.
+    pub(super) fn open_logo_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        if self.is_command_palette_open() {
+            self.close_command_palette(window, cx);
+        }
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
+
+        let frame = frame_of(self.flow());
+        let local = self
+            .camera
+            .world_to_local(Point::new(frame.logo.x, frame.logo.bottom() + 4.0));
+        let screen_pos = Point::new(
+            f64::from(self.canvas_bounds.origin.x) + local.x,
+            f64::from(self.canvas_bounds.origin.y) + local.y,
+        );
+        self.slots.insert(
+            &CONTEXT_MENU_SLOT,
+            ContextMenuState::Open {
+                screen_pos,
+                target: ContextMenuTarget::Logo,
+            },
+        );
+        cx.notify();
+    }
+
     /// Open the floating canvas context menu on right-click (`MouseButton::Right`).
     pub(super) fn open_context_menu(
         &mut self,
@@ -82,6 +108,15 @@ impl FlowchartEditor {
                 self.selected_lane = Some(lane_id.clone());
                 self.sync_inspector_inputs(window, cx);
                 ContextMenuTarget::Lane { lane_id, index }
+            }
+            CanvasHit::HeaderLogo => ContextMenuTarget::Logo,
+            CanvasHit::HeaderTitle => {
+                self.begin_inline_header_edit("title", window, cx);
+                return;
+            }
+            CanvasHit::HeaderCode => {
+                self.begin_inline_header_edit("code", window, cx);
+                return;
             }
             _ => ContextMenuTarget::Empty { world_pt },
         };
@@ -396,6 +431,43 @@ impl FlowchartEditor {
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             this.selected_lane = None;
                             this.apply_edit_and_sync(|flow| remove_lane(flow, &id_del), window, cx);
+                        }),
+                    ));
+                }
+            }
+            ContextMenuTarget::Logo => {
+                let is_custom_or_hidden = self.flow().logo.is_some();
+                let is_hidden = self.flow().logo == Some(FlowLogo::Hidden);
+                panel = panel
+                    .child(ctx_section_label("Flowchart Logo"))
+                    .child(ctx_item(
+                        "ctx-logo-replace",
+                        "Replace Logo Image...",
+                        None,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.action_replace_logo(cx);
+                        }),
+                    ));
+                if is_custom_or_hidden {
+                    panel = panel.child(ctx_item(
+                        "ctx-logo-reset",
+                        "Reset to Default Logo",
+                        None,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.action_reset_logo(cx);
+                        }),
+                    ));
+                }
+                if !is_hidden {
+                    panel = panel.child(ctx_divider()).child(ctx_item(
+                        "ctx-logo-hide",
+                        "Hide Logo",
+                        None,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.action_hide_logo(cx);
                         }),
                     ));
                 }

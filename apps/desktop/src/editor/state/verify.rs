@@ -497,6 +497,35 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         "Empty canvas context menu unexpectedly closed on reconcile",
     )?;
 
+    let mut ctx_logo = ContextMenuState::Open {
+        screen_pos: Point::new(40.0, 60.0),
+        target: ContextMenuTarget::Logo,
+    };
+    ctx_logo.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        ctx_logo.is_open(),
+        "Logo context menu unexpectedly closed on reconcile",
+    )?;
+
+    let header_flow = new_flow("sop");
+    let mut header_sel = HashSet::new();
+    let mut header_lane = None;
+    let mut header_mode = EditorMode::InlineEditing {
+        target: InlineEditTarget::HeaderField("title".to_owned()),
+    };
+    let mut header_hover = HoverState::Hidden;
+    let cancelled = reconcile_editor_state(
+        &header_flow,
+        &mut header_sel,
+        &mut header_lane,
+        &mut header_mode,
+        &mut header_hover,
+    );
+    check(
+        !cancelled && header_mode.editing_field() == Some("title"),
+        "HeaderField inline edit unexpectedly cancelled during reconcile",
+    )?;
+
     // PageViewMode::reconcile always keeps Page(idx) within 0..page_count and falls back to All on <= 1.
     for _ in 0..100 {
         let mut pv = if rng.bool() {
