@@ -377,7 +377,7 @@ pub(crate) fn paint_canvas(
         let show_span_handles = state.show_span_handles
             && selected
             && state.selection.len() == 1
-            && step.kind.allows_document()
+            && step.kind.allows_span()
             && total_rows >= 2;
 
         paint_step(

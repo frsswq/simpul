@@ -79,9 +79,9 @@ impl Flow {
                     step.id, step.lane
                 ));
             };
-            if step.is_multi_row() && !step.kind.allows_document() {
+            if step.is_multi_row() && !step.kind.allows_span() {
                 return Err(format!(
-                    "TerminalNoMultiLane violated: terminal step \"{}\" cannot span multiple rows or lanes",
+                    "SpanRequiresSpanKind violated: step \"{}\" cannot span rows or lanes (only Process and Subprocess can)",
                     step.id
                 ));
             }

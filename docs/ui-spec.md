@@ -24,7 +24,7 @@ Keep the window structure fixed to four regions so the flowchart canvas always g
 
 1. **Two-Row Top Ribbon (`TOOLBAR_HEIGHT` + `FORMAT_BAR_HEIGHT`):**
    - Row 1 (Primary Toolbar): Simpul app icon, icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Number Shapes`, `Alignment Guides`, `Compact Grid`, optional `Page Splitting` toggle which defaults to Off), `Command Palette` (`Ctrl+K`), and the primary `Export` dropdown (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `SVG .svg`, `PNG .png`).
-   - Row 2 (Figma-Style Format & Layout Ribbon): When text is selected, a searchable installed system Font Family dropdown (with `Mixed` readout), Bold toggle, compact editable Font Size combobox with preset dropdown (`8`-`36` px) that formats selected shapes, connectors, swimlanes, or header `Title` / `Code`, context-aware Horizontal and Vertical Spacing numeric inputs (per-column and per-row when a shape or lane is selected, or global otherwise, with local override reset), and contextual selection controls (`Change Shape` 4-icon strip, Shape Number toggle + input, `Document` callout popover with `Single` / `Multiple`, Connector `Yes` / `No` / `None` + `Ports` popover + `Reset Routing`, Swimlane `Rename`, or Header `Edit Text`).
+   - Row 2 (Figma-Style Format & Layout Ribbon): When text is selected, a searchable installed system Font Family dropdown (with `Mixed` readout), Bold toggle, compact editable Font Size combobox with preset dropdown (`8`-`36` px) that formats selected shapes, connectors, swimlanes, or header `Title` / `Code`, context-aware Horizontal and Vertical Spacing numeric inputs (per-column and per-row when a shape or lane is selected, or global otherwise, with local override reset), and contextual selection controls (`Change Shape` 4-icon strip, Shape Number toggle + input, `Document` callout popover with `Single` / `Multiple`, Connector `Yes` / `No` / `None` / `Custom...` (opens the inline label editor) + `Ports` popover + `Reset Routing`, Swimlane `Rename`, or Header `Edit Text`).
    The native window titlebar displays `<Document Name> - Simpul`.
 2. **Fixed Slim Left Stencil Rail (`SHAPES_RAIL_WIDTH`):**
    Always displays a compact icon rail with draggable `Process`, `Decision`, `Subprocess`, `Start/End`, `Document`, and `Swimlane` items.
@@ -68,6 +68,12 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 
 - Double-click and `F2` open the same inline editor with the same focus, so typing replaces the selected text in both cases.
 - The editor text sits exactly on the painted canvas text for shapes, document callouts, connector labels, and the header.
+
+## Decisions
+
+- A Decision always stays one row and connects across lanes; only `Process` and `Subprocess` shapes span rows or lanes.
+  Import, span edits, `Change Shape`, paste, and older drafts all apply this rule.
+- draw.io import keeps Yes/No labels whether the file stores them as the connector value or as separate label cells.
 
 ## Paste, Duplicate, and Labels
 

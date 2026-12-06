@@ -66,7 +66,7 @@ fn preserved_span_for_target(
     target_lane: &str,
     target_track: u16,
 ) -> (Option<String>, Option<u16>) {
-    if !src.kind.allows_document() {
+    if !src.kind.allows_span() {
         return (None, None);
     }
     if src.end_lane.is_some() {

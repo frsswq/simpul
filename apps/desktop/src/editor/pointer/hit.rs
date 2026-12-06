@@ -247,7 +247,7 @@ impl FlowchartEditor {
             && self.selection.len() == 1
             && let Some(sel_id) = self.selection.iter().next()
             && let Some(step) = flow.steps.iter().find(|s| s.id == *sel_id)
-            && step.kind.allows_document()
+            && step.kind.allows_span()
             && let Some(rect) = layout.step_rect(&step.id)
             && let Some(bottom) = hit_step_span_handle(rect, world_pt, zoom)
         {

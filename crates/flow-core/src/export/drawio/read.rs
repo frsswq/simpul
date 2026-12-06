@@ -21,8 +21,8 @@ use crate::workbook::{Sheet, Workbook, default_sheet_name, is_default_sheet_name
 
 use super::parse::{
     ParsedDiagram, RawCell, cell_role, compute_abs_positions, decode_drawio_style_value,
-    find_owning_lane, infer_step_kind, is_off_page_connector_style, is_off_page_ref_label,
-    is_swimlane_cell, parse_all_diagrams, unique_id,
+    edge_child_labels, find_owning_lane, infer_step_kind, is_off_page_connector_style,
+    is_off_page_ref_label, is_swimlane_cell, parse_all_diagrams, unique_id,
 };
 
 fn is_simpul_split_page(diagram: &ParsedDiagram) -> bool {
@@ -646,6 +646,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut lines: Vec<Line> = Vec::new();
 
+    let child_labels = edge_child_labels(&diagram.cells);
     for (idx, cell) in diagram.cells.iter().filter(|c| c.edge).enumerate() {
         let (Some(src_raw), Some(tgt_raw)) = (cell.source.as_deref(), cell.target.as_deref())
         else {
@@ -685,7 +686,11 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             .filter(|s| !s.is_empty())
             .map_or_else(|| format!("e{}", idx + 1), ToOwned::to_owned);
         let line_id = unique_id(base_id, &mut used_line_ids);
-        let label = (!cell.value.is_empty()).then(|| cell.value.clone());
+        let label = if cell.value.trim().is_empty() {
+            child_labels.get(cell.id.as_str()).cloned()
+        } else {
+            Some(cell.value.clone())
+        };
         let via = cell
             .style
             .get("simpulVia")

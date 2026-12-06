@@ -117,7 +117,7 @@ pub(crate) fn normalize_spans_for_lanes(lanes: &[Lane], steps: &mut [Step]) {
         .collect();
 
     for step in steps.iter_mut() {
-        if !step.kind.allows_document() {
+        if !step.kind.allows_span() {
             step.end_lane = None;
             step.end_track = None;
             continue;
@@ -184,7 +184,7 @@ pub fn set_step_end_lane(flow: &Flow, step_id: &str, end_lane: Option<&str>) -> 
         Some(eid) if eid == step.lane => None,
         other => other,
     };
-    if normalized_end.is_some() && !step.kind.allows_document() {
+    if normalized_end.is_some() && !step.kind.allows_span() {
         return flow.clone();
     }
     if step.end_lane.as_deref() == normalized_end && step.end_track.is_none() {
@@ -248,7 +248,7 @@ pub fn set_step_lane_span(
         Some(eid) if eid == start_lane => None,
         other => other,
     };
-    if normalized_end.is_some() && !step.kind.allows_document() {
+    if normalized_end.is_some() && !step.kind.allows_span() {
         return flow.clone();
     }
     let next_track = if step.lane == start_lane {
@@ -342,7 +342,7 @@ pub fn set_step_row_span(
     let norm_end_lane = (end_lane != start_lane).then_some(end_lane);
     let norm_end_track =
         Step::normalize_end_track(norm_end_lane.is_some(), start_track, Some(end_track));
-    if (norm_end_lane.is_some() || norm_end_track.is_some()) && !step.kind.allows_document() {
+    if (norm_end_lane.is_some() || norm_end_track.is_some()) && !step.kind.allows_span() {
         return flow.clone();
     }
     if step.lane == start_lane

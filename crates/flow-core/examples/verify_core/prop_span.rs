@@ -418,8 +418,11 @@ fn verify_external_drawio_cross_lane_import() -> Result<(), String> {
   <mxCell id="st_p1" value="Parent-1 Span 2" style="whiteSpace=wrap;rounded=0;" vertex="1" parent="1">
     <mxGeometry x="300" y="100" width="120" height="240" as="geometry"/>
   </mxCell>
-  <mxCell id="st_p2" value="Lane-Parented Span 3" style="shape=mxgraph.flowchart.decision;" vertex="1" parent="lane_a">
+  <mxCell id="st_p2" value="Lane-Parented Span 3" style="whiteSpace=wrap;rounded=0;" vertex="1" parent="lane_a">
     <mxGeometry x="500" y="36" width="120" height="400" as="geometry"/>
+  </mxCell>
+  <mxCell id="st_d1" value="Tall Decision" style="shape=mxgraph.flowchart.decision;" vertex="1" parent="lane_a">
+    <mxGeometry x="700" y="36" width="120" height="400" as="geometry"/>
   </mxCell>
 </root></mxGraphModel></diagram></mxfile>"#;
 
@@ -448,6 +451,16 @@ fn verify_external_drawio_cross_lane_import() -> Result<(), String> {
             "Lane-Parented Span 3 expected lanes 0..=2, got {:?}",
             p2.spanned_lane_range(&flow.lanes)
         ),
+    )?;
+    // A tall decision imports as a one-row Decision (decisions never span rows or lanes).
+    let d1 = flow
+        .steps
+        .iter()
+        .find(|s| s.text == "Tall Decision")
+        .ok_or_else(|| "missing Tall Decision".to_owned())?;
+    check(
+        d1.kind == StepKind::Decision && !d1.is_multi_row(),
+        format!("Tall Decision should import as a one-row Decision, got {d1:?}"),
     )?;
     Ok(())
 }

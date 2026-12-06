@@ -139,6 +139,12 @@ impl StepKind {
         !matches!(self, Self::Start | Self::End)
     }
 
+    /// Only Process and Subprocess steps may span several rows or lanes. A Decision stays one
+    /// row (a stretched diamond is unreadable) and connects across lanes instead.
+    pub const fn allows_span(self) -> bool {
+        matches!(self, Self::Process | Self::Subprocess)
+    }
+
     /// Official Microsoft Visio `Basic Flowchart Shapes` master name.
     pub const fn label(self) -> &'static str {
         match self {

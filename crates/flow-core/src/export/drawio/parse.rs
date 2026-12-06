@@ -557,3 +557,21 @@ pub(super) fn infer_step_kind(cell: &RawCell, in_deg: usize, out_deg: usize) -> 
     }
     StepKind::Process
 }
+
+/// Texts of child `edgeLabel` vertices by parent edge id. draw.io stores an edge label either as
+/// the edge value or as such child cells; their (already HTML-stripped) texts are joined.
+pub(super) fn edge_child_labels(cells: &[RawCell]) -> HashMap<&str, String> {
+    let mut out: HashMap<&str, String> = HashMap::new();
+    for cell in cells {
+        let text = cell.value.trim();
+        if cell.vertex && cell.style.contains_key("edgeLabel") && !text.is_empty() {
+            out.entry(cell.parent.as_str())
+                .and_modify(|joined| {
+                    joined.push(' ');
+                    joined.push_str(text);
+                })
+                .or_insert_with(|| text.to_owned());
+        }
+    }
+    out
+}

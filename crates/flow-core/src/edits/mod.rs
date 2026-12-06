@@ -308,6 +308,23 @@ pub fn toggle_step_number(flow: &Flow, id: &str) -> Flow {
     out
 }
 
+/// Clear row or lane spans on steps whose kind may not span (older drafts allowed spanned
+/// decisions), then compact the rows they left empty.
+pub(crate) fn clear_disallowed_spans(flow: &mut Flow) {
+    let mut cleared = false;
+    for step in &mut flow.steps {
+        if !step.kind.allows_span() && step.is_multi_row() {
+            step.end_lane = None;
+            step.end_track = None;
+            cleared = true;
+        }
+    }
+    if cleared {
+        compact_lane_tracks_with_spacing(&mut flow.steps, &mut flow.spacing);
+        prune_spacing_for_flow(&flow.lanes, &flow.steps, &mut flow.spacing);
+    }
+}
+
 pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
     let mut out = flow.clone();
     let mut cleared_span = false;
@@ -318,11 +335,11 @@ pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
                 step.document = None;
                 step.document_style = DocumentStyle::Single;
                 step.number.clear();
-                if step.is_multi_row() {
-                    step.end_lane = None;
-                    step.end_track = None;
-                    cleared_span = true;
-                }
+            }
+            if !kind.allows_span() && step.is_multi_row() {
+                step.end_lane = None;
+                step.end_track = None;
+                cleared_span = true;
             }
             break;
         }
@@ -549,11 +566,11 @@ pub fn update_steps_kind<S: std::hash::BuildHasher>(
                 step.document = None;
                 step.document_style = DocumentStyle::Single;
                 step.number.clear();
-                if step.is_multi_row() {
-                    step.end_lane = None;
-                    step.end_track = None;
-                    cleared_span = true;
-                }
+            }
+            if !kind.allows_span() && step.is_multi_row() {
+                step.end_lane = None;
+                step.end_track = None;
+                cleared_span = true;
             }
         }
     }

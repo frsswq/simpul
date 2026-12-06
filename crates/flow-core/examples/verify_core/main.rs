@@ -5,6 +5,7 @@ mod artifacts;
 mod conformance;
 mod conformance_multilane;
 mod perf_budget;
+mod prop_decision;
 mod prop_export;
 mod prop_features;
 mod prop_layout;

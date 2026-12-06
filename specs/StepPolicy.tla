@@ -14,6 +14,9 @@ vars == <<kind, hasDoc, docMulti, hasNum, isMultiLane>>
 
 AllowsDocument(k) == k \in {"process", "decision", "subprocess"}
 
+\* Only Process and Subprocess steps may span rows or lanes (a Decision stays one row).
+AllowsSpan(k) == k \in {"process", "subprocess"}
+
 Init ==
     /\ kind = "process"
     /\ hasDoc = FALSE
@@ -26,12 +29,12 @@ UpdateKind(k) ==
     /\ k \in Kinds
     /\ kind' = k
     /\ IF AllowsDocument(k) THEN
-           UNCHANGED <<hasDoc, docMulti, hasNum, isMultiLane>>
+           UNCHANGED <<hasDoc, docMulti, hasNum>>
        ELSE
            /\ hasDoc' = FALSE
            /\ docMulti' = FALSE
            /\ hasNum' = FALSE
-           /\ isMultiLane' = FALSE
+    /\ isMultiLane' = IF AllowsSpan(k) THEN isMultiLane ELSE FALSE
 
 \* edits::set_document
 SetDocument(present) ==
@@ -71,7 +74,7 @@ Renumber ==
 \* edits::set_step_end_lane
 SetMultiLane(multi) ==
     /\ multi \in BOOLEAN
-    /\ isMultiLane' = IF AllowsDocument(kind) THEN multi ELSE FALSE
+    /\ isMultiLane' = IF AllowsSpan(kind) THEN multi ELSE FALSE
     /\ UNCHANGED <<kind, hasDoc, docMulti, hasNum>>
 
 Next ==
@@ -100,8 +103,8 @@ TerminalNoDocument ==
 TerminalNoNumber ==
     ~AllowsDocument(kind) => ~hasNum
 
-TerminalNoMultiLane ==
-    ~AllowsDocument(kind) => ~isMultiLane
+SpanRequiresSpanKind ==
+    ~AllowsSpan(kind) => ~isMultiLane
 
 DocumentStyleRequiresDocument ==
     docMulti => hasDoc

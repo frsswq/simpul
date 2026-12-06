@@ -247,9 +247,7 @@ impl FlowchartEditor {
                     .steps
                     .iter()
                     .find(|s| s.id == *step_id)
-                    .is_some_and(|s| {
-                        s.is_multi_row() || (s.kind.allows_document() && rows.len() >= 2)
-                    });
+                    .is_some_and(|s| s.is_multi_row() || (s.kind.allows_span() && rows.len() >= 2));
                 if has_span { 480.0 } else { 380.0 }
             }
             ContextMenuTarget::Empty { .. } => 380.0,
@@ -303,7 +301,7 @@ impl FlowchartEditor {
                 let has_doc = step_ref.is_some_and(|s| s.document.is_some());
                 let rows = ordered_flow_rows(flow);
                 let can_expand_span = step_ref.is_some_and(|s| {
-                    s.kind.allows_document()
+                    s.kind.allows_span()
                         && rows
                             .iter()
                             .position(|(l, t)| {

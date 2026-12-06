@@ -73,7 +73,7 @@ fn sanitize_end_lane(
     end_lane: Option<&str>,
     kind: StepKind,
 ) -> Option<String> {
-    if !kind.allows_document() {
+    if !kind.allows_span() {
         return None;
     }
     let eid = end_lane?;
@@ -266,7 +266,7 @@ fn try_restore_explicit_grid(
         let col = raw.explicit_col?;
         let track = raw.explicit_track?;
         let end_lane = sanitize_end_lane(lanes, lane, raw.end_lane.as_deref(), raw.kind);
-        let end_track = if raw.kind.allows_document() {
+        let end_track = if raw.kind.allows_span() {
             Step::normalize_end_track(end_lane.is_some(), track, raw.explicit_end_track)
         } else {
             None

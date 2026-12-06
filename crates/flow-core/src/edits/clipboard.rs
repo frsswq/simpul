@@ -123,7 +123,7 @@ pub fn paste_clipboard_at(
             fallback_lane.clone()
         };
         // Cross-lane spans keep their end lane only when pasted onto the source lanes.
-        let desired_end_lane = if src.kind.allows_document() && !at_mode {
+        let desired_end_lane = if src.kind.allows_span() && !at_mode {
             src.end_lane
                 .as_deref()
                 .filter(|eid| {
@@ -135,13 +135,12 @@ pub fn paste_clipboard_at(
         } else {
             None
         };
-        let desired_end_track = if src.kind.allows_document()
-            && (desired_end_lane.is_some() || src.end_lane.is_none())
-        {
-            src.end_track
-        } else {
-            None
-        };
+        let desired_end_track =
+            if src.kind.allows_span() && (desired_end_lane.is_some() || src.end_lane.is_none()) {
+                src.end_track
+            } else {
+                None
+            };
         let same_lane_row_delta = if desired_end_lane.is_none() {
             desired_end_track.map_or(0, |et| et.saturating_sub(src.track))
         } else {

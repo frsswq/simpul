@@ -227,6 +227,10 @@ impl FlowchartEditor {
         let lid_yes = line_id.clone();
         let lid_no = line_id.clone();
         let lid_clr = line_id.clone();
+        let lid_custom = line_id.clone();
+        let is_custom = !cur_label.is_empty()
+            && !cur_label.eq_ignore_ascii_case("yes")
+            && !cur_label.eq_ignore_ascii_case("no");
         let ports_open = self.toolbar_menu() == ToolbarMenu::ConnectorPorts;
         let ports_summary = format!(
             "Ports: {} -> {}",
@@ -266,6 +270,15 @@ impl FlowchartEditor {
                 cur_label.is_empty(),
                 cx.listener(move |this, _, window, cx| {
                     this.apply_edit_and_sync(|f| set_label(f, &lid_clr, None), window, cx);
+                }),
+            ))
+            // Any other label text: opens the inline label editor on the connector.
+            .child(ribbon_chip_btn(
+                "rb-line-custom",
+                "Custom...",
+                is_custom,
+                cx.listener(move |this, _, window, cx| {
+                    this.begin_inline_line_edit(&lid_custom, window, cx);
                 }),
             ))
             .child(toolbar_divider())
