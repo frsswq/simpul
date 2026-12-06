@@ -1,0 +1,241 @@
+//! Local draft persistence and multi-flow document library stored as atomic JSON snapshots.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::model::Flow;
+
+#[derive(Debug, Error)]
+pub enum LibraryError {
+    #[error("invalid draft identifier \"{0}\"")]
+    InvalidId(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("draft validation error: {0}")]
+    Validation(String),
+}
+
+/// Summary metadata for one persisted draft in the local library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftMeta {
+    pub id: String,
+    pub title: String,
+    pub updated_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+}
+
+/// Complete persisted draft snapshot combining metadata and a validated `Flow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRecord {
+    pub meta: DraftMeta,
+    pub flow: Flow,
+}
+
+/// Filesystem-backed local draft library storing one JSON file per draft with atomic writes.
+#[derive(Debug, Clone)]
+pub struct DraftStore {
+    root: PathBuf,
+}
+
+impl DraftStore {
+    /// Create a draft store rooted at `root`.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Resolve the per-user Simpul drafts directory from injected startup environment values.
+    pub fn resolve_dir(
+        local_app_data: Option<&str>,
+        xdg_data_home: Option<&str>,
+        home: Option<&str>,
+    ) -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        if let Some(local) = local_app_data.filter(|s| !s.is_empty()) {
+            return Some(PathBuf::from(local).join("simpul").join("drafts"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = local_app_data;
+
+        #[cfg(target_os = "macos")]
+        if let Some(h) = home.filter(|s| !s.is_empty()) {
+            return Some(
+                PathBuf::from(h)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("simpul")
+                    .join("drafts"),
+            );
+        }
+
+        if let Some(xdg) = xdg_data_home.filter(|s| !s.is_empty()) {
+            return Some(PathBuf::from(xdg).join("simpul").join("drafts"));
+        }
+        home.filter(|s| !s.is_empty()).map(|h| {
+            PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("simpul")
+                .join("drafts")
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Allocate a fresh `"draft-N"` identifier not present in `existing`.
+    pub fn next_draft_id(existing: &[DraftMeta]) -> String {
+        let taken: HashSet<&str> = existing.iter().map(|d| d.id.as_str()).collect();
+        let mut n = 1usize;
+        loop {
+            let candidate = format!("draft-{n}");
+            if !taken.contains(candidate.as_str()) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// Persist `flow` under `id` using an atomic write-and-rename so partial writes never corrupt
+    /// existing drafts. Wall time `updated_secs` is injected by the caller to keep core code
+    /// deterministic.
+    pub fn save_draft(
+        &self,
+        id: &str,
+        flow: &Flow,
+        file_path: Option<&Path>,
+        updated_secs: u64,
+    ) -> Result<DraftMeta, LibraryError> {
+        validate_draft_id(id)?;
+        flow.check_invariants().map_err(LibraryError::Validation)?;
+        fs::create_dir_all(&self.root)?;
+
+        let title = derive_draft_title(flow, file_path);
+        let meta = DraftMeta {
+            id: id.to_owned(),
+            title,
+            updated_secs,
+            file_path: file_path.map(|p| p.to_string_lossy().into_owned()),
+        };
+        let record = DraftRecord {
+            meta: meta.clone(),
+            flow: flow.clone(),
+        };
+
+        let payload = serde_json::to_vec_pretty(&record)?;
+        let target = self.draft_path(id);
+        let tmp = self.root.join(format!(".{id}.tmp"));
+        fs::write(&tmp, payload)?;
+        fs::rename(&tmp, &target)?;
+        Ok(meta)
+    }
+
+    /// Load and validate the persisted draft `id`.
+    pub fn load_draft(&self, id: &str) -> Result<DraftRecord, LibraryError> {
+        validate_draft_id(id)?;
+        let bytes = fs::read(self.draft_path(id))?;
+        let record: DraftRecord = serde_json::from_slice(&bytes)?;
+        record
+            .flow
+            .check_invariants()
+            .map_err(LibraryError::Validation)?;
+        Ok(record)
+    }
+
+    /// List all valid persisted drafts sorted newest-first.
+    pub fn list_drafts(&self) -> Result<Vec<DraftMeta>, LibraryError> {
+        if !self.root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut drafts = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            if path
+                .extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(record) = serde_json::from_slice::<DraftRecord>(&bytes) else {
+                continue;
+            };
+            if validate_draft_id(&record.meta.id).is_ok() && record.flow.check_invariants().is_ok()
+            {
+                drafts.push(record.meta);
+            }
+        }
+        drafts.sort_by(|a, b| {
+            b.updated_secs
+                .cmp(&a.updated_secs)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(drafts)
+    }
+
+    /// Remove persisted draft `id` if it exists.
+    pub fn delete_draft(&self, id: &str) -> Result<(), LibraryError> {
+        validate_draft_id(id)?;
+        let path = self.draft_path(id);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    fn draft_path(&self, id: &str) -> PathBuf {
+        self.root.join(format!("{id}.json"))
+    }
+}
+
+fn validate_draft_id(id: &str) -> Result<(), LibraryError> {
+    let valid = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if valid {
+        Ok(())
+    } else {
+        Err(LibraryError::InvalidId(id.to_owned()))
+    }
+}
+
+fn derive_draft_title(flow: &Flow, file_path: Option<&Path>) -> String {
+    if let Some(title) = flow
+        .fields
+        .get("title")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return title.to_owned();
+    }
+    if let Some(stem) = file_path
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return stem.to_owned();
+    }
+    "Untitled Flowchart".to_owned()
+}

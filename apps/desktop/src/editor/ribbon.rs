@@ -8,14 +8,15 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
-    ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_DRAWIO, ICON_EXPORT, ICON_GRID, ICON_IMAGE, ICON_NEW,
-    ICON_NUMBER, ICON_OPEN, ICON_PDF, ICON_REDO, ICON_SAVE, ICON_SLIDERS, ICON_TEXT, ICON_TRASH,
-    ICON_UNDO, app_icon_image, svg_icon,
+    ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_DRAWIO, ICON_EXPORT, ICON_GRID, ICON_IMAGE, ICON_LIBRARY,
+    ICON_NEW, ICON_NUMBER, ICON_OPEN, ICON_PDF, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_SLIDERS,
+    ICON_TEXT, ICON_TRASH, ICON_UNDO, app_icon_image, svg_icon,
 };
 use super::state::ToolbarMenu;
 use super::{
     CompactGrid, DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx,
-    FlowchartEditor, NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, Undo,
+    FlowchartEditor, NewFlow, OpenCommandPalette, OpenFlow, Redo, RenumberSteps, SaveFlow,
+    ToggleLibrary, Undo,
 };
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
@@ -36,6 +37,8 @@ impl FlowchartEditor {
             || self.selected_lane.is_some()
             || self.single_selected_line_id().is_some();
         let export_open = self.toolbar_menu() == ToolbarMenu::Export;
+        let library_open = self.toolbar_menu() == ToolbarMenu::Library;
+        let palette_open = self.is_command_palette_open();
 
         h_flex()
             .w_full()
@@ -89,6 +92,16 @@ impl FlowchartEditor {
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.action_save_json(&SaveFlow, window, cx);
+                        }),
+                    ))
+                    .child(toolbar_icon_btn(
+                        "tb-library",
+                        ICON_LIBRARY,
+                        "Draft Library (Auto-Saved Flowcharts)",
+                        true,
+                        library_open,
+                        cx.listener(|this, _, window, cx| {
+                            this.action_toggle_library(&ToggleLibrary, window, cx);
                         }),
                     ))
                     .child(toolbar_divider())
@@ -172,6 +185,16 @@ impl FlowchartEditor {
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_1_5))
+                    .child(toolbar_icon_btn(
+                        "tb-command-palette",
+                        ICON_SEARCH,
+                        "Command Palette (Ctrl+K)",
+                        true,
+                        palette_open,
+                        cx.listener(|this, _, window, cx| {
+                            this.action_toggle_command_palette(&OpenCommandPalette, window, cx);
+                        }),
+                    ))
                     .child(toolbar_icon_btn(
                         "tb-properties",
                         ICON_SLIDERS,

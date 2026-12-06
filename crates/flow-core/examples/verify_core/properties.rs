@@ -558,5 +558,8 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_layout::prop_routing_path_through_and_simplify(&mut rng)?;
     prop_export::prop_vsdx_export_invariants(&mut rng)?;
     prop_export::prop_roundtrip_json_drawio_vsdx_svg(&mut rng)?;
+    prop_export::prop_clipboard_and_duplicate(&mut rng)?;
+    prop_export::prop_pagination_and_multipage_exports(&mut rng)?;
+    prop_export::prop_draft_library_persistence()?;
     Ok(())
 }

@@ -10,9 +10,11 @@ use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
 
 use super::state::{
-    EditorMode, HoverEvent, OpenEffect, OpenEvent, SaveEffect, SaveEvent, ToolbarMenu,
+    EditorMode, HoverEvent, OpenEffect, OpenEvent, PageViewMode, SaveEffect, SaveEvent, ToolbarMenu,
 };
-use super::{ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow};
+use super::{
+    ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow, SaveFlowAs,
+};
 
 impl FlowchartEditor {
     pub(super) fn action_open(
@@ -137,6 +139,7 @@ impl FlowchartEditor {
         for effect in effects {
             match effect {
                 OpenEffect::AcceptLoaded => {
+                    self.close_popovers();
                     self.mode = EditorMode::Idle;
                     let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
                     self.selection.clear();
@@ -144,6 +147,7 @@ impl FlowchartEditor {
                     self.history.reset(flow.clone());
                     self.doc_gen = self.doc_gen.wrapping_add(1);
                     self.current_file = Some(path.clone());
+                    self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
                     self.needs_initial_fit = true;
                     self.needs_inspector_sync = true;
                     self.set_status(format!("Opened {}", path.display()), false, cx);
@@ -173,6 +177,7 @@ impl FlowchartEditor {
         if let Some(existing_path) = self.current_file.clone() {
             match write_flow_to_path(&flow, &existing_path) {
                 Ok(()) => {
+                    self.persist_active_draft();
                     self.set_status(format!("Saved {}", existing_path.display()), false, cx);
                 }
                 Err(err) => {
@@ -181,6 +186,20 @@ impl FlowchartEditor {
             }
             return;
         }
+        self.prompt_save_as(cx);
+    }
+
+    pub(super) fn action_save_as(
+        &mut self,
+        _: &SaveFlowAs,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_save_as(cx);
+    }
+
+    fn prompt_save_as(&mut self, cx: &mut Context<Self>) {
+        let flow = self.flow().clone();
 
         let effects = self.save_state.step(
             &mut self.save_seq,

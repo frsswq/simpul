@@ -3,11 +3,13 @@
 use std::fmt::Write as _;
 
 use crate::geometry::{
-    ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
-    logo_place, number_box_rect, shows_number,
+    ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
+    line_label_point, logo_place, number_box_rect, shows_number,
 };
 use crate::hops::{line_hops, svg_path_with_hops};
-use crate::model::{DocumentStyle, Flow, Point, Rect, Step, StepKind};
+use crate::model::{DocumentStyle, Flow, Point, Rect, Side, Step, StepKind};
+use crate::pagination::{FlowPage, OffPageConnector, OffPageDirection, split_flow_pages};
+use crate::route::orthogonal_path;
 use crate::style::{
     ARROW_SIZE, CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER,
@@ -26,8 +28,43 @@ const FONT_FALLBACK_TITLE: &str = "Georgia, Liberation Serif, DejaVu Serif, seri
 /// Render `flow` as a self-contained SVG document including frame, swimlanes, shapes,
 /// document callouts, routed connectors with crossing hops, arrowheads, and labels.
 pub fn write_svg(flow: &Flow) -> String {
+    render_svg_internal(flow, &[], None)
+}
+
+/// Render one split `FlowPage` as a self-contained SVG document including paired
+/// Off-Page Connector badges (`A`, `p. 2` / `p. 1`) and page indicator when multi-page.
+pub fn write_svg_page(page: &FlowPage) -> String {
+    let page_badge = (page.total_pages > 1).then_some((page.page_number, page.total_pages));
+    render_svg_internal(&page.flow, &page.off_page_connectors, page_badge)
+}
+
+/// Split `flow` at column boundaries (`max_cols_per_page`) and render each page as SVG.
+pub fn write_svg_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<String> {
+    split_flow_pages(flow, max_cols_per_page)
+        .iter()
+        .map(write_svg_page)
+        .collect()
+}
+
+fn render_svg_internal(
+    flow: &Flow,
+    off_page: &[OffPageConnector],
+    page_badge: Option<(usize, usize)>,
+) -> String {
     let layout = layout_flow(flow);
-    let frame = &layout.frame;
+    let mut frame = layout.frame.clone();
+    let has_right_opc = off_page.iter().any(|opc| {
+        (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
+            || (opc.direction == OffPageDirection::Incoming && !opc.is_forward)
+    });
+    if has_right_opc {
+        frame.width += 64.0;
+        frame.title.width = frame.width;
+        frame.code.x = frame.width - frame.code.width;
+        for lane in &mut frame.lanes {
+            lane.rect.width = frame.width;
+        }
+    }
     let template = template_for(&flow.template);
     let page_w = frame.width + SHEET_MARGIN_PX * 2.0;
     let page_h = frame.height + SHEET_MARGIN_PX * 2.0;
@@ -46,13 +83,14 @@ pub fn write_svg(flow: &Flow) -> String {
         r#"<g transform="translate({SHEET_MARGIN_PX:.2},{SHEET_MARGIN_PX:.2})">"#
     );
 
-    render_frame(&mut out, flow, frame, template);
+    render_frame(&mut out, flow, &frame, template, page_badge);
     render_connectors(&mut out, flow, &layout);
     for step in &flow.steps {
         if let Some(rect) = layout.step_rect(&step.id) {
             render_step(&mut out, step, rect);
         }
     }
+    render_off_page_connectors(&mut out, &frame, &layout, off_page);
 
     out.push_str("</g>\n</svg>\n");
     out
@@ -63,6 +101,7 @@ fn render_frame(
     flow: &Flow,
     frame: &crate::geometry::Frame,
     template: &crate::template::Template,
+    page_badge: Option<(usize, usize)>,
 ) {
     // Title bar and logo box
     write_rect(out, frame.title, PAPER, FRAME_LINE, FRAME_STROKE);
@@ -101,18 +140,24 @@ fn render_frame(
         );
     }
 
-    // Code text (right-aligned Georgia bold)
+    // Code text (right-aligned Georgia bold) and optional multi-page indicator
     let code = flow
         .fields
         .get(template.code_field)
         .map_or("", String::as_str);
-    if !code.is_empty() {
+    let code_display = match (code.is_empty(), page_badge) {
+        (false, Some((p, total))) => format!("{code}  (p. {p}/{total})"),
+        (true, Some((p, total))) => format!("Page {p} of {total}"),
+        (false, None) => code.to_owned(),
+        (true, None) => String::new(),
+    };
+    if !code_display.is_empty() {
         let rx = frame.code.right() - 20.0;
         let cy = frame.code.y + frame.code.height / 2.0;
         let _ = writeln!(
             out,
             r#"<text x="{rx:.2}" y="{cy:.2}" fill="{INK}" font-family="{TITLE_FONT}, {FONT_FALLBACK_TITLE}" font-size="{CODE_FONT_SIZE:.2}" font-weight="700" text-anchor="end" dominant-baseline="central">{}</text>"#,
-            xml_escape(code)
+            xml_escape(&code_display)
         );
     }
 
@@ -372,6 +417,143 @@ fn write_wrapped_text(out: &mut String, rect: Rect, text: &str, font_size: f64, 
             out,
             r#"<text x="{cx:.2}" y="{y:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
             xml_escape(line)
+        );
+    }
+}
+
+fn render_off_page_connectors(
+    out: &mut String,
+    frame: &crate::geometry::Frame,
+    layout: &ComputedLayout,
+    off_page: &[OffPageConnector],
+) {
+    if off_page.is_empty() {
+        return;
+    }
+    let badge_w = 34.0;
+    let badge_h = 30.0;
+    let tip = 9.0;
+    let mut right_slots_used: std::collections::HashMap<(&str, u16), usize> =
+        std::collections::HashMap::new();
+    let mut left_slots_used: std::collections::HashMap<(&str, u16), usize> =
+        std::collections::HashMap::new();
+
+    for opc in off_page {
+        let Some(step_rect) = layout.step_rect(&opc.local_step_id) else {
+            continue;
+        };
+        let on_right = (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
+            || (opc.direction == OffPageDirection::Incoming && !opc.is_forward);
+        let slot_map = if on_right {
+            &mut right_slots_used
+        } else {
+            &mut left_slots_used
+        };
+        let stack_idx = {
+            let entry = slot_map.entry((opc.lane.as_str(), opc.track)).or_insert(0);
+            let cur = *entry;
+            *entry += 1;
+            cur
+        };
+
+        let lane_header_r = frame
+            .lanes
+            .first()
+            .map_or(128.0, |lane| lane.header.right());
+        let bx = if on_right {
+            frame.width - badge_w - 18.0
+        } else {
+            lane_header_r + 10.0
+        };
+        let by = step_rect.center().y - badge_h / 2.0 + (stack_idx as f64) * (badge_h + 12.0);
+        let badge_rect = Rect::new(bx, by, badge_w, badge_h);
+
+        let (start_pt, from_side, end_pt, to_side) = match (opc.direction, on_right) {
+            (OffPageDirection::Outgoing, true) => (
+                end_point_rect(step_rect, Side::Right),
+                Side::Right,
+                end_point_rect(badge_rect, Side::Left),
+                Side::Left,
+            ),
+            (OffPageDirection::Outgoing, false) => (
+                end_point_rect(step_rect, Side::Left),
+                Side::Left,
+                end_point_rect(badge_rect, Side::Right),
+                Side::Right,
+            ),
+            (OffPageDirection::Incoming, false) => (
+                end_point_rect(badge_rect, Side::Right),
+                Side::Right,
+                end_point_rect(step_rect, Side::Left),
+                Side::Left,
+            ),
+            (OffPageDirection::Incoming, true) => (
+                end_point_rect(badge_rect, Side::Left),
+                Side::Left,
+                end_point_rect(step_rect, Side::Right),
+                Side::Right,
+            ),
+        };
+        let path = orthogonal_path(start_pt, from_side, end_pt, to_side, None);
+        if path.len() >= 2 {
+            let d = svg_path_with_hops(&path, &[]);
+            let _ = writeln!(
+                out,
+                r#"<path d="{d}" fill="none" stroke="{INK}" stroke-width="{STROKE:.2}" stroke-linejoin="round" stroke-linecap="round"/>"#
+            );
+            if let (Some(&prev), Some(&end)) = (path.get(path.len() - 2), path.last()) {
+                render_arrowhead(out, prev, end);
+            }
+            if let Some(ref lbl) = opc.line_label
+                && !lbl.trim().is_empty()
+                && let Some(lpt) = line_label_point(&path)
+            {
+                let _ = writeln!(
+                    out,
+                    r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{LINE_FONT_SIZE:.2}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                    lpt.x,
+                    lpt.y - 8.0,
+                    xml_escape(lbl)
+                );
+            }
+        }
+
+        // Standard Visio Off-Page Reference pentagon (home-plate pointing in flow direction).
+        let x0 = badge_rect.x;
+        let y0 = badge_rect.y;
+        let x1 = badge_rect.right();
+        let y1 = badge_rect.bottom();
+        let cy = badge_rect.center().y;
+        let poly = if opc.is_forward {
+            format!(
+                "{x0:.2},{y0:.2} {:.2},{y0:.2} {x1:.2},{cy:.2} {:.2},{y1:.2} {x0:.2},{y1:.2}",
+                x1 - tip,
+                x1 - tip
+            )
+        } else {
+            format!(
+                "{:.2},{y0:.2} {x1:.2},{y0:.2} {x1:.2},{y1:.2} {:.2},{y1:.2} {x0:.2},{cy:.2}",
+                x0 + tip,
+                x0 + tip
+            )
+        };
+        let _ = writeln!(
+            out,
+            r#"<polygon points="{poly}" fill="{PAPER}" stroke="{INK}" stroke-width="{STROKE:.2}" stroke-linejoin="miter"/>"#
+        );
+        let cx = badge_rect.center().x + if opc.is_forward { -2.0 } else { 2.0 };
+        let _ = writeln!(
+            out,
+            r#"<text x="{cx:.2}" y="{cy:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{NUMBER_FONT_SIZE:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            xml_escape(&opc.tag)
+        );
+        let page_ref = format!("p. {}", opc.remote_page);
+        let _ = writeln!(
+            out,
+            r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="8.00" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            badge_rect.center().x,
+            y1 + 8.0,
+            xml_escape(&page_ref)
         );
     }
 }

@@ -96,9 +96,14 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | New SOP flowchart | `Ctrl+N` / `Cmd+N` |
 | Open flowchart (`.vsdx`, `.drawio`, or `.json`) | `Ctrl+O` / `Cmd+O` |
 | Save flowchart (defaults to `.vsdx`) | `Ctrl+S` / `Cmd+S` |
+| Save flowchart as a new file | `Ctrl+Shift+S` / `Cmd+Shift+S` |
+| Open Command Palette | `Ctrl+K` / `Cmd+K` or `Ctrl+Shift+P` / `Cmd+Shift+P` |
 | Undo | `Ctrl+Z` / `Cmd+Z` |
 | Redo | `Ctrl+Y` / `Ctrl+Shift+Z` / `Cmd+Shift+Z` |
+| Select all shapes and connectors | `Ctrl+A` / `Cmd+A` |
+| Copy / Cut / Paste / Duplicate shapes | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` (`Cmd+...` on macOS) |
 | Delete selected items or swimlane | `Delete` / `Backspace` |
+| Open canvas context menu | Right-click a shape, connector, swimlane header, or empty canvas |
 | Edit selected step, swimlane, or connector text in place | Double-click item or `F2` |
 | Save inline text | `Enter` or click outside |
 | Insert newline in inline text | `Shift+Enter` |
@@ -108,18 +113,22 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Quick branch from selected Decision (`Yes` right / `No` down) | `Y` / `N` |
 | Cross-lane handoff from selected step | `Shift+Down` / `Shift+Up` |
 | Same-lane new top or bottom row from selected step | `Alt+Up` / `Alt+Down` |
-| Click-to-connect selected step to another step | `C`, then click target shape |
+| Click-to-connect selected step to another step | `C` or `Ctrl+3` / `Cmd+3`, then click target shape |
 | Cancel edit, connect mode, or clear selection | `Escape` |
 | Drag shape to move, swap, insert column, or insert row | Drag onto an empty cell to move, an occupied cell to swap, a column gap/edge to insert a column, or a lane's top/bottom/between-row strip to open a new row in that same lane |
 | Compact empty columns and rows | `Compact Grid` toolbar button |
 | Zoom around cursor | Mouse wheel |
-| Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (`Cmd+=` / `Cmd+-` / `Cmd+0` on macOS, or `Ctrl+Shift+W` / `Cmd+Shift+W` for Fit) |
 | Pan viewport | Middle-drag or `Space` + left-drag |
 | Multi-select steps | `Shift` + click or drag marquee box |
 | Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the mini menu (Top and Bottom arrows offer both `Next lane`/`Prev lane` and `Same lane` rows) |
 | Drag stencil onto canvas or arrow | Drag a shape from the left stencil palette onto any cell, column gap/edge, same-lane row strip, or `AutoConnect` arrow |
 
+## Additional Capabilities
+
+- Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during PDF/SVG export and in the bottom page tab strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
+- Local draft persistence automatically saves edits into a multi-flow Draft Library (`DraftStore`) accessible from the top toolbar or Command Palette.
+
 ## Planned Follow-Ups
 
-- Automatic multi-page print splitting at column boundaries with generated paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`) during export.
-- Automatic persistence of unsaved drafts or a multi-flow document library.
+- Additional templates beyond the SOP swimlane template and exposure of the header `version` field in `Properties`.

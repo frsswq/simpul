@@ -7,15 +7,14 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use flow_core::{
-    End, Flow, Point, Side, add_line, frame_of, layout_flow, place_step, place_step_in_new_column,
+    End, Point, Side, add_line, frame_of, layout_flow, place_step, place_step_in_new_column,
     place_step_in_new_track, step_at_slot,
 };
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
-use self::hit::CanvasHit;
-pub(super) use self::hit::mode_cursor;
+pub(super) use self::hit::{CanvasHit, mode_cursor};
 use super::FlowchartEditor;
-use super::state::{EditorMode, HoverEffect, HoverEvent};
+use super::state::{EditorMode, HoverEffect, HoverEvent, PageViewMode};
 use crate::canvas_geom::{
     GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
     is_side_occupied,
@@ -26,11 +25,6 @@ use crate::paint::minimap_transform;
 const AUTOCONNECT_GRACE_MS: u64 = 500;
 
 impl FlowchartEditor {
-    /// Return the current flow snapshot for canvas painting.
-    pub(super) fn live_flow(&self) -> Flow {
-        self.flow().clone()
-    }
-
     pub(super) fn dispatch_hover(&mut self, event: HoverEvent, cx: &mut Context<Self>) {
         let effects = self.hover.step(&mut self.hover_seq, event);
         for effect in effects {
@@ -105,7 +99,8 @@ impl FlowchartEditor {
     }
 
     pub(super) fn pan_to_minimap_screen(&mut self, screen: GpuiPoint<Pixels>) {
-        let frame = frame_of(self.flow());
+        let active = self.displayed_flow();
+        let frame = frame_of(&active);
         let tf = minimap_transform(self.canvas_bounds, &frame);
         let world_center = tf.screen_to_world(screen);
         let vw = f64::from(self.canvas_bounds.size.width);
@@ -123,6 +118,7 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        self.close_popovers();
 
         // If currently editing inline text and user clicked outside, save first.
         if self.mode.is_editing() {
@@ -142,6 +138,21 @@ impl FlowchartEditor {
         }
 
         if event.button != MouseButton::Left {
+            return;
+        }
+
+        // Single-page print preview uses rebased column indices; return to `All` before editing.
+        if self.page_view_mode() != PageViewMode::All {
+            if self.show_minimap()
+                && crate::paint::minimap_bounds(self.canvas_bounds).contains(&event.position)
+            {
+                self.pan_to_minimap_screen(event.position);
+                self.mode = EditorMode::DraggingMinimap;
+                cx.notify();
+                return;
+            }
+            self.set_page_view(PageViewMode::All, cx);
+            self.set_status("Returned to All Pages view for editing.", false, cx);
             return;
         }
 

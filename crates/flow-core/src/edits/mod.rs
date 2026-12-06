@@ -1,11 +1,13 @@
 //! Pure functional strict-grid flowchart edits returning new `Flow` values for undo/redo.
 
+mod clipboard;
 mod grid;
 mod lanes;
 mod ports;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub use self::clipboard::{FlowClipboard, duplicate_steps, extract_clipboard, paste_clipboard};
 pub use self::grid::{
     chain_step, chain_step_same_lane, compact_grid, connect_toward, delete_column, insert_column,
     move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,

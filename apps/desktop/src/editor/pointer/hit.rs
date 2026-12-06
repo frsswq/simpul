@@ -24,7 +24,7 @@ pub(in crate::editor) struct HoverCursor(pub CursorStyle);
 
 /// Topmost interactive canvas target at a point, in mouse-down priority order.
 #[derive(Debug, Clone)]
-pub(super) enum CanvasHit {
+pub(in crate::editor) enum CanvasHit {
     Minimap,
     AutoConnectMenuItem {
         step_id: String,
@@ -109,7 +109,7 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
 
 impl FlowchartEditor {
     /// Classify the topmost interactive canvas target under `screen`.
-    pub(super) fn hit_canvas(&self, screen: GpuiPoint<Pixels>) -> CanvasHit {
+    pub(in crate::editor) fn hit_canvas(&self, screen: GpuiPoint<Pixels>) -> CanvasHit {
         if self.show_minimap() && minimap_bounds(self.canvas_bounds).contains(&screen) {
             return CanvasHit::Minimap;
         }

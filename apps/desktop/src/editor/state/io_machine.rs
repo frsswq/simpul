@@ -3,10 +3,130 @@
 //! All async transitions here are fenced by monotonic [`Token`] values and `doc_gen`
 //! matching `specs/DocumentIo.tla` and `specs/EditorStateMachine.tla`.
 
+use std::collections::HashSet;
+
+use flow_core::{DraftMeta, FlowClipboard, Point};
 use simpul_kernel::{Effects, Seq, Slot, Token};
 
 /// Static typed slot for per-window UI chrome and panel visibility state.
 pub(in crate::editor) static CHROME_SLOT: Slot<ChromeState> = Slot::new();
+
+/// Static typed slot for the canvas right-click context menu.
+pub(in crate::editor) static CONTEXT_MENU_SLOT: Slot<ContextMenuState> = Slot::new();
+
+/// Static typed slot for the fuzzy command palette overlay.
+pub(in crate::editor) static COMMAND_PALETTE_SLOT: Slot<CommandPaletteState> = Slot::new();
+
+/// Static typed slot for the in-app flowchart clipboard.
+pub(in crate::editor) static CLIPBOARD_SLOT: Slot<Option<FlowClipboard>> = Slot::new();
+
+/// Static typed slot for persisted draft library metadata and active draft ID.
+pub(in crate::editor) static DRAFT_SLOT: Slot<DraftLibraryState> = Slot::new();
+
+/// Explicit page view mode for the bottom page strip (full canvas vs single split print page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::editor) enum PageViewMode {
+    #[default]
+    All,
+    Page(usize),
+}
+
+impl PageViewMode {
+    /// Clamp `Page(idx)` when the flowchart shrinks to fewer pages, returning to `All` on 1 page.
+    pub(in crate::editor) fn reconcile(&mut self, page_count: usize) {
+        if page_count <= 1 {
+            *self = Self::All;
+        } else if let Self::Page(idx) = *self
+            && idx >= page_count
+        {
+            *self = Self::Page(page_count - 1);
+        }
+    }
+}
+
+/// Entity targeted by the canvas right-click context menu.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::editor) enum ContextMenuTarget {
+    Step(String),
+    Line(String),
+    Lane { lane_id: String, index: usize },
+    Empty { world_pt: Point },
+}
+
+/// Explicit state machine for the floating canvas right-click context menu.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(in crate::editor) enum ContextMenuState {
+    #[default]
+    Closed,
+    Open {
+        screen_pos: Point,
+        target: ContextMenuTarget,
+    },
+}
+
+impl ContextMenuState {
+    pub(in crate::editor) fn is_open(&self) -> bool {
+        matches!(self, Self::Open { .. })
+    }
+
+    pub(in crate::editor) fn close(&mut self) {
+        *self = Self::Closed;
+    }
+
+    /// Close the menu if its target entity was removed from the flow.
+    pub(in crate::editor) fn reconcile(
+        &mut self,
+        valid_lanes: &HashSet<&str>,
+        valid_steps: &HashSet<&str>,
+        valid_lines: &HashSet<&str>,
+    ) {
+        let valid = match self {
+            Self::Closed
+            | Self::Open {
+                target: ContextMenuTarget::Empty { .. },
+                ..
+            } => true,
+            Self::Open {
+                target: ContextMenuTarget::Step(id),
+                ..
+            } => valid_steps.contains(id.as_str()),
+            Self::Open {
+                target: ContextMenuTarget::Line(id),
+                ..
+            } => valid_lines.contains(id.as_str()),
+            Self::Open {
+                target: ContextMenuTarget::Lane { lane_id, .. },
+                ..
+            } => valid_lanes.contains(lane_id.as_str()),
+        };
+        if !valid {
+            *self = Self::Closed;
+        }
+    }
+}
+
+/// Explicit state machine for the `CommandRegistry`-backed command palette overlay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::editor) enum CommandPaletteState {
+    #[default]
+    Closed,
+    Open {
+        selected_index: usize,
+    },
+}
+
+impl CommandPaletteState {
+    pub(in crate::editor) const fn is_open(self) -> bool {
+        matches!(self, Self::Open { .. })
+    }
+}
+
+/// Cached local draft library state stored in `StateSlots`.
+#[derive(Debug, Clone, Default)]
+pub(in crate::editor) struct DraftLibraryState {
+    pub active_draft_id: Option<String>,
+    pub drafts: Vec<DraftMeta>,
+}
 
 /// Decoupled UI chrome state stored in `FlowchartEditor`'s [`simpul_kernel::StateSlots`].
 #[derive(Debug, Clone)]
@@ -14,6 +134,7 @@ pub(in crate::editor) struct ChromeState {
     pub show_minimap: bool,
     pub show_grid: bool,
     pub toolbar_menu: ToolbarMenu,
+    pub page_view: PageViewMode,
     pub shapes_pane: PaneVisibility,
     pub properties_pane: PaneVisibility,
     pub status: Option<StatusMessage>,
@@ -25,6 +146,7 @@ impl Default for ChromeState {
             show_minimap: false,
             show_grid: false,
             toolbar_menu: ToolbarMenu::Closed,
+            page_view: PageViewMode::All,
             shapes_pane: PaneVisibility::Collapsed,
             properties_pane: PaneVisibility::Collapsed,
             status: Some(StatusMessage {
@@ -210,19 +332,27 @@ pub(in crate::editor) struct StatusMessage {
     pub is_error: bool,
 }
 
-/// Explicit state of the top toolbar dropdown menu.
+/// Explicit state of the top toolbar dropdown menus (mutually exclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::editor) enum ToolbarMenu {
     #[default]
     Closed,
     Export,
+    Library,
 }
 
 impl ToolbarMenu {
     pub(in crate::editor) fn toggle_export(&mut self) {
         *self = match *self {
-            Self::Closed => Self::Export,
             Self::Export => Self::Closed,
+            Self::Closed | Self::Library => Self::Export,
+        };
+    }
+
+    pub(in crate::editor) fn toggle_library(&mut self) {
+        *self = match *self {
+            Self::Library => Self::Closed,
+            Self::Closed | Self::Export => Self::Library,
         };
     }
 }

@@ -9,20 +9,31 @@ use flow_core::{
     update_step_text,
 };
 use gpui::{Context, KeyDownEvent, Window, actions};
-use simpul_kernel::{CommandRegistry, CommandSpec};
 
 use super::FlowchartEditor;
-use super::state::{EditorMode, HoverEvent, InlineEditTarget, ToolbarMenu};
+use super::state::{
+    CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget, PageViewMode,
+    ToolbarMenu,
+};
 
 actions!(
     flowchart,
     [
         Undo,
         Redo,
+        SelectAll,
+        CopySelected,
+        CutSelected,
+        PasteClipboard,
+        DuplicateSelected,
         DeleteSelected,
+        StartConnectMode,
+        OpenCommandPalette,
+        ToggleLibrary,
         NewFlow,
         OpenFlow,
         SaveFlow,
+        SaveFlowAs,
         ExportDrawio,
         ExportVsdx,
         ExportPdf,
@@ -37,119 +48,6 @@ actions!(
         CancelAction,
     ]
 );
-
-/// Register Simpul's built-in commands in a [`CommandRegistry`] for menus, tooltips,
-/// and future command palettes.
-pub(super) fn default_command_registry() -> CommandRegistry {
-    let mut registry = CommandRegistry::new();
-    for spec in [
-        CommandSpec {
-            id: "file.new",
-            title: "New Flowchart",
-            category: "File",
-            shortcut: Some("Ctrl+N"),
-        },
-        CommandSpec {
-            id: "file.open",
-            title: "Open Flowchart",
-            category: "File",
-            shortcut: Some("Ctrl+O"),
-        },
-        CommandSpec {
-            id: "file.save",
-            title: "Save Flowchart",
-            category: "File",
-            shortcut: Some("Ctrl+S"),
-        },
-        CommandSpec {
-            id: "file.export_drawio",
-            title: "Export .drawio",
-            category: "File",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "file.export_vsdx",
-            title: "Export .vsdx",
-            category: "File",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "file.export_pdf",
-            title: "Export .pdf",
-            category: "File",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "file.export_png",
-            title: "Export .png",
-            category: "File",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "edit.undo",
-            title: "Undo",
-            category: "Edit",
-            shortcut: Some("Ctrl+Z"),
-        },
-        CommandSpec {
-            id: "edit.redo",
-            title: "Redo",
-            category: "Edit",
-            shortcut: Some("Ctrl+Y"),
-        },
-        CommandSpec {
-            id: "edit.delete",
-            title: "Delete Selected",
-            category: "Edit",
-            shortcut: Some("Delete"),
-        },
-        CommandSpec {
-            id: "edit.inline",
-            title: "Edit Selected Step",
-            category: "Edit",
-            shortcut: Some("F2"),
-        },
-        CommandSpec {
-            id: "design.renumber",
-            title: "Number Shapes",
-            category: "Design",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "design.compact",
-            title: "Compact Grid",
-            category: "Design",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "view.zoom_in",
-            title: "Zoom In",
-            category: "View",
-            shortcut: Some("Ctrl+="),
-        },
-        CommandSpec {
-            id: "view.zoom_out",
-            title: "Zoom Out",
-            category: "View",
-            shortcut: Some("Ctrl+-"),
-        },
-        CommandSpec {
-            id: "view.zoom_fit",
-            title: "Fit to Window",
-            category: "View",
-            shortcut: Some("Ctrl+0"),
-        },
-        CommandSpec {
-            id: "view.minimap",
-            title: "Toggle Pan & Zoom",
-            category: "View",
-            shortcut: None,
-        },
-    ] {
-        registry.register(spec);
-    }
-    registry
-}
 
 impl FlowchartEditor {
     pub(super) fn action_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,6 +114,7 @@ impl FlowchartEditor {
     }
 
     pub(super) fn action_new(&mut self, _: &NewFlow, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popovers();
         self.mode = EditorMode::Idle;
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.selection.clear();
@@ -223,6 +122,7 @@ impl FlowchartEditor {
         self.history.reset(new_flow("sop"));
         self.doc_gen = self.doc_gen.wrapping_add(1);
         self.current_file = None;
+        self.update_chrome(|chrome| chrome.page_view = PageViewMode::All);
         self.needs_initial_fit = true;
         self.focus_handle.focus(window, cx);
         self.sync_inspector_inputs(window, cx);
@@ -323,6 +223,20 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_command_palette_open() {
+            self.close_command_palette(window, cx);
+            return;
+        }
+        if self
+            .slots
+            .get(&CONTEXT_MENU_SLOT)
+            .is_some_and(super::state::ContextMenuState::is_open)
+        {
+            self.slots
+                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+            cx.notify();
+            return;
+        }
         if self.toolbar_menu() != ToolbarMenu::Closed {
             self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
             cx.notify();
@@ -347,7 +261,8 @@ impl FlowchartEditor {
     }
 
     pub(super) fn fit_view(&mut self) {
-        let frame = frame_of(self.flow());
+        let active_flow = self.displayed_flow();
+        let frame = frame_of(&active_flow);
         let vw = f64::from(self.canvas_bounds.size.width).max(120.0);
         let vh = f64::from(self.canvas_bounds.size.height).max(120.0);
         self.camera.fit_rect(

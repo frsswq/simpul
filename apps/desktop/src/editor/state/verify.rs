@@ -15,9 +15,9 @@ use flow_core::{
 use simpul_kernel::{Seq, Token};
 
 use super::{
-    EditorMode, HoverEffect, HoverEvent, HoverState, InlineEditTarget, OpenEffect, OpenEvent,
-    OpenFileState, SaveEffect, SaveEvent, SaveFileState, check_editor_invariants,
-    reconcile_editor_state,
+    CommandPaletteState, ContextMenuState, ContextMenuTarget, EditorMode, HoverEffect, HoverEvent,
+    HoverState, InlineEditTarget, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect,
+    SaveEvent, SaveFileState, ToolbarMenu, check_editor_invariants, reconcile_editor_state,
 };
 use crate::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::canvas_geom::{GridDropTarget, hit_drop_target};
@@ -444,6 +444,122 @@ fn prop_camera_invariants(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
+/// Verify context-menu reconciliation, multi-page view clamping, toolbar menu exclusivity,
+/// and command registry uniqueness.
+fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
+    let valid_lanes = HashSet::from(["l0", "l1"]);
+    let valid_steps = HashSet::from(["s1", "s2"]);
+    let valid_lines = HashSet::from(["e1"]);
+
+    // ContextMenuState::reconcile closes stale step/line/lane targets, keeps valid & Empty.
+    let mut ctx_step = ContextMenuState::Open {
+        screen_pos: Point::new(100.0, 100.0),
+        target: ContextMenuTarget::Step("gone".to_owned()),
+    };
+    ctx_step.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        !ctx_step.is_open(),
+        "stale Step context menu did not close on reconcile",
+    )?;
+
+    let mut ctx_line = ContextMenuState::Open {
+        screen_pos: Point::new(100.0, 100.0),
+        target: ContextMenuTarget::Line("e1".to_owned()),
+    };
+    ctx_line.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        ctx_line.is_open(),
+        "valid Line context menu unexpectedly closed on reconcile",
+    )?;
+
+    let mut ctx_lane = ContextMenuState::Open {
+        screen_pos: Point::new(100.0, 100.0),
+        target: ContextMenuTarget::Lane {
+            lane_id: "removed-lane".to_owned(),
+            index: 0,
+        },
+    };
+    ctx_lane.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        !ctx_lane.is_open(),
+        "stale Lane context menu did not close on reconcile",
+    )?;
+
+    let mut ctx_empty = ContextMenuState::Open {
+        screen_pos: Point::new(50.0, 50.0),
+        target: ContextMenuTarget::Empty {
+            world_pt: Point::new(200.0, 200.0),
+        },
+    };
+    ctx_empty.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        ctx_empty.is_open(),
+        "Empty canvas context menu unexpectedly closed on reconcile",
+    )?;
+
+    // PageViewMode::reconcile always keeps Page(idx) within 0..page_count and falls back to All on <= 1.
+    for _ in 0..100 {
+        let mut pv = if rng.bool() {
+            PageViewMode::All
+        } else {
+            PageViewMode::Page(rng.usize(10))
+        };
+        let pages = rng.usize(6);
+        pv.reconcile(pages);
+        match pv {
+            PageViewMode::All => {}
+            PageViewMode::Page(idx) => {
+                check(
+                    pages > 1 && idx < pages,
+                    format!(
+                        "PageViewMode::reconcile left out-of-bounds Page({idx}) for {pages} pages"
+                    ),
+                )?;
+            }
+        }
+    }
+
+    // ToolbarMenu exclusivity between Export and Library.
+    let mut tm = ToolbarMenu::Closed;
+    tm.toggle_export();
+    check(
+        tm == ToolbarMenu::Export,
+        "toggle_export did not open Export",
+    )?;
+    tm.toggle_library();
+    check(
+        tm == ToolbarMenu::Library,
+        "toggle_library did not switch from Export to Library",
+    )?;
+    tm.toggle_library();
+    check(
+        tm == ToolbarMenu::Closed,
+        "second toggle_library did not close",
+    )?;
+
+    // CommandPaletteState transitions and CommandRegistry uniqueness.
+    let closed = CommandPaletteState::Closed;
+    let open = CommandPaletteState::Open { selected_index: 0 };
+    check(
+        !closed.is_open() && open.is_open(),
+        "CommandPaletteState::is_open mismatch",
+    )?;
+
+    let registry = crate::editor::commands::default_command_registry();
+    let mut ids = HashSet::new();
+    for spec in registry.all() {
+        check(
+            ids.insert(spec.id) && !spec.title.is_empty() && !spec.category.is_empty(),
+            format!("invalid or duplicate command spec: {spec:?}"),
+        )?;
+    }
+    check(
+        registry.all().len() >= 25,
+        "command registry unexpectedly incomplete",
+    )?;
+    Ok(())
+}
+
 /// Run all pure desktop state-machine and camera property checks.
 pub fn verify_desktop_state_machines() -> Result<(), String> {
     let mut rng = Rng::new(0xDE5C_0001_2026_1206);
@@ -452,5 +568,6 @@ pub fn verify_desktop_state_machines() -> Result<(), String> {
     prop_save_file_fencing(&mut rng)?;
     prop_reconcile_editor_invariants(&mut rng)?;
     prop_camera_invariants(&mut rng)?;
+    prop_popovers_pages_and_commands(&mut rng)?;
     Ok(())
 }

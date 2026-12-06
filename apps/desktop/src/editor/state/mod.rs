@@ -13,8 +13,10 @@ use flow_core::{End, Flow, GridSlot, Point, Side, StepKind};
 use simpul_kernel::{Effects, Seq, Token};
 
 pub(super) use self::io_machine::{
-    CHROME_SLOT, ChromeState, OpenEffect, OpenEvent, OpenFileState, PaneVisibility, SaveEffect,
-    SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
+    CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
+    CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DraftLibraryState,
+    OpenEffect, OpenEvent, OpenFileState, PageViewMode, PaneVisibility, SaveEffect, SaveEvent,
+    SaveFileState, StatusMessage, ToolbarMenu,
 };
 pub use self::verify::verify_desktop_state_machines;
 use crate::canvas_geom::GridDropTarget;

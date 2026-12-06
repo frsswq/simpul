@@ -6,8 +6,10 @@ pub mod export;
 pub mod geometry;
 pub mod history;
 pub mod hops;
+pub mod library;
 pub mod logo;
 pub mod model;
+pub mod pagination;
 pub mod parse;
 pub mod quantize;
 pub mod route;
@@ -17,17 +19,21 @@ pub mod svg_path;
 pub mod template;
 
 pub use edits::{
-    add_lane, add_line, best_sides_between, chain_step, chain_step_same_lane, compact_grid,
-    compact_lane_tracks, connect_toward, delete_column, has_side_override, insert_column,
-    insert_lane_at, lane_at, move_lane, move_step_to_new_column, move_step_to_new_track,
-    move_step_to_slot, move_steps_by_delta, new_flow, next_step_id, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
-    rename_lane, renumber, reorder_lane, reset_line_sides, resolve_all_line_sides, set_document,
-    set_document_style, set_field, set_label, set_lanes, set_line_sides, step_at_slot, step_toward,
-    toggle_step_number, update_step_kind, update_step_number, update_step_text,
+    FlowClipboard, add_lane, add_line, best_sides_between, chain_step, chain_step_same_lane,
+    compact_grid, compact_lane_tracks, connect_toward, delete_column, duplicate_steps,
+    extract_clipboard, has_side_override, insert_column, insert_lane_at, lane_at, move_lane,
+    move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
+    new_flow, next_step_id, paste_clipboard, place_step, place_step_in_new_column,
+    place_step_in_new_track, reconnect_line, remove_items, remove_lane, rename_lane, renumber,
+    reorder_lane, reset_line_sides, resolve_all_line_sides, set_document, set_document_style,
+    set_field, set_label, set_lanes, set_line_sides, step_at_slot, step_toward, toggle_step_number,
+    update_step_kind, update_step_number, update_step_text,
 };
 pub use export::drawio::{read_drawio, write_drawio};
-pub use export::render::{RenderError, write_pdf, write_png, write_svg};
+pub use export::render::{
+    RenderError, write_pdf, write_pdf_paginated, write_png, write_svg, write_svg_page,
+    write_svg_pages,
+};
 pub use export::vsdx::{STARTER_VSDX, VsdxError, read_vsdx, write_vsdx, write_vsdx_with_starter};
 pub use geometry::{
     BODY_PAD_LEFT, CELL_HEIGHT, CELL_WIDTH, COL_GAP, COL_GAP_WITH_DOC, ColumnBand, ComputedLayout,
@@ -39,9 +45,14 @@ pub use geometry::{
 };
 pub use history::{DEFAULT_COALESCE_WINDOW, History};
 pub use hops::{HOP_RADIUS, Hop, line_hops, svg_path_with_hops};
+pub use library::{DraftMeta, DraftRecord, DraftStore, LibraryError};
 pub use logo::{Logo, BRAND_LOGO, logo_svg};
 pub use model::{
     DocumentStyle, End, Flow, GridSlot, Lane, Line, Point, Rect, Side, Step, StepKind,
+};
+pub use pagination::{
+    DEFAULT_MAX_COLS_PER_PAGE, FlowPage, OffPageConnector, OffPageDirection, off_page_tag,
+    page_break_columns, split_flow_pages,
 };
 pub use parse::{FlowError, load_flow_bytes, parse_flow_json, write_flow_json};
 pub use quantize::{RawPlacedStep, quantize_steps_to_grid};

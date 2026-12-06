@@ -4,25 +4,29 @@ use std::collections::HashSet;
 
 use flow_core::{Rect, StepKind, layout_flow, line_label_point, step_at_slot, step_toward};
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
-    canvas, div, px, rgb,
+    Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, canvas, div, px, rgb,
 };
 use gpui_component::input::Textarea;
 
 use super::super::FlowchartEditor;
 use super::super::pointer::mode_cursor;
-use super::super::state::{EditorMode, InlineEditTarget};
+use super::super::state::{EditorMode, InlineEditTarget, PageViewMode};
 use crate::canvas_geom::GridDropTarget;
 use crate::paint::{CanvasPaintState, SlotDropPreview, paint_canvas};
-use crate::theme::{CARD, RADIUS_SM, RING, SPACE_1, shadow_popover};
+use crate::theme::{
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, CARD, RADIUS_SM, RING, SPACE_1, SPACE_2, TYPE_LABEL,
+    shadow_popover,
+};
 
 impl FlowchartEditor {
     pub(in crate::editor) fn render_canvas_viewport(
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let live = self.live_flow();
+        let (live, off_page_connectors, page_break_cols, page_banner) = self.active_page_info();
         let layout = layout_flow(&live);
+        let is_page_preview = self.page_view_mode() != PageViewMode::All;
         let camera = self.camera;
         let selection = self.selection.clone();
         let selected_lane = self.selected_lane.clone();
@@ -162,6 +166,13 @@ impl FlowchartEditor {
         let view_entity = cx.entity().downgrade();
         let hover_cursor = self.hover_cursor();
         let drag_cursor = mode_cursor(&self.mode);
+        let selection = if is_page_preview {
+            HashSet::new()
+        } else {
+            selection
+        };
+        let hovered_step = if is_page_preview { None } else { hovered_step };
+        let hovered_arrow = if is_page_preview { None } else { hovered_arrow };
 
         let inline_overlay = self.mode.editing_target().and_then(|target| match target {
             InlineEditTarget::Step(step_id) => {
@@ -206,6 +217,12 @@ impl FlowchartEditor {
             .cursor(hover_cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_canvas_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_context_menu(event.position, window, cx);
+                }),
+            )
             .on_scroll(cx.listener(Self::on_canvas_scroll_wheel))
             .child(
                 canvas(
@@ -245,6 +262,8 @@ impl FlowchartEditor {
                             connection_preview: connection_preview.clone(),
                             marquee_world,
                             slot_drop_preview: slot_drop_preview.clone(),
+                            page_break_cols: &page_break_cols,
+                            off_page_connectors: &off_page_connectors,
                             show_minimap,
                             show_grid,
                         };
@@ -253,6 +272,32 @@ impl FlowchartEditor {
                 )
                 .size_full(),
             )
+            .children(page_banner.map(|label| {
+                div()
+                    .id("page-preview-banner")
+                    .absolute()
+                    .top(px(10.0))
+                    .right(px(14.0))
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_1))
+                    .rounded(px(RADIUS_SM))
+                    .bg(rgb(ACCENT))
+                    .border_1()
+                    .border_color(rgb(ACCENT_BORDER))
+                    .shadow(shadow_popover())
+                    .cursor_pointer()
+                    .text_size(px(TYPE_LABEL.size))
+                    .line_height(px(TYPE_LABEL.line_height))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(ACCENT_FOREGROUND))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_page_view(PageViewMode::All, cx);
+                    }))
+                    .child(label)
+            }))
             .children(inline_overlay.map(|rect| {
                 let pad = f64::from(SPACE_1);
                 div()

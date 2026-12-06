@@ -2,7 +2,7 @@
 
 mod viewport;
 
-use flow_core::{Point, StepKind};
+use flow_core::{DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, split_flow_pages};
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -15,7 +15,7 @@ use super::icons::{
     ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS,
     ICON_PLUS, shape_icon_svg, svg_icon,
 };
-use super::state::{EditorMode, PaneVisibility};
+use super::state::{EditorMode, PageViewMode, PaneVisibility};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
@@ -378,6 +378,46 @@ impl FlowchartEditor {
         let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0);
         let thumb_left = (slider_ratio * 84.0) as f32;
         let show_minimap = self.show_minimap();
+        let page_count = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE)
+            .len()
+            .max(1);
+        let active_page = self.page_view_mode();
+        let page_indicator = match (page_count, active_page) {
+            (1, _) => "Page 1 of 1".to_owned(),
+            (n, PageViewMode::All) => format!("All ({n} pages)"),
+            (n, PageViewMode::Page(idx)) => format!("Page {} of {n}", (idx + 1).min(n)),
+        };
+
+        let mut tabs = h_flex().h_full().items_end().gap(px(SPACE_1));
+        if page_count <= 1 {
+            tabs = tabs.child(page_tab_item(
+                "page-tab-single",
+                "Flowchart".to_owned(),
+                true,
+                cx.listener(|this, _, _, cx| {
+                    this.set_page_view(PageViewMode::All, cx);
+                }),
+            ));
+        } else {
+            tabs = tabs.child(page_tab_item(
+                "page-tab-all",
+                "All".to_owned(),
+                active_page == PageViewMode::All,
+                cx.listener(|this, _, _, cx| {
+                    this.set_page_view(PageViewMode::All, cx);
+                }),
+            ));
+            for idx in 0..page_count {
+                tabs = tabs.child(page_tab_item(
+                    format!("page-tab-{idx}"),
+                    format!("Page {}", idx + 1),
+                    active_page == PageViewMode::Page(idx),
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_page_view(PageViewMode::Page(idx), cx);
+                    }),
+                ));
+            }
+        }
 
         v_flex()
             .w_full()
@@ -392,29 +432,7 @@ impl FlowchartEditor {
                     .bg(rgb(BACKGROUND))
                     .border_t_1()
                     .border_color(rgb(BORDER))
-                    .child(
-                        h_flex().h_full().items_end().gap(px(SPACE_1)).child(
-                            v_flex()
-                                .h(px(23.0))
-                                .px(px(SPACE_3))
-                                .bg(rgb(CARD))
-                                .border_x_1()
-                                .border_t_1()
-                                .border_color(rgb(BORDER))
-                                .justify_between()
-                                .items_center()
-                                .pt(px(3.0))
-                                .child(
-                                    div()
-                                        .text_size(px(TYPE_RIBBON_ITEM.size))
-                                        .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(CARD_FOREGROUND))
-                                        .child("Flowchart"),
-                                )
-                                .child(div().w_full().h(px(2.5)).bg(rgb(PRIMARY))),
-                        ),
-                    )
+                    .child(tabs)
                     .child(
                         div()
                             .text_size(px(TYPE_RIBBON_ITEM.size))
@@ -437,7 +455,7 @@ impl FlowchartEditor {
                         h_flex()
                             .gap(px(SPACE_3_5_PX))
                             .items_center()
-                            .child(typeset(TYPE_NUMERIC, "Page 1 of 1"))
+                            .child(typeset(TYPE_NUMERIC, page_indicator))
                             .child(typeset(TYPE_NUMERIC, counts)),
                     )
                     .child(
@@ -582,3 +600,47 @@ impl FlowchartEditor {
 }
 
 const SPACE_3_5_PX: f32 = crate::theme::SPACE_3_5;
+
+fn page_tab_item(
+    id: impl Into<SharedString>,
+    label: String,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    v_flex()
+        .id(ElementId::Name(id.into()))
+        .h(px(23.0))
+        .px(px(SPACE_3))
+        .bg(rgb(if active { CARD } else { BACKGROUND }))
+        .border_x_1()
+        .border_t_1()
+        .border_color(rgb(if active { BORDER } else { BORDER_SUBTLE }))
+        .justify_between()
+        .items_center()
+        .pt(px(3.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(if active { CARD } else { HOVER })))
+        .on_click(on_click)
+        .child(
+            div()
+                .text_size(px(TYPE_RIBBON_ITEM.size))
+                .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active {
+                    CARD_FOREGROUND
+                } else {
+                    MUTED_FOREGROUND
+                }))
+                .child(label),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(2.5))
+                .bg(rgb(if active { PRIMARY } else { BACKGROUND })),
+        )
+}

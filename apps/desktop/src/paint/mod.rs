@@ -3,14 +3,15 @@
 
 mod connectors;
 mod frame;
+mod pagination;
 mod rulers;
 mod shapes;
 
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, Flow, Frame, Point, Rect, Side, StepKind, layout_flow, line_hops, step_by_id,
-    template_for,
+    ComputedLayout, Flow, Frame, OffPageConnector, Point, Rect, Side, StepKind, layout_flow,
+    line_hops, step_by_id, template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
@@ -20,6 +21,7 @@ use gpui::{
 
 use self::connectors::{paint_connector, paint_preview_line};
 use self::frame::{paint_frame, paint_swimlane_overlays};
+use self::pagination::{paint_off_page_connectors, paint_page_breaks};
 use self::rulers::{
     paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview, paint_page_sheet,
 };
@@ -86,6 +88,8 @@ pub struct CanvasPaintState<'a> {
     pub connection_preview: Option<ConnectionPreview>,
     pub marquee_world: Option<Rect>,
     pub slot_drop_preview: Option<SlotDropPreview>,
+    pub page_break_cols: &'a [u16],
+    pub off_page_connectors: &'a [OffPageConnector],
     pub show_minimap: bool,
     pub show_grid: bool,
 }
@@ -208,6 +212,16 @@ pub fn paint_canvas(
     // 3. Optional faint alignment guides clipped inside swimlanes (off by default)
     paint_alignment_guides(viewport, state.camera, &layout, state.show_grid, window);
 
+    // 3b. Print page-break guides when the flowchart spans multiple export pages
+    paint_page_breaks(
+        viewport,
+        state.camera,
+        &layout,
+        state.page_break_cols,
+        window,
+        cx,
+    );
+
     // 4. Swimlane highlights (owning/target green border, selected grey border, insertion bar)
     paint_swimlane_overlays(
         viewport,
@@ -276,6 +290,16 @@ pub fn paint_canvas(
             paint_connect_source_ring(viewport, state.camera, rect, window);
         }
     }
+
+    // 7b. Off-Page Connector badges when viewing an individual split print page
+    paint_off_page_connectors(
+        viewport,
+        state.camera,
+        &layout,
+        state.off_page_connectors,
+        window,
+        cx,
+    );
 
     // 8. AutoConnect hover arrows (available sides only) and 4-shape mini menu
     if state.connect_source_step.is_none()

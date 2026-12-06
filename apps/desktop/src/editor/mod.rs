@@ -2,9 +2,12 @@
 //! direct manipulation, `AutoConnect`, inline step editing, and inspector panel.
 
 mod actions;
+mod commands;
+mod context_menu;
 mod icons;
 mod inspector;
 mod io;
+mod palette_ui;
 mod panels;
 mod pointer;
 mod ribbon;
@@ -15,8 +18,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, Flow, History, StepKind, rename_lane, sample_flow, set_document,
-    set_field, set_label, update_step_number, update_step_text,
+    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History,
+    OffPageConnector, StepKind, page_break_columns, rename_lane, sample_flow, set_document,
+    set_field, set_label, split_flow_pages, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -27,16 +31,19 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
 use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 
-use self::actions::default_command_registry;
 pub use self::actions::{
-    CancelAction, CompactGrid, DeleteSelected, EditSelectedStep, ExportDrawio, ExportPdf,
-    ExportPng, ExportVsdx, NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo,
-    ZoomFit, ZoomIn, ZoomOut,
+    CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
+    EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette,
+    OpenFlow, PasteClipboard, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
+    StartConnectMode, ToggleLibrary, ToggleMinimap, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
+use self::commands::default_command_registry;
 pub use self::state::verify_desktop_state_machines;
 use self::state::{
-    CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, SaveFileState,
-    StatusMessage, ToolbarMenu, reconcile_editor_state,
+    CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
+    CommandPaletteState, ContextMenuState, DRAFT_SLOT, DraftLibraryState, EditorMode, HoverState,
+    OpenFileState, PageViewMode, PaneVisibility, SaveFileState, StatusMessage, ToolbarMenu,
+    reconcile_editor_state,
 };
 use crate::camera::Camera;
 
@@ -50,7 +57,7 @@ pub struct FlowchartEditor {
     canvas_bounds: Bounds<Pixels>,
     needs_initial_fit: bool,
     slots: StateSlots,
-    _commands: CommandRegistry,
+    commands: CommandRegistry,
     space_pan_held: bool,
     mode: EditorMode,
     hover: HoverState,
@@ -61,8 +68,9 @@ pub struct FlowchartEditor {
     save_seq: Seq,
     focus_handle: FocusHandle,
 
-    // In-place step text editing widget
+    // In-place step text editing & command palette search widgets
     inline_editor: Entity<TextareaState>,
+    palette_query_input: Entity<InputState>,
 
     // Inspector inputs
     title_input: Entity<InputState>,
@@ -75,8 +83,10 @@ pub struct FlowchartEditor {
     syncing_inputs: bool,
     needs_inspector_sync: bool,
 
-    // File tracking & subscriptions
+    // File tracking, local draft persistence & subscriptions
     current_file: Option<PathBuf>,
+    draft_store: Option<DraftStore>,
+    wall_clock_secs: fn() -> u64,
     last_window_title: String,
     _subscriptions: Vec<Subscription>,
 }
@@ -88,11 +98,18 @@ impl Focusable for FlowchartEditor {
 }
 
 impl FlowchartEditor {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        drafts_dir: Option<PathBuf>,
+        wall_clock_secs: fn() -> u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let initial_flow = sample_flow();
         let focus_handle = cx.focus_handle();
 
         let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
+        let palette_query_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type a command or shortcut..."));
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Flowchart title"));
         let code_input = cx.new(|cx| InputState::new(window, cx).placeholder("SOP-01.02.03"));
         let step_text_input = cx.new(|cx| TextareaState::new(window, cx).rows(3));
@@ -218,8 +235,39 @@ impl FlowchartEditor {
             },
         ));
 
+        // Command palette search box events (typing resets selection; Enter executes).
+        subscriptions.push(cx.subscribe_in(
+            &palette_query_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| {
+                if !this.is_command_palette_open() {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => {
+                        this.slots.update(&COMMAND_PALETTE_SLOT, |st| {
+                            if let CommandPaletteState::Open { selected_index } = st {
+                                *selected_index = 0;
+                            }
+                        });
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.run_selected_palette_command(window, cx);
+                    }
+                    _ => {}
+                }
+            },
+        ));
+
         let mut slots = StateSlots::new();
         slots.insert(&CHROME_SLOT, ChromeState::default());
+        slots.insert(&CONTEXT_MENU_SLOT, ContextMenuState::Closed);
+        slots.insert(&COMMAND_PALETTE_SLOT, CommandPaletteState::Closed);
+        slots.insert(&CLIPBOARD_SLOT, None);
+        slots.insert(&DRAFT_SLOT, DraftLibraryState::default());
+
+        let draft_store = drafts_dir.map(DraftStore::new);
 
         let mut editor = Self {
             history: History::new(initial_flow),
@@ -231,7 +279,7 @@ impl FlowchartEditor {
             canvas_bounds: Bounds::default(),
             needs_initial_fit: true,
             slots,
-            _commands: default_command_registry(),
+            commands: default_command_registry(),
             space_pan_held: false,
             mode: EditorMode::Idle,
             hover: HoverState::Hidden,
@@ -242,6 +290,7 @@ impl FlowchartEditor {
             save_seq: Seq::default(),
             focus_handle,
             inline_editor,
+            palette_query_input,
             title_input,
             code_input,
             step_text_input,
@@ -252,16 +301,66 @@ impl FlowchartEditor {
             syncing_inputs: false,
             needs_inspector_sync: false,
             current_file: None,
+            draft_store,
+            wall_clock_secs,
             last_window_title: String::new(),
             _subscriptions: subscriptions,
         };
 
+        editor.refresh_draft_list();
         editor.sync_inspector_inputs(window, cx);
         editor
     }
 
     fn flow(&self) -> &Flow {
         self.history.current()
+    }
+
+    /// Return the flow currently shown in the canvas viewport (either full flow or one split page).
+    pub(super) fn displayed_flow(&self) -> Flow {
+        match self.page_view_mode() {
+            PageViewMode::All => self.flow().clone(),
+            PageViewMode::Page(idx) => {
+                let pages = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
+                pages
+                    .into_iter()
+                    .nth(idx)
+                    .map_or_else(|| self.flow().clone(), |page| page.flow)
+            }
+        }
+    }
+
+    /// Return `(flow, off_page_connectors, page_break_cols, optional_preview_banner)` for painting.
+    pub(super) fn active_page_info(
+        &self,
+    ) -> (Flow, Vec<OffPageConnector>, Vec<u16>, Option<String>) {
+        let full = self.flow();
+        match self.page_view_mode() {
+            PageViewMode::All => (
+                full.clone(),
+                Vec::new(),
+                page_break_columns(full, DEFAULT_MAX_COLS_PER_PAGE),
+                None,
+            ),
+            PageViewMode::Page(idx) => {
+                let pages = split_flow_pages(full, DEFAULT_MAX_COLS_PER_PAGE);
+                let total = pages.len();
+                if let Some(page) = pages.into_iter().nth(idx) {
+                    let banner = format!(
+                        "Print Preview · Page {} of {total}  (Click to return to All)",
+                        page.page_number
+                    );
+                    (
+                        page.flow,
+                        page.off_page_connectors,
+                        Vec::new(),
+                        Some(banner),
+                    )
+                } else {
+                    (full.clone(), Vec::new(), Vec::new(), None)
+                }
+            }
+        }
     }
 
     fn show_minimap(&self) -> bool {
@@ -328,9 +427,18 @@ impl FlowchartEditor {
             &mut self.mode,
             &mut self.hover,
         );
+        let valid_lanes: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
+        let valid_steps: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
+        let valid_lines: HashSet<&str> = flow.lines.iter().map(|l| l.id.as_str()).collect();
+        self.slots.update(&CONTEXT_MENU_SLOT, |menu| {
+            menu.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+        });
+        let page_count = split_flow_pages(flow, DEFAULT_MAX_COLS_PER_PAGE).len();
+        self.update_chrome(|chrome| chrome.page_view.reconcile(page_count));
         if inline_cancelled && let Some(win) = window {
             self.focus_handle.focus(win, cx);
         }
+        self.persist_active_draft();
     }
 
     pub(super) fn apply_coalesced_edit(
@@ -542,10 +650,19 @@ impl Render for FlowchartEditor {
             .font_features(crate::theme::font_features_ui())
             .on_action(cx.listener(Self::action_undo))
             .on_action(cx.listener(Self::action_redo))
+            .on_action(cx.listener(Self::action_select_all))
+            .on_action(cx.listener(Self::action_copy))
+            .on_action(cx.listener(Self::action_cut))
+            .on_action(cx.listener(Self::action_paste))
+            .on_action(cx.listener(Self::action_duplicate))
             .on_action(cx.listener(Self::action_delete))
+            .on_action(cx.listener(Self::action_start_connect))
+            .on_action(cx.listener(Self::action_toggle_command_palette))
+            .on_action(cx.listener(Self::action_toggle_library))
             .on_action(cx.listener(Self::action_new))
             .on_action(cx.listener(Self::action_open))
             .on_action(cx.listener(Self::action_save_json))
+            .on_action(cx.listener(Self::action_save_as))
             .on_action(cx.listener(Self::action_export_drawio))
             .on_action(cx.listener(Self::action_export_vsdx))
             .on_action(cx.listener(Self::action_export_pdf))
@@ -581,6 +698,15 @@ impl Render for FlowchartEditor {
             .child(self.render_status_bar(cx));
 
         if let Some(overlay) = self.render_export_menu(cx) {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_library_menu(cx) {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_context_menu(cx) {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_command_palette(cx) {
             root = root.child(overlay);
         }
         root
