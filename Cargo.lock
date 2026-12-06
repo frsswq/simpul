@@ -1599,7 +1599,7 @@ checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
 name = "flow-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -5810,7 +5810,7 @@ dependencies = [
 
 [[package]]
 name = "simpul-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flow-core",
  "serde",
@@ -5819,7 +5819,7 @@ dependencies = [
 
 [[package]]
 name = "simpul-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -5834,11 +5834,11 @@ dependencies = [
 
 [[package]]
 name = "simpul-kernel"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "simpul-statechart"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
