@@ -69,6 +69,210 @@ done
 SRC_DIRS=(crates apps)
 fail=0
 
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+detect_max_jobs() {
+    local cpus=2
+    if command -v nproc >/dev/null 2>&1; then
+        cpus="$(nproc)"
+    elif command -v sysctl >/dev/null 2>&1; then
+        cpus="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    fi
+    local half=$(( cpus / 2 ))
+    if (( half < 1 )); then
+        half=1
+    fi
+    if (( half > 4 )); then
+        half=4
+    fi
+    printf '%d\n' "$half"
+}
+
+detect_tla_workers() {
+    local cpus=2
+    if command -v nproc >/dev/null 2>&1; then
+        cpus="$(nproc)"
+    elif command -v sysctl >/dev/null 2>&1; then
+        cpus="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    fi
+    if (( cpus >= 4 )); then
+        echo 2
+    else
+        echo 1
+    fi
+}
+
+MAX_JOBS="$(detect_max_jobs)"
+TLA_WORKERS="$(detect_tla_workers)"
+HAS_WAIT_N=0
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+    HAS_WAIT_N=1
+fi
+
+EVERYSTATE_CMD=()
+resolve_everystate() {
+    if (( ${#EVERYSTATE_CMD[@]} > 0 )); then
+        return 0
+    fi
+    if [[ -n "${EVERYSTATE_BINARY:-}" && -x "${EVERYSTATE_BINARY}" ]]; then
+        EVERYSTATE_CMD=("$EVERYSTATE_BINARY")
+        return 0
+    fi
+    if command -v everystate >/dev/null 2>&1; then
+        EVERYSTATE_CMD=("$(command -v everystate)")
+        return 0
+    fi
+
+    local npm_cache="${npm_config_cache:-${NPM_CONFIG_CACHE:-$HOME/.npm}}"
+    local os_name arch_name plat_arch
+    os_name="$(uname -s)"
+    arch_name="$(uname -m)"
+    case "$os_name" in
+        Linux) os_name="linux" ;;
+        Darwin) os_name="darwin" ;;
+        *) os_name="" ;;
+    esac
+    case "$arch_name" in
+        x86_64|amd64) arch_name="x64" ;;
+        aarch64|arm64) arch_name="arm64" ;;
+        *) arch_name="" ;;
+    esac
+    plat_arch=""
+    if [[ -n "$os_name" && -n "$arch_name" ]]; then
+        plat_arch="${os_name}-${arch_name}"
+    fi
+
+    find_cached_everystate() {
+        local candidate=""
+        if [[ -n "$plat_arch" ]]; then
+            candidate="$(ls -t "$npm_cache"/_npx/*/node_modules/everystate/native/"$plat_arch"/everystate 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$candidate" && -f "$candidate" ]]; then
+                [[ -x "$candidate" ]] || chmod +x "$candidate" 2>/dev/null || true
+                if [[ -x "$candidate" ]]; then
+                    printf '%s\n' "$candidate"
+                    return 0
+                fi
+            fi
+        fi
+        candidate="$(ls -t "$npm_cache"/_npx/*/node_modules/.bin/everystate 2>/dev/null | head -n 1 || true)"
+        if [[ -n "$candidate" && -x "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+        return 1
+    }
+
+    local found=""
+    if found="$(find_cached_everystate)"; then
+        EVERYSTATE_CMD=("$found")
+        return 0
+    fi
+
+    # Warm the npx cache once (e.g. on a fresh CI runner) so subsequent parallel
+    # invocations run the native binary directly instead of spawning npx repeatedly.
+    if command -v npx >/dev/null 2>&1; then
+        npx --yes everystate --version >/dev/null 2>&1 || true
+        if found="$(find_cached_everystate)"; then
+            EVERYSTATE_CMD=("$found")
+            return 0
+        fi
+    fi
+
+    EVERYSTATE_CMD=(npx --yes everystate)
+}
+
+# Bounded-concurrency parallel job helpers (bash 3.2+ compatible, zero interleaved output).
+JOB_ACTIVE_RCS=()
+JOB_LABELS=()
+JOB_FAIL_MSGS=()
+JOB_LOGS=()
+JOB_RCS=()
+
+reset_job_batch() {
+    JOB_ACTIVE_RCS=()
+    JOB_LABELS=()
+    JOB_FAIL_MSGS=()
+    JOB_LOGS=()
+    JOB_RCS=()
+}
+
+prune_active_jobs() {
+    local remaining=()
+    local rc_path
+    if (( ${#JOB_ACTIVE_RCS[@]} > 0 )); then
+        for rc_path in "${JOB_ACTIVE_RCS[@]}"; do
+            if [[ ! -f "$rc_path" ]]; then
+                remaining+=("$rc_path")
+            fi
+        done
+    fi
+    if (( ${#remaining[@]} > 0 )); then
+        JOB_ACTIVE_RCS=("${remaining[@]}")
+    else
+        JOB_ACTIVE_RCS=()
+    fi
+}
+
+wait_for_job_slot() {
+    local limit="$1"
+    prune_active_jobs
+    while (( ${#JOB_ACTIVE_RCS[@]} >= limit )); do
+        if (( HAS_WAIT_N == 1 )); then
+            wait -n 2>/dev/null || true
+        else
+            sleep 0.05
+        fi
+        prune_active_jobs
+    done
+}
+
+launch_parallel_job() {
+    local batch_dir="$1"
+    local label="$2"
+    local fail_msg="$3"
+    shift 3
+
+    wait_for_job_slot "$MAX_JOBS"
+
+    local idx="${#JOB_LABELS[@]}"
+    local log_file="$batch_dir/job_${idx}.log"
+    local rc_file="$batch_dir/job_${idx}.rc"
+
+    JOB_LABELS+=("$label")
+    JOB_FAIL_MSGS+=("$fail_msg")
+    JOB_LOGS+=("$log_file")
+    JOB_RCS+=("$rc_file")
+    JOB_ACTIVE_RCS+=("$rc_file")
+
+    (
+        set +e
+        "$@" >"$log_file" 2>&1
+        rc=$?
+        printf '%d\n' "$rc" >"$rc_file.tmp"
+        mv "$rc_file.tmp" "$rc_file"
+        exit "$rc"
+    ) &
+}
+
+finish_job_batch() {
+    wait || true
+    local i rc
+    for (( i = 0; i < ${#JOB_LABELS[@]}; i++ )); do
+        if [[ -n "${JOB_LABELS[$i]}" ]]; then
+            echo "${JOB_LABELS[$i]}"
+        fi
+        if [[ -s "${JOB_LOGS[$i]}" ]]; then
+            cat "${JOB_LOGS[$i]}"
+        fi
+        rc="$(cat "${JOB_RCS[$i]}" 2>/dev/null || echo 1)"
+        if (( rc != 0 )); then
+            echo "${JOB_FAIL_MSGS[$i]}" >&2
+            fail=1
+        fi
+    done
+}
+
 echo "[1/12] Checking no-test policy..."
 test_dirs="$(find "${SRC_DIRS[@]}" -type d -name tests || true)"
 test_files="$(find "${SRC_DIRS[@]}" -type f \( -name '*_test.rs' -o -name '*_tests.rs' -o -name 'tests.rs' \) || true)"
@@ -286,9 +490,14 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
 fi
 
 if (( SKIP_TLA == 0 )); then
-    echo "[8/12] Running everystate formal verification on specs/*.tla..."
+    resolve_everystate
+    echo "[8/12] Running everystate formal verification on specs/*.tla (jobs=${MAX_JOBS}, workers=${TLA_WORKERS})..."
+    tla_batch_dir="$WORK_DIR/tla_check"
+    mkdir -p "$tla_batch_dir"
+    reset_job_batch
     spec_count=0
-    for tla in specs/*.tla; do
+    while IFS= read -r tla; do
+        [[ -f "$tla" ]] || continue
         cfg="${tla%.tla}.cfg"
         if [[ ! -f "$cfg" ]]; then
             echo "FAIL: Missing config $cfg for $tla." >&2
@@ -296,12 +505,12 @@ if (( SKIP_TLA == 0 )); then
             continue
         fi
         spec_count=$((spec_count + 1))
-        echo "  -> checking $tla"
-        if ! npx --yes everystate "$tla" -config "$cfg" -workers 2; then
-            echo "FAIL: everystate failed on $tla." >&2
-            fail=1
-        fi
-    done
+        launch_parallel_job "$tla_batch_dir" \
+            "  -> checking $tla" \
+            "FAIL: everystate failed on $tla." \
+            "${EVERYSTATE_CMD[@]}" "$tla" -config "$cfg" -workers "$TLA_WORKERS"
+    done < <(ls -S specs/*.tla 2>/dev/null || true)
+    finish_job_batch
     if (( spec_count == 0 )); then
         echo "FAIL: No specs/*.tla files found." >&2
         fail=1
@@ -323,32 +532,49 @@ if (( SKIP_CARGO == 0 )); then
         fail=1
     fi
 
-    echo "[10/12] Checking that docs/statechart.md matches the state machines in the source..."
-    if ! cargo run -q -p simpul-statechart -- --check; then
-        echo "FAIL: docs/statechart.md is stale. Run: cargo run -p simpul-statechart" >&2
-        fail=1
-    fi
-
-    echo "[11/12] Running live kernel, flow-core, and desktop state-machine verification..."
-    if ! cargo run -p simpul-kernel --example verify_kernel; then
-        echo "FAIL: simpul-kernel verify_kernel failed." >&2
-        fail=1
-    fi
-    tmp_out="$(mktemp -d)"
-    trap 'rm -rf "$tmp_out"' EXIT
+    echo "[11/12] Building and running statechart, kernel, flow-core, and desktop verification (jobs=${MAX_JOBS})..."
+    target_dir="${CARGO_TARGET_DIR:-$ROOT/target}"
+    tmp_out="$WORK_DIR/out"
     traces_dir="$tmp_out/traces"
-    if ! cargo run -p flow-core --example verify_core -- "$tmp_out" --traces "$traces_dir"; then
-        echo "FAIL: flow-core verify_core failed." >&2
+    mkdir -p "$traces_dir"
+    if ! cargo build \
+        -p simpul-statechart --bin statechart \
+        -p simpul-kernel --example verify_kernel \
+        -p flow-core --example verify_core \
+        -p simpul-desktop --example verify_desktop; then
+        echo "FAIL: cargo build of verification binaries failed." >&2
         fail=1
-    fi
-    if ! cargo run -p simpul-desktop --example verify_desktop -- --traces "$traces_dir"; then
-        echo "FAIL: simpul-desktop verify_desktop failed." >&2
-        fail=1
+    else
+        verify_batch_dir="$WORK_DIR/verify_jobs"
+        mkdir -p "$verify_batch_dir"
+        reset_job_batch
+        launch_parallel_job "$verify_batch_dir" \
+            "  -> running verify_core" \
+            "FAIL: flow-core verify_core failed." \
+            "$target_dir/debug/examples/verify_core" "$tmp_out" --traces "$traces_dir"
+        launch_parallel_job "$verify_batch_dir" \
+            "  -> running verify_desktop" \
+            "FAIL: simpul-desktop verify_desktop failed." \
+            "$target_dir/debug/examples/verify_desktop" --traces "$traces_dir"
+        launch_parallel_job "$verify_batch_dir" \
+            "  -> checking docs/statechart.md" \
+            "FAIL: docs/statechart.md is stale. Run: cargo run -p simpul-statechart" \
+            "$target_dir/debug/statechart" --check
+        launch_parallel_job "$verify_batch_dir" \
+            "  -> running verify_kernel" \
+            "FAIL: simpul-kernel verify_kernel failed." \
+            "$target_dir/debug/examples/verify_kernel"
+        finish_job_batch
     fi
 
     if (( SKIP_TLA == 0 )); then
-        echo "[12/12] Running everystate trace conformance on specs/*.tla..."
+        resolve_everystate
+        echo "[12/12] Running everystate trace conformance on specs/*.tla (jobs=${MAX_JOBS})..."
+        conform_batch_dir="$WORK_DIR/tla_conform"
+        mkdir -p "$conform_batch_dir"
+        reset_job_batch
         for tla in specs/*.tla; do
+            [[ -f "$tla" ]] || continue
             spec_name="$(basename "$tla" .tla)"
             cfg="${tla%.tla}.cfg"
             trace="$traces_dir/${spec_name}.jsonl"
@@ -357,18 +583,18 @@ if (( SKIP_CARGO == 0 )); then
                 fail=1
                 continue
             fi
-            echo "  -> conforming $spec_name against $tla"
-            if ! npx --yes everystate conform -noconstraints -trace "$trace" "$tla" -config "$cfg"; then
-                echo "FAIL: everystate conform failed on $tla." >&2
-                fail=1
-            fi
+            launch_parallel_job "$conform_batch_dir" \
+                "  -> conforming $spec_name against $tla" \
+                "FAIL: everystate conform failed on $tla." \
+                "${EVERYSTATE_CMD[@]}" conform -noconstraints -trace "$trace" "$tla" -config "$cfg"
         done
+        finish_job_batch
     else
         echo "[12/12] Skipping everystate trace conformance (--skip-tla)."
     fi
 
     if (( RUN_VISIO == 1 && fail == 0 )); then
-        echo "[Visio] Running Microsoft Visio COM verification on exported .vsdx files..."
+        echo "[Visio] Running Microsoft Visio COM verification on exported .vsdx files (single COM session)..."
         if ! command -v powershell.exe >/dev/null 2>&1 || ! command -v wslpath >/dev/null 2>&1; then
             echo "FAIL: --visio requires WSL with powershell.exe and wslpath." >&2
             fail=1
@@ -381,34 +607,64 @@ if (( SKIP_CARGO == 0 )); then
             if [[ -n "$png_dir" ]]; then
                 mkdir -p "$png_dir"
             fi
-            for fixture in sample stress large large_workbook multilane; do
-                win_vsdx="$(wslpath -w "$tmp_out/${fixture}.vsdx")"
-                ps_args=(-VsdxPath "$win_vsdx" -MinShapes 12 -MinConnects 12)
-                if [[ "$fixture" == "multilane" ]]; then
-                    ps_args=(-VsdxPath "$win_vsdx" -MinShapes 12 -MinConnects 8)
-                fi
-                if [[ "$fixture" == "large" || "$fixture" == "large_workbook" ]]; then
-                    ps_args=(-VsdxPath "$win_vsdx" -MinShapes 60 -MinConnects 60)
-                fi
-                if [[ "$fixture" == "large_workbook" ]]; then
-                    ps_args+=(-MinPages 2)
-                fi
-                if [[ -n "$png_dir" ]]; then
-                    win_png="$(wslpath -w "$png_dir/${fixture}_visio.png")"
-                    ps_args+=(-ExportPngPath "$win_png")
-                fi
-                before_pids="$(powershell.exe -NoProfile -NonInteractive -Command "(Get-Process VISIO -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id) -join ','" < /dev/null | tr -d '\r\n' || true)"
-                if ! timeout 45 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$win_script" "${ps_args[@]}" < /dev/null; then
-                    echo "FAIL: Visio COM check failed or timed out for ${fixture}.vsdx." >&2
-                    powershell.exe -NoProfile -NonInteractive -Command "
-                        \$before = @('$before_pids'.Split(',') | Where-Object { \$_ -ne '' })
-                        Get-Process VISIO -ErrorAction SilentlyContinue | Where-Object { \$before -notcontains \"\$(\$_.Id)\" } | ForEach-Object {
-                            Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
-                        }
-                    " < /dev/null || true
-                    fail=1
-                fi
-            done
+
+            json_escape() {
+                local s="$1"
+                s="${s//\\/\\\\}"
+                s="${s//\"/\\\"}"
+                printf '%s' "$s"
+            }
+
+            batch_json="$WORK_DIR/visio_batch.json"
+            {
+                echo "["
+                first_item=1
+                for fixture in sample stress large large_workbook multilane; do
+                    win_vsdx="$(wslpath -w "$tmp_out/${fixture}.vsdx")"
+                    min_shapes=12
+                    min_connects=12
+                    min_pages=1
+                    if [[ "$fixture" == "multilane" ]]; then
+                        min_connects=8
+                    fi
+                    if [[ "$fixture" == "large" || "$fixture" == "large_workbook" ]]; then
+                        min_shapes=60
+                        min_connects=60
+                    fi
+                    if [[ "$fixture" == "large_workbook" ]]; then
+                        min_pages=2
+                    fi
+                    win_png=""
+                    if [[ -n "$png_dir" ]]; then
+                        win_png="$(wslpath -w "$png_dir/${fixture}_visio.png")"
+                    fi
+                    if (( first_item == 0 )); then
+                        echo ","
+                    fi
+                    first_item=0
+                    printf '  {"vsdxPath":"%s","exportPngPath":"%s","minShapes":%d,"minConnects":%d,"minPages":%d}' \
+                        "$(json_escape "$win_vsdx")" \
+                        "$(json_escape "$win_png")" \
+                        "$min_shapes" \
+                        "$min_connects" \
+                        "$min_pages"
+                done
+                echo ""
+                echo "]"
+            } >"$batch_json"
+
+            win_batch="$(wslpath -w "$batch_json")"
+            before_pids="$(powershell.exe -NoProfile -NonInteractive -Command "(Get-Process VISIO -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id) -join ','" < /dev/null | tr -d '\r\n' || true)"
+            if ! timeout 120 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$win_script" -BatchJsonPath "$win_batch" < /dev/null; then
+                echo "FAIL: Visio COM batch check failed or timed out." >&2
+                powershell.exe -NoProfile -NonInteractive -Command "
+                    \$before = @('$before_pids'.Split(',') | Where-Object { \$_ -ne '' })
+                    Get-Process VISIO -ErrorAction SilentlyContinue | Where-Object { \$before -notcontains \"\$(\$_.Id)\" } | ForEach-Object {
+                        Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
+                    }
+                " < /dev/null || true
+                fail=1
+            fi
         fi
     fi
 
