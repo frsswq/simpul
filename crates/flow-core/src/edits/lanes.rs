@@ -58,13 +58,18 @@ pub fn compact_lane_tracks(steps: &mut [Step]) {
 }
 
 /// Update lanes (order, names, additions, removals) while preserving `AtLeastOneLane`,
-/// `ValidStepLanes`, and `UniqueOccupiedSlot`.
+/// `UniqueLaneIds`, `ValidStepLanes`, and `UniqueOccupiedSlot`.
 pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
     if lanes.is_empty() {
         return flow.clone();
     }
+    let mut known: HashSet<&str> = HashSet::with_capacity(lanes.len());
+    for lane in &lanes {
+        if !known.insert(lane.id.as_str()) {
+            return flow.clone();
+        }
+    }
     let fallback = lanes.first().map_or_default(|l| l.id.clone());
-    let known: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
 
     let mut occupied: HashSet<(String, u16, u16)> = HashSet::with_capacity(flow.steps.len());
     // First reserve all steps whose lanes remain present.
@@ -74,23 +79,23 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
         }
     }
 
-    let mut steps: Vec<Step> = flow
-        .steps
-        .iter()
-        .map(|step| {
-            let mut next_step = step.clone();
-            if !known.contains(step.lane.as_str()) {
-                next_step.lane.clone_from(&fallback);
-                let mut track = next_step.track;
-                while occupied.contains(&(fallback.clone(), track, next_step.col)) {
-                    track = track.saturating_add(1);
-                }
-                next_step.track = track;
-                occupied.insert((fallback.clone(), track, next_step.col));
+    let mut steps: Vec<Step> = Vec::with_capacity(flow.steps.len());
+    for step in &flow.steps {
+        let mut next_step = step.clone();
+        if !known.contains(step.lane.as_str()) {
+            next_step.lane.clone_from(&fallback);
+            let mut track = next_step.track;
+            while occupied.contains(&(fallback.clone(), track, next_step.col)) {
+                let Some(next_track) = track.checked_add(1) else {
+                    return flow.clone();
+                };
+                track = next_track;
             }
-            next_step
-        })
-        .collect();
+            next_step.track = track;
+            occupied.insert((fallback.clone(), track, next_step.col));
+        }
+        steps.push(next_step);
+    }
 
     compact_lane_tracks(&mut steps);
 

@@ -2,6 +2,9 @@
 //! grid layout edits, legacy quantization, undo history coalescing, and SVG logo parsing.
 
 mod artifacts;
+mod prop_export;
+mod prop_layout;
+mod properties;
 
 use std::collections::HashSet;
 use std::env;
@@ -11,14 +14,15 @@ use std::time::{Duration, Instant};
 use flow_core::svg_path::path_polygons;
 use flow_core::{
     DocumentStyle, End, GridSlot, History, OccupiedSegment, Point, Rect, BRAND_LOGO, Side, StepKind,
-    add_lane, add_line, chain_step, compact_grid, connect_toward, delete_column, document_box_rect,
-    insert_column, insert_lane_at, layout_flow, line_hops, load_flow_bytes, move_lane,
-    move_step_to_slot, move_steps_by_delta, new_flow, parse_flow_json, path_through, place_step,
-    reconnect_line, remove_items, remove_lane, renumber, reorder_lane, reset_line_sides,
-    route_orthogonal_avoiding, sample_flow, set_document, set_document_style, set_line_sides,
-    shows_number, simplify, step_at_slot, step_visual_bottom_rect, svg_path_with_hops,
-    toggle_step_number, update_step_kind, write_drawio, write_pdf, write_png, write_svg,
-    write_vsdx,
+    add_lane, add_line, chain_step, chain_step_same_lane, compact_grid, connect_toward,
+    delete_column, document_box_rect, insert_column, insert_lane_at, layout_flow, line_hops,
+    load_flow_bytes, move_lane, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
+    move_steps_by_delta, new_flow, parse_flow_json, path_through, place_step,
+    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
+    renumber, reorder_lane, reset_line_sides, route_orthogonal_avoiding, sample_flow, set_document,
+    set_document_style, set_line_sides, shows_number, simplify, step_at_slot,
+    step_visual_bottom_rect, svg_path_with_hops, toggle_step_number, update_step_kind,
+    write_drawio, write_pdf, write_png, write_svg, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -189,6 +193,65 @@ fn verify_edits_and_history() -> Result<(), String> {
         step_at_slot(&swapped, &GridSlot::new(&lane0, 0, 1)).is_some_and(|s| s.id == s1)
             && step_at_slot(&swapped, &GridSlot::new(&lane0, 0, 0)).is_some_and(|s| s.id == s2),
         "move_step_to_slot did not swap occupied slots",
+    )?;
+
+    // Verify direct spatial column & same-lane track placement/move/chaining edits.
+    let (with_new_col, nc_opt) = place_step_in_new_column(&flow, StepKind::Process, &lane0, 0, 1);
+    let nc_id = nc_opt.ok_or_else(|| "place_step_in_new_column failed".to_owned())?;
+    with_new_col.check_invariants()?;
+    check(
+        step_at_slot(&with_new_col, &GridSlot::new(&lane0, 0, 1)).is_some_and(|s| s.id == nc_id)
+            && step_at_slot(&with_new_col, &GridSlot::new(&lane0, 0, 2))
+                .is_some_and(|s| s.id == s2),
+        "place_step_in_new_column did not insert at col 1 and shift s2 to col 2",
+    )?;
+    let (with_top_track, tt_opt) =
+        place_step_in_new_track(&with_new_col, StepKind::Decision, &lane0, 0, 1);
+    let tt_id = tt_opt.ok_or_else(|| "place_step_in_new_track failed".to_owned())?;
+    with_top_track.check_invariants()?;
+    check(
+        step_at_slot(&with_top_track, &GridSlot::new(&lane0, 0, 1)).is_some_and(|s| s.id == tt_id)
+            && step_at_slot(&with_top_track, &GridSlot::new(&lane0, 1, 1))
+                .is_some_and(|s| s.id == nc_id),
+        "place_step_in_new_track did not open track 0 and shift existing steps down",
+    )?;
+    let moved_col = move_step_to_new_column(&flow, &s1, &lane0, 0, 2);
+    moved_col.check_invariants()?;
+    check(
+        step_at_slot(&moved_col, &GridSlot::new(&lane0, 0, 0)).is_some_and(|s| s.id == s2)
+            && step_at_slot(&moved_col, &GridSlot::new(&lane0, 0, 1)).is_some_and(|s| s.id == s1),
+        "move_step_to_new_column did not move step and auto-collapse vacated column",
+    )?;
+    let moved_track = move_step_to_new_track(&flow, &s2, &lane0, 1, 0);
+    moved_track.check_invariants()?;
+    check(
+        step_at_slot(&moved_track, &GridSlot::new(&lane0, 0, 0)).is_some_and(|s| s.id == s1)
+            && step_at_slot(&moved_track, &GridSlot::new(&lane0, 1, 0)).is_some_and(|s| s.id == s2),
+        "move_step_to_new_track did not move step to new bottom row in same lane",
+    )?;
+    let (same_lane_below, sl_below_opt) =
+        chain_step_same_lane(&flow, &s1, true, StepKind::Process, Some("Alt".to_owned()));
+    let sl_below = sl_below_opt.ok_or_else(|| "chain_step_same_lane below failed".to_owned())?;
+    same_lane_below.check_invariants()?;
+    check(
+        step_at_slot(&same_lane_below, &GridSlot::new(&lane0, 1, 0))
+            .is_some_and(|s| s.id == sl_below)
+            && same_lane_below
+                .lines
+                .iter()
+                .any(|l| l.from.step == s1 && l.to.step == sl_below),
+        "chain_step_same_lane(below=true) did not create connected step on track 1 of same lane",
+    )?;
+    let (same_lane_above, sl_above_opt) =
+        chain_step_same_lane(&flow, &s1, false, StepKind::Process, None);
+    let sl_above = sl_above_opt.ok_or_else(|| "chain_step_same_lane above failed".to_owned())?;
+    same_lane_above.check_invariants()?;
+    check(
+        step_at_slot(&same_lane_above, &GridSlot::new(&lane0, 0, 0))
+            .is_some_and(|s| s.id == sl_above)
+            && step_at_slot(&same_lane_above, &GridSlot::new(&lane0, 1, 0))
+                .is_some_and(|s| s.id == s1),
+        "chain_step_same_lane(below=false) did not open track 0 above source step in same lane",
     )?;
 
     // Verify ripple-insert when chaining right into an occupied column.
@@ -559,6 +622,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     artifacts::verify_exports_and_parse(out_dir.as_deref())?;
     verify_routing_and_hops()?;
     verify_edits_and_history()?;
-    println!("All flow-core live verification checks PASSED.");
+    properties::run_all_properties()?;
+    println!("All flow-core live verification and property checks PASSED.");
     Ok(())
 }

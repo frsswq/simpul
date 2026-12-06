@@ -9,7 +9,9 @@ use flow_core::{
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
 
-use super::state::{EditorMode, HoverEvent, OpenEffect, OpenEvent, ToolbarMenu};
+use super::state::{
+    EditorMode, HoverEvent, OpenEffect, OpenEvent, SaveEffect, SaveEvent, ToolbarMenu,
+};
 use super::{ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow};
 
 impl FlowchartEditor {
@@ -139,7 +141,6 @@ impl FlowchartEditor {
                     let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
                     self.selection.clear();
                     self.selected_lane = None;
-                    self.cursor_slot = None;
                     self.history.reset(flow.clone());
                     self.doc_gen = self.doc_gen.wrapping_add(1);
                     self.current_file = Some(path.clone());
@@ -181,45 +182,86 @@ impl FlowchartEditor {
             return;
         }
 
+        let effects = self.save_state.step(
+            &mut self.save_seq,
+            SaveEvent::Begin {
+                doc_gen: self.doc_gen,
+            },
+        );
         let dir = self.default_dialog_dir();
         let suggested = format!("{}.vsdx", self.suggested_file_stem());
-        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn(async move |weak, cx| {
-            let Ok(result) = rx.await else {
-                return;
+        for effect in effects {
+            let SaveEffect::PromptForPath(request_id) = effect else {
+                continue;
             };
-            match result {
-                Ok(Some(mut path)) => {
-                    if path.extension().is_none() {
-                        path.set_extension("vsdx");
-                    }
-                    match write_flow_to_path(&flow, &path) {
-                        Ok(()) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.current_file = Some(path.clone());
-                                this.set_status(format!("Saved {}", path.display()), false, cx);
-                            });
-                        }
-                        Err(err) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.set_status(
-                                    format!("Failed to save flowchart: {err}"),
-                                    true,
-                                    cx,
-                                );
-                            });
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.set_status(format!("Save dialog unavailable: {err}"), true, cx);
+            let flow = flow.clone();
+            let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+            cx.spawn(async move |weak, cx| {
+                let Ok(result) = rx.await else {
+                    let _ = weak.update(cx, |this, _cx| {
+                        let _ = this
+                            .save_state
+                            .step(&mut this.save_seq, SaveEvent::Finished { request_id });
                     });
+                    return;
+                };
+                match result {
+                    Ok(Some(mut path)) => {
+                        if path.extension().is_none() {
+                            path.set_extension("vsdx");
+                        }
+                        match write_flow_to_path(&flow, &path) {
+                            Ok(()) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let effects = this.save_state.step(
+                                        &mut this.save_seq,
+                                        SaveEvent::Saved {
+                                            request_id,
+                                            current_doc_gen: this.doc_gen,
+                                        },
+                                    );
+                                    for eff in effects {
+                                        if matches!(eff, SaveEffect::AttachCurrentFile) {
+                                            this.current_file = Some(path.clone());
+                                        }
+                                    }
+                                    this.set_status(format!("Saved {}", path.display()), false, cx);
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let _ = this.save_state.step(
+                                        &mut this.save_seq,
+                                        SaveEvent::Finished { request_id },
+                                    );
+                                    this.set_status(
+                                        format!("Failed to save flowchart: {err}"),
+                                        true,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = weak.update(cx, |this, _cx| {
+                            let _ = this
+                                .save_state
+                                .step(&mut this.save_seq, SaveEvent::Finished { request_id });
+                        });
+                    }
+                    Err(err) => {
+                        let _ = weak.update(cx, |this, cx| {
+                            let _ = this
+                                .save_state
+                                .step(&mut this.save_seq, SaveEvent::Finished { request_id });
+                            this.set_status(format!("Save dialog unavailable: {err}"), true, cx);
+                        });
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
     }
 
     pub(super) fn action_export_drawio(

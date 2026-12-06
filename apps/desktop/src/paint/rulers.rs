@@ -1,24 +1,25 @@
-//! Elevated diagram page sheet, strict swimlane-column cell outlines, column headers (`+`/`x`),
-//! active cell cursor, and snapped slot drop ghost.
+//! Elevated diagram page sheet, optional faint alignment hairlines, and spatial drop-target
+//! insertion guides (`Cell`, `InsertColumn`, `InsertTrack`) shown only during active drags.
 
-use flow_core::{ComputedLayout, Flow, GridSlot, Rect, StepKind, step_at_slot};
+use flow_core::{
+    CELL_HEIGHT, CELL_WIDTH, COL_GAP, ComputedLayout, Flow, Point, Rect, StepKind, template_for,
+};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Pixels, TextAlign, Window, fill, point,
-    px, quad, rgb, rgba,
+    px, quad, rgb, rgba, size,
 };
 
 use super::shapes::paint_shape_outline;
-use super::{color_accent, color_accent_soft, color_paper, paint_wrapped_text, rect_to_screen};
+use super::{
+    color_accent, color_accent_soft, color_paper, paint_wrapped_text, rect_to_screen, to_screen,
+};
 use crate::camera::Camera;
-use crate::canvas_geom::{column_header_buttons, column_header_rect, visible_col_count};
+use crate::canvas_geom::GridDropTarget;
 use crate::theme::{
-    BORDER, CARD, CONTAINER_ACTIVE, GRID_MAJOR, LANE_INSERT, MUTED_FOREGROUND, PAGE_BORDER,
-    PRIMARY, UI_FONT_FAMILY,
+    CONTAINER_ACTIVE, GRID_MAJOR, LANE_INSERT, PAGE_BORDER, PRIMARY, UI_FONT_FAMILY,
 };
 
-const PAGE_MARGIN_X: f64 = 24.0;
-const PAGE_MARGIN_TOP: f64 = 34.0;
-const PAGE_MARGIN_BOTTOM: f64 = 24.0;
+const PAGE_MARGIN_WORLD: f64 = 24.0;
 
 /// Paint the elevated white page sheet with soft drop shadow.
 pub(super) fn paint_page_sheet(
@@ -28,10 +29,10 @@ pub(super) fn paint_page_sheet(
     window: &mut Window,
 ) {
     let sheet_world = Rect::new(
-        -PAGE_MARGIN_X,
-        -PAGE_MARGIN_TOP,
-        layout.frame.width + PAGE_MARGIN_X * 2.0,
-        layout.frame.height + PAGE_MARGIN_TOP + PAGE_MARGIN_BOTTOM,
+        -PAGE_MARGIN_WORLD,
+        -PAGE_MARGIN_WORLD,
+        layout.frame.width + PAGE_MARGIN_WORLD * 2.0,
+        layout.frame.height + PAGE_MARGIN_WORLD * 2.0,
     );
     let sheet = rect_to_screen(viewport, camera, sheet_world);
 
@@ -57,96 +58,249 @@ pub(super) fn paint_page_sheet(
     ));
 }
 
-/// Paint subtle grid cell outlines inside each swimlane and the interactive Column Header strip
-/// (`1, 2, 3...` with `+` insert and `x` delete controls) above the diagram title bar.
-pub(super) fn paint_grid_slots(
+/// Optional faint column/row alignment hairlines clipped strictly inside the swimlane body.
+/// Off by default so the diagram sheet stays visually clean.
+pub(super) fn paint_alignment_guides(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    layout: &ComputedLayout,
+    show_grid: bool,
+    window: &mut Window,
+) {
+    if !show_grid || layout.lanes.is_empty() {
+        return;
+    }
+    let Some(first_lane) = layout.lanes.first() else {
+        return;
+    };
+    let Some(last_lane) = layout.lanes.last() else {
+        return;
+    };
+    let top_y = first_lane.rect.y;
+    let bot_y = last_lane.rect.bottom();
+
+    for band in &layout.columns {
+        let top = to_screen(viewport, camera, Point::new(band.center_x(), top_y));
+        let bot = to_screen(viewport, camera, Point::new(band.center_x(), bot_y));
+        window.paint_quad(fill(
+            Bounds::new(top, size(px(1.0), (bot.y - top.y).max(px(1.0)))),
+            rgb(GRID_MAJOR),
+        ));
+    }
+
+    for lane in &layout.lanes {
+        for &ty in &lane.track_ys {
+            let cy = ty + CELL_HEIGHT / 2.0;
+            let left = to_screen(viewport, camera, Point::new(lane.header.right(), cy));
+            let right = to_screen(viewport, camera, Point::new(lane.rect.right(), cy));
+            window.paint_quad(fill(
+                Bounds::new(left, size((right.x - left.x).max(px(1.0)), px(1.0))),
+                rgb(GRID_MAJOR),
+            ));
+        }
+    }
+}
+
+/// Paint the live spatial drop target while dragging an existing step or a stencil shape.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_drop_target_preview(
     viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
     layout: &ComputedLayout,
-    show_grid: bool,
+    target: &GridDropTarget,
+    shape_kind: StepKind,
+    is_swap: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !show_grid {
-        return;
-    }
+    match target {
+        GridDropTarget::Cell(slot) => {
+            let Some(cell) = layout.cell_rect(flow, &slot.lane, slot.track, slot.col) else {
+                return;
+            };
+            let bounds = rect_to_screen(viewport, camera, cell);
+            let border_rgb = if is_swap {
+                LANE_INSERT
+            } else {
+                CONTAINER_ACTIVE
+            };
+            let fill_rgba = if is_swap {
+                rgba((LANE_INSERT << 8) | 0x22)
+            } else {
+                rgba((CONTAINER_ACTIVE << 8) | 0x1A)
+            };
+            window.paint_quad(quad(
+                bounds,
+                Corners::all(px(3.0)),
+                fill_rgba,
+                Edges::all(px(2.0)),
+                rgb(border_rgb),
+                BorderStyle::Solid,
+            ));
 
-    let visible_cols = visible_col_count(layout);
-    let occupied_cols = layout.col_count();
-
-    // 1. Subtle cell slot outlines inside every swimlane track.
-    for lane in &layout.lanes {
-        for track in 0..lane.track_ys.len() {
-            for col in 0..visible_cols {
-                let Some(cell) = layout.cell_rect(flow, &lane.id, track as u16, col) else {
-                    continue;
-                };
-                let bounds = rect_to_screen(viewport, camera, cell);
-                window.paint_quad(quad(
-                    bounds,
-                    Corners::all(px(2.0)),
-                    gpui::transparent_black(),
-                    Edges::all(px(1.0)),
-                    rgb(GRID_MAJOR),
-                    BorderStyle::Dashed,
-                ));
+            if is_swap {
+                paint_pill_badge(
+                    viewport,
+                    camera,
+                    Point::new(cell.x + cell.width / 2.0, cell.y - 12.0),
+                    "Swap",
+                    LANE_INSERT,
+                    window,
+                    cx,
+                );
+            } else {
+                paint_centered_ghost(viewport, camera, cell, shape_kind, window);
             }
         }
-    }
+        GridDropTarget::InsertColumn { lane, track, col } => {
+            let Some(lane_layout) = layout.lanes.iter().find(|l| l.id == *lane) else {
+                return;
+            };
+            let Some(first_lane) = layout.lanes.first() else {
+                return;
+            };
+            let Some(last_lane) = layout.lanes.last() else {
+                return;
+            };
+            let spec = template_for(&flow.template).frame;
 
-    // 2. Column header pills (`+` | `Col N` | `x`) above the title bar.
-    let font_px = (10.5 * camera.zoom).clamp(6.0, 16.0) as f32;
-    for col in 0..visible_cols {
-        let header = column_header_rect(flow, layout, col);
-        let bounds = rect_to_screen(viewport, camera, header);
-        let is_occupied = col < occupied_cols;
-        window.paint_quad(quad(
-            bounds,
-            Corners::all(px(3.0)),
-            rgb(if is_occupied { CARD } else { 0xF7F7F7 }),
-            Edges::all(px(1.0)),
-            rgb(BORDER),
-            BorderStyle::Solid,
-        ));
+            let is_append = *col >= layout.col_count();
+            let seam_x = if is_append {
+                layout
+                    .columns
+                    .last()
+                    .map_or(spec.lane_header_width + 24.0, |last| {
+                        last.right() + last.gap_after * 0.45
+                    })
+            } else if *col == 0 {
+                layout
+                    .columns
+                    .first()
+                    .map_or(spec.lane_header_width + 24.0, |c0| {
+                        f64::midpoint(spec.lane_header_width, c0.x)
+                    })
+            } else if let (Some(prev), Some(next)) = (
+                layout.columns.get(usize::from(*col - 1)),
+                layout.columns.get(usize::from(*col)),
+            ) {
+                f64::midpoint(prev.right(), next.x)
+            } else {
+                spec.lane_header_width + 24.0
+            };
 
-        let label = format!("Col {}", col + 1);
-        paint_wrapped_text(
-            bounds,
-            &label,
-            UI_FONT_FAMILY,
-            font_px,
-            FontWeight::MEDIUM,
-            rgb(MUTED_FOREGROUND).into(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
+            // Full-height vertical insertion bar across all swimlanes.
+            let top_sp = to_screen(viewport, camera, Point::new(seam_x, first_lane.rect.y));
+            let bot_sp = to_screen(
+                viewport,
+                camera,
+                Point::new(seam_x, last_lane.rect.bottom()),
+            );
+            let bar_w = px(3.0);
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(top_sp.x - bar_w * 0.5, top_sp.y),
+                    size(bar_w, (bot_sp.y - top_sp.y).max(px(4.0))),
+                ),
+                rgb(PRIMARY),
+            ));
+            paint_end_caps(top_sp, bot_sp, PRIMARY, window);
 
-        let (ins_rect, del_rect) = column_header_buttons(header);
-        let ins_bounds = rect_to_screen(viewport, camera, ins_rect);
-        paint_wrapped_text(
-            ins_bounds,
-            "+",
-            UI_FONT_FAMILY,
-            font_px,
-            FontWeight::SEMIBOLD,
-            rgb(PRIMARY).into(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
+            // Ghost shape at the target lane & track aligned to the new column seam.
+            let ty = lane_layout
+                .track_ys
+                .get(usize::from(*track))
+                .copied()
+                .or_else(|| lane_layout.track_ys.first().copied())
+                .unwrap_or(lane_layout.rect.y + 36.0);
+            let ghost_x = if is_append {
+                seam_x + COL_GAP * 0.25
+            } else {
+                seam_x - CELL_WIDTH / 2.0
+            };
+            let ghost_cell = Rect::new(ghost_x, ty, CELL_WIDTH, CELL_HEIGHT);
+            paint_centered_ghost(viewport, camera, ghost_cell, shape_kind, window);
 
-        if is_occupied {
-            let del_bounds = rect_to_screen(viewport, camera, del_rect);
-            paint_wrapped_text(
-                del_bounds,
-                "×",
-                UI_FONT_FAMILY,
-                font_px,
-                FontWeight::SEMIBOLD,
-                rgb(MUTED_FOREGROUND).into(),
-                TextAlign::Center,
+            let badge_label = if is_append {
+                "+ New Column"
+            } else {
+                "+ Insert Column"
+            };
+            paint_pill_badge(
+                viewport,
+                camera,
+                Point::new(seam_x, first_lane.rect.y - 12.0),
+                badge_label,
+                PRIMARY,
+                window,
+                cx,
+            );
+        }
+        GridDropTarget::InsertTrack {
+            lane,
+            insert_track,
+            col,
+        } => {
+            let Some(lane_layout) = layout.lanes.iter().find(|l| l.id == *lane) else {
+                return;
+            };
+            let t_idx = usize::from(*insert_track);
+            let seam_y = if t_idx == 0 {
+                lane_layout.rect.y + 14.0
+            } else if t_idx >= lane_layout.track_ys.len() {
+                lane_layout.rect.bottom() - 14.0
+            } else if let (Some(&prev_ty), Some(&next_top)) = (
+                lane_layout.track_ys.get(t_idx - 1),
+                lane_layout.track_ys.get(t_idx),
+            ) {
+                f64::midpoint(prev_ty + CELL_HEIGHT, next_top)
+            } else {
+                lane_layout.rect.bottom() - 14.0
+            };
+
+            // Horizontal insertion bar spanning this swimlane's body.
+            let left_sp = to_screen(
+                viewport,
+                camera,
+                Point::new(lane_layout.header.right() + 6.0, seam_y),
+            );
+            let right_sp = to_screen(
+                viewport,
+                camera,
+                Point::new(lane_layout.rect.right() - 6.0, seam_y),
+            );
+            let bar_h = px(3.0);
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(left_sp.x, left_sp.y - bar_h * 0.5),
+                    size((right_sp.x - left_sp.x).max(px(4.0)), bar_h),
+                ),
+                rgb(PRIMARY),
+            ));
+            paint_end_caps(left_sp, right_sp, PRIMARY, window);
+
+            let cx_world = layout.col_x(flow, *col) + CELL_WIDTH / 2.0;
+            let ghost_cell = Rect::new(
+                cx_world - CELL_WIDTH / 2.0,
+                seam_y - CELL_HEIGHT / 2.0,
+                CELL_WIDTH,
+                CELL_HEIGHT,
+            );
+            paint_centered_ghost(viewport, camera, ghost_cell, shape_kind, window);
+
+            let badge_label = if t_idx == 0 {
+                "+ Row Above"
+            } else if t_idx >= lane_layout.track_ys.len() {
+                "+ Row Below"
+            } else {
+                "+ Insert Row"
+            };
+            paint_pill_badge(
+                viewport,
+                camera,
+                Point::new(cx_world, seam_y - 14.0),
+                badge_label,
+                PRIMARY,
                 window,
                 cx,
             );
@@ -154,135 +308,87 @@ pub(super) fn paint_grid_slots(
     }
 }
 
-/// Paint the active grid cursor cell highlight (with subtle keyboard prompt on empty cells).
-pub(super) fn paint_grid_cursor(
+fn paint_centered_ghost(
     viewport: Bounds<Pixels>,
     camera: Camera,
-    flow: &Flow,
-    layout: &ComputedLayout,
-    cursor_slot: Option<&GridSlot>,
+    cell: Rect,
+    kind: StepKind,
     window: &mut Window,
-    cx: &mut App,
 ) {
-    let Some(slot) = cursor_slot else {
-        return;
-    };
-    let Some(cell) = layout.cell_rect(flow, &slot.lane, slot.track, slot.col) else {
-        return;
-    };
-    let bounds = rect_to_screen(viewport, camera, cell);
-    let occupied = step_at_slot(flow, slot).is_some();
-
-    window.paint_quad(quad(
-        bounds,
-        Corners::all(px(3.0)),
-        if occupied {
-            gpui::transparent_black()
-        } else {
-            color_accent_soft()
-        },
-        Edges::all(px(2.0)),
+    let (w, h) = kind.default_size();
+    let rect = Rect::new(
+        cell.x + (cell.width - w) / 2.0,
+        cell.y + (cell.height - h) / 2.0,
+        w,
+        h,
+    );
+    paint_shape_outline(
+        viewport,
+        camera,
+        rect,
+        kind,
+        color_accent_soft(),
         color_accent(),
-        BorderStyle::Solid,
-    ));
-
-    if !occupied {
-        let font_px = (10.0 * camera.zoom).clamp(6.0, 14.0) as f32;
-        paint_wrapped_text(
-            bounds,
-            "P · D · S · T",
-            UI_FONT_FAMILY,
-            font_px,
-            FontWeight::MEDIUM,
-            rgb(PRIMARY).into(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
-    }
+        1.5,
+        window,
+    );
 }
 
-/// Paint a snapped drop target cell preview while dragging a step or stencil shape.
-pub(super) fn paint_slot_drop_preview(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    flow: &Flow,
-    layout: &ComputedLayout,
-    target_slot: &GridSlot,
-    kind: Option<StepKind>,
-    is_swap: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(cell) = layout.cell_rect(flow, &target_slot.lane, target_slot.track, target_slot.col)
-    else {
-        return;
-    };
-    let bounds = rect_to_screen(viewport, camera, cell);
-    let border_rgb = if is_swap {
-        LANE_INSERT
-    } else {
-        CONTAINER_ACTIVE
-    };
-    let fill_rgba = if is_swap {
-        rgba((LANE_INSERT << 8) | 0x24)
-    } else {
-        rgba((CONTAINER_ACTIVE << 8) | 0x1E)
-    };
-
-    window.paint_quad(quad(
-        bounds,
-        Corners::all(px(3.0)),
-        fill_rgba,
-        Edges::all(px(2.0)),
-        rgb(border_rgb),
-        BorderStyle::Solid,
-    ));
-
-    if let Some(shape_kind) = kind {
-        let (w, h) = shape_kind.default_size();
-        let rect = Rect::new(
-            cell.x + (cell.width - w) / 2.0,
-            cell.y + (cell.height - h) / 2.0,
-            w,
-            h,
-        );
-        paint_shape_outline(
-            viewport,
-            camera,
-            rect,
-            shape_kind,
-            color_accent_soft(),
-            color_accent(),
-            1.5,
-            window,
-        );
-    } else if is_swap {
-        let badge_world = Rect::new(cell.x + cell.width / 2.0 - 24.0, cell.y - 18.0, 48.0, 16.0);
-        let badge = rect_to_screen(viewport, camera, badge_world);
+fn paint_end_caps(a: gpui::Point<Pixels>, b: gpui::Point<Pixels>, color: u32, window: &mut Window) {
+    let cap_r = px(4.0);
+    for cap_pt in [a, b] {
         window.paint_quad(quad(
-            badge,
-            Corners::all(px(3.0)),
-            rgb(LANE_INSERT),
-            Edges::all(px(0.0)),
-            gpui::transparent_black(),
+            Bounds::new(
+                point(cap_pt.x - cap_r, cap_pt.y - cap_r),
+                size(cap_r * 2.0, cap_r * 2.0),
+            ),
+            Corners::all(cap_r),
+            rgb(color),
+            Edges::all(px(1.0)),
+            color_paper(),
             BorderStyle::Solid,
         ));
-        paint_wrapped_text(
-            badge,
-            "Swap",
-            UI_FONT_FAMILY,
-            (9.5 * camera.zoom).clamp(7.0, 13.0) as f32,
-            FontWeight::SEMIBOLD,
-            color_paper(),
-            TextAlign::Center,
-            window,
-            cx,
-        );
     }
 }
 
-/// Paint a small badge on a step that is the source in keyboard connect mode (`C`).
+fn paint_pill_badge(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    center_world: Point,
+    label: &str,
+    bg_hex: u32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let sp = to_screen(viewport, camera, center_world);
+    let badge_w = px((label.len() as f32 * 6.4 + 16.0).max(52.0));
+    let badge_h = px(18.0);
+    let badge = Bounds::new(
+        point(sp.x - badge_w * 0.5, sp.y - badge_h * 0.5),
+        size(badge_w, badge_h),
+    );
+    window.paint_quad(quad(
+        badge,
+        Corners::all(px(4.0)),
+        rgb(bg_hex),
+        Edges::all(px(0.0)),
+        gpui::transparent_black(),
+        BorderStyle::Solid,
+    ));
+    paint_wrapped_text(
+        badge,
+        label,
+        UI_FONT_FAMILY,
+        10.0,
+        FontWeight::SEMIBOLD,
+        color_paper(),
+        TextAlign::Center,
+        window,
+        cx,
+    );
+}
+
+/// Paint a dashed accent ring on the source step while in keyboard connect mode (`C`).
 pub(super) fn paint_connect_source_ring(
     viewport: Bounds<Pixels>,
     camera: Camera,

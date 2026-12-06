@@ -104,9 +104,9 @@ impl ComputedLayout {
         self.step_rects.get(step_id).copied()
     }
 
-    /// Number of occupied columns (0 if the flow has no steps).
+    /// Number of occupied columns (0 if the flow has no steps, saturated at `u16::MAX`).
     pub fn col_count(&self) -> u16 {
-        self.columns.len() as u16
+        u16::try_from(self.columns.len()).unwrap_or(u16::MAX)
     }
 
     /// X coordinate of column `col`, including virtual trailing columns beyond `self.columns`.
@@ -283,7 +283,8 @@ pub fn line_label_point(points: &[Point]) -> Option<Point> {
 pub fn logo_place(box_rect: Rect, logo: &Logo) -> Rect {
     let margin = 12.0;
     let scale = ((box_rect.width - 2.0 * margin) / logo.width)
-        .min((box_rect.height - 2.0 * margin) / logo.height);
+        .min((box_rect.height - 2.0 * margin) / logo.height)
+        .max(0.0);
     let width = logo.width * scale;
     let height = logo.height * scale;
     Rect::new(
@@ -454,14 +455,8 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
         line_paths.push(path);
     }
 
-    // 5. Compute tight frame width covering all steps, document callouts, and routed paths
-    // (minimum 4 grid columns wide on an empty sheet so initial empty cells stay inside the frame).
-    let min_empty_right = spec.lane_header_width + BODY_PAD_LEFT + 4.0 * CELL_WIDTH + 3.0 * COL_GAP;
-    let mut right = if flow.steps.is_empty() {
-        min_empty_right
-    } else {
-        spec.lane_header_width + 400.0
-    };
+    // 5. Compute tight frame width covering all steps, document callouts, and routed paths.
+    let mut right = spec.lane_header_width + 440.0;
     for step in &flow.steps {
         if let Some(&rect) = step_rects.get(&step.id) {
             right = right.max(step_visual_right_rect(step, rect));

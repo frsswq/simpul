@@ -342,7 +342,7 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// Verify the structural invariants modeled in `specs/FlowDocument.tla`.
+    /// Verify the structural invariants modeled in `specs/FlowDocument.tla` and `specs/StepPolicy.tla`.
     pub fn check_invariants(&self) -> Result<(), String> {
         if self.lanes.is_empty() {
             return Err("AtLeastOneLane violated: flow has no lanes".to_owned());
@@ -357,6 +357,7 @@ impl Flow {
 
         let mut step_ids = HashSet::with_capacity(self.steps.len());
         let mut occupied_slots = HashSet::with_capacity(self.steps.len());
+        let mut tracks_per_lane: BTreeMap<&str, HashSet<u16>> = BTreeMap::new();
         for step in &self.steps {
             if !step_ids.insert(step.id.as_str()) {
                 return Err(format!("duplicate step id \"{}\"", step.id));
@@ -373,13 +374,45 @@ impl Flow {
                     step.lane, step.track, step.col
                 ));
             }
-            if !step.kind.allows_document()
-                && (step.document.is_some() || step.document_style != DocumentStyle::Single)
-            {
+            tracks_per_lane
+                .entry(step.lane.as_str())
+                .or_default()
+                .insert(step.track);
+            if !step.kind.allows_document() {
+                if step.document.is_some() || step.document_style != DocumentStyle::Single {
+                    return Err(format!(
+                        "TerminalNoDocument violated: terminal step \"{}\" cannot carry a document",
+                        step.id
+                    ));
+                }
+                if !step.number.is_empty() {
+                    return Err(format!(
+                        "TerminalNoNumber violated: terminal step \"{}\" cannot carry a number",
+                        step.id
+                    ));
+                }
+            }
+            if step.document.as_deref() == Some("") {
                 return Err(format!(
-                    "DocumentPolicy violated: terminal step \"{}\" cannot carry a document",
+                    "NoEmptyDocument violated: step \"{}\" has empty Some(\"\") document",
                     step.id
                 ));
+            }
+            if step.document.is_none() && step.document_style != DocumentStyle::Single {
+                return Err(format!(
+                    "DocumentStyleRequiresDocument violated: step \"{}\" has non-Single document_style without document",
+                    step.id
+                ));
+            }
+        }
+
+        for (lane_id, tracks) in &tracks_per_lane {
+            for t in 0..tracks.len() {
+                if !tracks.contains(&(t as u16)) {
+                    return Err(format!(
+                        "CompactLaneTracks violated: lane \"{lane_id}\" has gap before track {t}"
+                    ));
+                }
             }
         }
 
@@ -388,6 +421,18 @@ impl Flow {
         for line in &self.lines {
             if !line_ids.insert(line.id.as_str()) {
                 return Err(format!("duplicate line id \"{}\"", line.id));
+            }
+            if step_ids.contains(line.id.as_str()) {
+                return Err(format!(
+                    "DisjointStepLineIds violated: line id \"{}\" collides with a step id",
+                    line.id
+                ));
+            }
+            if line.label.as_deref() == Some("") {
+                return Err(format!(
+                    "NoEmptyLabel violated: line \"{}\" has empty Some(\"\") label",
+                    line.id
+                ));
             }
             if !step_ids.contains(line.from.step.as_str())
                 || !step_ids.contains(line.to.step.as_str())

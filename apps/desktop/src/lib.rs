@@ -29,6 +29,7 @@ fn linux_window_icon() -> Option<Arc<image::RgbaImage>> {
         .map(|decoded| Arc::new(decoded.into_rgba8()))
 }
 
+pub use crate::editor::verify_desktop_state_machines;
 use crate::editor::{
     CancelAction, DeleteSelected, EditSelectedStep, FlowchartEditor, NewFlow, OpenFlow, Redo,
     SaveFlow, Undo, ZoomFit, ZoomIn, ZoomOut,

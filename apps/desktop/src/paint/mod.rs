@@ -9,8 +9,8 @@ mod shapes;
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, Flow, Frame, GridSlot, Point, Rect, Side, StepKind, layout_flow, line_hops,
-    step_by_id, template_for,
+    ComputedLayout, Flow, Frame, Point, Rect, Side, StepKind, layout_flow, line_hops, step_by_id,
+    template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
@@ -21,11 +21,11 @@ use gpui::{
 use self::connectors::{paint_connector, paint_preview_line};
 use self::frame::{paint_frame, paint_swimlane_overlays};
 use self::rulers::{
-    paint_connect_source_ring, paint_grid_cursor, paint_grid_slots, paint_page_sheet,
-    paint_slot_drop_preview,
+    paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview, paint_page_sheet,
 };
 use self::shapes::{StepPaintFlags, paint_autoconnect, paint_step};
 use crate::camera::{Camera, snap_px};
+use crate::canvas_geom::GridDropTarget;
 use crate::theme;
 
 /// Palette of colors matching `flow-core::style` and shared semantic tokens in `crate::theme`.
@@ -60,11 +60,11 @@ pub fn color_muted_border() -> Hsla {
     rgb(theme::PAGE_BORDER).into()
 }
 
-/// Preview of a snapped grid slot drop target during step move or palette drag.
+/// Preview of a spatial grid drop target (existing cell, new column, or new row in same lane).
 #[derive(Debug, Clone)]
 pub struct SlotDropPreview {
-    pub slot: GridSlot,
-    pub kind: Option<StepKind>,
+    pub target: GridDropTarget,
+    pub shape_kind: StepKind,
     pub is_swap: bool,
 }
 
@@ -74,7 +74,6 @@ pub struct CanvasPaintState<'a> {
     pub camera: Camera,
     pub selection: &'a HashSet<String>,
     pub selected_lane: Option<&'a str>,
-    pub cursor_slot: Option<&'a GridSlot>,
     pub active_container_lanes: &'a HashSet<String>,
     pub dragging_over_lane: bool,
     pub lane_insert_index: Option<usize>,
@@ -206,16 +205,8 @@ pub fn paint_canvas(
         cx,
     );
 
-    // 3. Strict grid cell outlines and interactive column headers (`+` / `Col N` / `x`)
-    paint_grid_slots(
-        viewport,
-        state.camera,
-        state.flow,
-        &layout,
-        state.show_grid,
-        window,
-        cx,
-    );
+    // 3. Optional faint alignment guides clipped inside swimlanes (off by default)
+    paint_alignment_guides(viewport, state.camera, &layout, state.show_grid, window);
 
     // 4. Swimlane highlights (owning/target green border, selected grey border, insertion bar)
     paint_swimlane_overlays(
@@ -229,18 +220,7 @@ pub fn paint_canvas(
         window,
     );
 
-    // 5. Active grid cell cursor highlight
-    paint_grid_cursor(
-        viewport,
-        state.camera,
-        state.flow,
-        &layout,
-        state.cursor_slot,
-        window,
-        cx,
-    );
-
-    // 6. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, and labels
+    // 5. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, and labels
     let steps_map = step_by_id(state.flow);
     let paths = &layout.line_paths;
     let hops = line_hops(paths);
@@ -316,6 +296,7 @@ pub fn paint_canvas(
             step_rect,
             active_side,
             window,
+            cx,
         );
     }
 
@@ -324,15 +305,15 @@ pub fn paint_canvas(
         paint_preview_line(viewport, state.camera, &preview.path, window);
     }
 
-    // 10. Snapped grid drop target preview (step move or palette shape drop)
+    // 10. Spatial grid drop target preview (cell snap/swap, insert column, or insert row in lane)
     if let Some(ref drop_preview) = state.slot_drop_preview {
-        paint_slot_drop_preview(
+        paint_drop_target_preview(
             viewport,
             state.camera,
             state.flow,
             &layout,
-            &drop_preview.slot,
-            drop_preview.kind,
+            &drop_preview.target,
+            drop_preview.shape_kind,
             drop_preview.is_swap,
             window,
             cx,

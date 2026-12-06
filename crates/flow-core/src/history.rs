@@ -51,6 +51,14 @@ impl<T: Clone + PartialEq> History<T> {
                 self.max_depth
             ));
         }
+        if self.past.len() + self.future.len() > self.max_depth {
+            return Err(format!(
+                "TotalDepthBound violated: past({}) + future({}) > max_depth({})",
+                self.past.len(),
+                self.future.len(),
+                self.max_depth
+            ));
+        }
         if self.past.back() == Some(&self.present) {
             return Err("NoAdjacentDuplicatePast violated: past.back() == present".to_owned());
         }
@@ -70,6 +78,12 @@ impl<T: Clone + PartialEq> History<T> {
         if self.last_coalesce.is_some() && self.past.is_empty() {
             return Err(
                 "CoalesceRequiresNonEmptyPast violated: active coalesce group with empty past"
+                    .to_owned(),
+            );
+        }
+        if self.last_coalesce.is_some() && !self.future.is_empty() {
+            return Err(
+                "CoalesceImpliesEmptyFuture violated: active coalesce group with non-empty future"
                     .to_owned(),
             );
         }

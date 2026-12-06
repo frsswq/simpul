@@ -1,79 +1,77 @@
-//! Pure geometric hit-testing and strict-grid interaction helpers for the canvas.
+//! Pure geometric hit-testing and spatial strict-grid drop target resolution for the canvas.
 
 use flow_core::{
-    CELL_WIDTH, ComputedLayout, Flow, GridSlot, Point, Rect, Side, Step, StepKind,
-    document_box_rect, end_point_rect,
+    CELL_HEIGHT, ComputedLayout, Flow, GridSlot, Point, Rect, Side, Step, StepKind,
+    document_box_rect, end_point_rect, template_for,
 };
 
-/// Interactive action button in the column header bar above the grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColumnHeaderHit {
-    InsertBefore(u16),
-    Delete(u16),
+/// Spatial target on the strict swimlane-column grid when dragging or dropping a shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GridDropTarget {
+    /// Existing grid cell `(lane, track, col)`: places/moves into empty cell, or swaps if occupied.
+    Cell(GridSlot),
+    /// Vertical insertion corridor before `col` (or appending at `col == col_count`).
+    InsertColumn { lane: String, track: u16, col: u16 },
+    /// Horizontal insertion strip inside `lane` (top of lane, bottom of lane, or between tracks).
+    InsertTrack {
+        lane: String,
+        insert_track: u16,
+        col: u16,
+    },
 }
 
-/// Geometry of a Visio `AutoConnect` hover arrow around a step.
+impl GridDropTarget {
+    pub fn lane_id(&self) -> &str {
+        match self {
+            Self::Cell(slot) => &slot.lane,
+            Self::InsertColumn { lane, .. } | Self::InsertTrack { lane, .. } => lane,
+        }
+    }
+}
+
+/// Geometry of a Visio `AutoConnect` hover arrow and floating mini shape menu around a step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoConnectGeometry {
     pub side: Side,
+    pub has_same_lane_row: bool,
     /// Visual arrow triangle box in world coordinates.
     pub arrow_rect: Rect,
     /// Bridge hover area reaching back to the step border so arrows do not flicker.
     pub bridge_rect: Rect,
-    /// Floating 4-shape mini menu container box in world coordinates.
+    /// Floating mini menu container box in world coordinates.
     pub menu_rect: Rect,
 }
 
-/// Number of columns rendered inside the diagram frame (occupied columns, or 4 on an empty sheet).
-pub fn visible_col_count(layout: &ComputedLayout) -> u16 {
-    layout.col_count().max(4)
+/// One clickable shape item inside the `AutoConnect` hover mini menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoConnectMenuItem {
+    pub kind: StepKind,
+    pub same_lane: bool,
+    pub rect: Rect,
 }
 
-/// World rectangle of column `col`'s header pill above the diagram title bar.
-pub fn column_header_rect(flow: &Flow, layout: &ComputedLayout, col: u16) -> Rect {
-    let x = layout.col_x(flow, col);
-    Rect::new(x, -26.0, CELL_WIDTH, 20.0)
-}
-
-/// World rectangles of the `+` (insert column before) and `x` (delete column) mini buttons
-/// inside a column header pill.
-pub fn column_header_buttons(header: Rect) -> (Rect, Rect) {
-    let btn_w = 18.0;
-    let btn_h = 16.0;
-    let y = header.y + (header.height - btn_h) / 2.0;
-    let insert_rect = Rect::new(header.x + 3.0, y, btn_w, btn_h);
-    let delete_rect = Rect::new(header.right() - btn_w - 3.0, y, btn_w, btn_h);
-    (insert_rect, delete_rect)
-}
-
-/// Hit-test column header insert/delete controls when the grid overlay is visible.
-pub fn hit_column_header(
-    flow: &Flow,
-    layout: &ComputedLayout,
-    world_pt: Point,
-    show_grid: bool,
-) -> Option<ColumnHeaderHit> {
-    if !show_grid {
-        return None;
+/// True when `step_id` has an adjacent swimlane in the `Top` or `Bottom` direction, so the
+/// `AutoConnect` mini menu offers both adjacent-lane and same-lane row choices.
+pub fn has_adjacent_lane(flow: &Flow, step_id: &str, side: Side) -> bool {
+    let Some(step) = flow.steps.iter().find(|s| s.id == step_id) else {
+        return false;
+    };
+    let Some(lane_idx) = flow.lanes.iter().position(|l| l.id == step.lane) else {
+        return false;
+    };
+    match side {
+        Side::Bottom => lane_idx + 1 < flow.lanes.len(),
+        Side::Top => lane_idx > 0,
+        Side::Left | Side::Right => false,
     }
-    let visible = visible_col_count(layout);
-    for col in 0..visible {
-        let header = column_header_rect(flow, layout, col);
-        if !header.contains(world_pt) {
-            continue;
-        }
-        let (ins, del) = column_header_buttons(header);
-        if ins.contains(world_pt) {
-            return Some(ColumnHeaderHit::InsertBefore(col));
-        }
-        if del.contains(world_pt) && col < layout.col_count() {
-            return Some(ColumnHeaderHit::Delete(col));
-        }
-    }
-    None
 }
 
-pub fn autoconnect_geometry(step_rect: Rect, side: Side, zoom: f64) -> AutoConnectGeometry {
+pub fn autoconnect_geometry(
+    step_rect: Rect,
+    side: Side,
+    has_same_lane_row: bool,
+    zoom: f64,
+) -> AutoConnectGeometry {
     let inv = (1.0 / zoom).clamp(0.4, 2.5);
     let gap = 12.0 * inv;
     let size = 18.0 * inv;
@@ -122,9 +120,15 @@ pub fn autoconnect_geometry(step_rect: Rect, side: Side, zoom: f64) -> AutoConne
 
     let item_size = 26.0 * inv;
     let pad = 4.0 * inv;
+    let label_h = 13.0 * inv;
+    let row_gap = 4.0 * inv;
     let menu_gap = 4.0 * inv;
     let menu_w = item_size * 4.0 + pad * 2.0 + 6.0 * inv;
-    let menu_h = item_size + pad * 2.0;
+    let menu_h = if has_same_lane_row {
+        pad * 2.0 + (label_h + item_size) * 2.0 + row_gap
+    } else {
+        item_size + pad * 2.0
+    };
     let arrow_center_x = arrow_rect.x + arrow_rect.width / 2.0;
     let menu_y = if side == Side::Top {
         arrow_rect.y - menu_gap - menu_h
@@ -135,25 +139,183 @@ pub fn autoconnect_geometry(step_rect: Rect, side: Side, zoom: f64) -> AutoConne
 
     AutoConnectGeometry {
         side,
+        has_same_lane_row,
         arrow_rect,
         bridge_rect,
         menu_rect,
     }
 }
 
-/// Return the 4 mini-menu shape buttons and their world rectangles.
-pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> [(StepKind, Rect); 4] {
+/// Return clickable shape items inside the `AutoConnect` mini menu.
+///
+/// For `Top` / `Bottom` arrows with an adjacent swimlane, returns two rows:
+/// row 0 for the adjacent swimlane and row 1 for a new row in the same swimlane.
+pub fn autoconnect_menu_items(geom: AutoConnectGeometry, zoom: f64) -> Vec<AutoConnectMenuItem> {
     let inv = (1.0 / zoom).clamp(0.4, 2.5);
     let pad = 4.0 * inv;
     let item_size = 26.0 * inv;
     let gap = 2.0 * inv;
-    let mut out = [(StepKind::Process, Rect::new(0.0, 0.0, 0.0, 0.0)); 4];
-    for (idx, &(kind, _)) in StepKind::QUICK_MENU.iter().enumerate() {
-        let x = geom.menu_rect.x + pad + (idx as f64) * (item_size + gap);
-        let y = geom.menu_rect.y + pad;
-        out[idx] = (kind, Rect::new(x, y, item_size, item_size));
+    let label_h = 13.0 * inv;
+    let row_gap = 4.0 * inv;
+
+    if !geom.has_same_lane_row {
+        return StepKind::QUICK_MENU
+            .iter()
+            .enumerate()
+            .map(|(idx, &(kind, _))| {
+                let x = geom.menu_rect.x + pad + (idx as f64) * (item_size + gap);
+                let y = geom.menu_rect.y + pad;
+                AutoConnectMenuItem {
+                    kind,
+                    same_lane: false,
+                    rect: Rect::new(x, y, item_size, item_size),
+                }
+            })
+            .collect();
+    }
+
+    let mut out = Vec::with_capacity(8);
+    let rows = [
+        (false, geom.menu_rect.y + pad + label_h),
+        (
+            true,
+            geom.menu_rect.y + pad + label_h + item_size + row_gap + label_h,
+        ),
+    ];
+    for (same_lane, row_y) in rows {
+        for (idx, &(kind, _)) in StepKind::QUICK_MENU.iter().enumerate() {
+            let x = geom.menu_rect.x + pad + (idx as f64) * (item_size + gap);
+            out.push(AutoConnectMenuItem {
+                kind,
+                same_lane,
+                rect: Rect::new(x, row_y, item_size, item_size),
+            });
+        }
     }
     out
+}
+
+/// Resolve a world pointer position over the swimlanes into a strict spatial drop target:
+/// - Existing cell (snap / swap)
+/// - Between columns, before col 0, or past the right edge (`InsertColumn`)
+/// - Top strip, bottom strip, or between rows of the same swimlane (`InsertTrack`)
+pub fn hit_drop_target(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    world_pt: Point,
+) -> Option<GridDropTarget> {
+    let spec = template_for(&flow.template).frame;
+    let first_lane = layout.lanes.first()?;
+    let last_lane = layout.lanes.last()?;
+    if world_pt.x < spec.lane_header_width
+        || world_pt.y < first_lane.rect.y
+        || world_pt.y > last_lane.rect.bottom()
+    {
+        return None;
+    }
+
+    let lane = layout
+        .lanes
+        .iter()
+        .find(|l| world_pt.y >= l.rect.y && world_pt.y <= l.rect.bottom())
+        .or_else(|| layout.lanes.last())?;
+
+    if layout.columns.is_empty() {
+        return Some(GridDropTarget::Cell(GridSlot::new(lane.id.clone(), 0, 0)));
+    }
+
+    let mut near_track = 0u16;
+    let mut best_dy = f64::INFINITY;
+    for (idx, &ty) in lane.track_ys.iter().enumerate() {
+        let cy = ty + CELL_HEIGHT / 2.0;
+        let dy = (world_pt.y - cy).abs();
+        if dy < best_dy {
+            best_dy = dy;
+            near_track = idx as u16;
+        }
+    }
+
+    let mut near_col = 0u16;
+    let mut best_dx = f64::INFINITY;
+    for band in &layout.columns {
+        let dx = (world_pt.x - band.center_x()).abs();
+        if dx < best_dx {
+            best_dx = dx;
+            near_col = band.col;
+        }
+    }
+
+    // 1. Right of the last column -> append a new column cleanly.
+    if let Some(last_col) = layout.columns.last()
+        && world_pt.x > last_col.right() + 10.0
+    {
+        return Some(GridDropTarget::InsertColumn {
+            lane: lane.id.clone(),
+            track: near_track,
+            col: layout.col_count(),
+        });
+    }
+
+    // 2. Top strip, bottom strip, or between-row gap inside this same swimlane -> new row in lane.
+    let lane_has_steps = flow.steps.iter().any(|s| s.lane == lane.id);
+    if lane_has_steps
+        && let (Some(&first_ty), Some(&last_ty)) = (lane.track_ys.first(), lane.track_ys.last())
+    {
+        if world_pt.y < first_ty {
+            return Some(GridDropTarget::InsertTrack {
+                lane: lane.id.clone(),
+                insert_track: 0,
+                col: near_col,
+            });
+        }
+        if world_pt.y > last_ty + CELL_HEIGHT {
+            return Some(GridDropTarget::InsertTrack {
+                lane: lane.id.clone(),
+                insert_track: lane.track_ys.len() as u16,
+                col: near_col,
+            });
+        }
+        for t in 0..lane.track_ys.len().saturating_sub(1) {
+            let gap_top = lane.track_ys[t] + CELL_HEIGHT + 4.0;
+            let gap_bottom = lane.track_ys[t + 1] - 4.0;
+            if world_pt.y > gap_top && world_pt.y < gap_bottom {
+                return Some(GridDropTarget::InsertTrack {
+                    lane: lane.id.clone(),
+                    insert_track: (t + 1) as u16,
+                    col: near_col,
+                });
+            }
+        }
+    }
+
+    // 3. Corridor before column 0 or between two adjacent columns -> insert column cleanly.
+    if let Some(first_col) = layout.columns.first()
+        && world_pt.x < first_col.x - 6.0
+    {
+        return Some(GridDropTarget::InsertColumn {
+            lane: lane.id.clone(),
+            track: near_track,
+            col: 0,
+        });
+    }
+    for pair in layout.columns.windows(2) {
+        let gap_left = pair[0].right() + 6.0;
+        let gap_right = pair[1].x - 6.0;
+        if world_pt.x > gap_left && world_pt.x < gap_right {
+            return Some(GridDropTarget::InsertColumn {
+                lane: lane.id.clone(),
+                track: near_track,
+                col: pair[1].col,
+            });
+        }
+    }
+
+    // 4. Directly over an existing grid cell.
+    Some(GridDropTarget::Cell(GridSlot::new(
+        lane.id.clone(),
+        near_track,
+        near_col,
+    )))
 }
 
 /// Find the topmost step containing `world_pt` (including its attached document callout).
@@ -233,13 +395,6 @@ pub fn hit_lane_header(layout: &ComputedLayout, world_pt: Point) -> Option<(Stri
         }
     }
     None
-}
-
-/// Hit-test an empty or occupied grid cell inside the swimlane body.
-///
-/// Allows dropping one column past the rightmost occupied column to append a new column.
-pub fn hit_grid_slot(flow: &Flow, layout: &ComputedLayout, world_pt: Point) -> Option<GridSlot> {
-    layout.slot_at_point(flow, world_pt, visible_col_count(layout).saturating_add(1))
 }
 
 /// Compute the swimlane insertion boundary index (`0..=lanes.len()`) closest to `world_y`.

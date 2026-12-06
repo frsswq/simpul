@@ -43,7 +43,7 @@ impl FlowchartEditor {
         self.mode = EditorMode::DraggingPaletteShape {
             kind,
             start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
-            target_slot: None,
+            target: None,
             cursor_world: None,
             dragged: false,
         };

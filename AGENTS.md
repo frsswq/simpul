@@ -36,9 +36,11 @@ Follow these engineering rules for every change in this workspace.
 ## Formal Verification with `everystate`
 
 - Maintain bounded TLA+ models in `specs/` for stateful subsystems:
-  - `specs/FlowDocument.tla` for `crates/flow-core/src/edits.rs` and `crates/flow-core/src/parse.rs`.
+  - `specs/FlowDocument.tla` for `crates/flow-core/src/edits/` and `crates/flow-core/src/parse.rs`.
   - `specs/UndoHistory.tla` for `crates/flow-core/src/history.rs`.
+  - `specs/StepPolicy.tla` for step kind, number, and document callout rules in `crates/flow-core/src/edits/mod.rs`.
   - `specs/EditorStateMachine.tla` for `apps/desktop/src/editor/state.rs` and editor actions.
+  - `specs/DocumentIo.tla` for async open and save fencing in `apps/desktop/src/editor/io.rs`.
 - Update the matching TLA+ specification whenever you add or change a state transition or invariant.
 - Run `./scripts/guardrails.sh` before every commit.
 

@@ -3,16 +3,15 @@
 //! One classifier ([`FlowchartEditor::hit_canvas`]) decides what a press at a screen point
 //! does, so the cursor shown on hover always matches the action a click starts.
 
-use flow_core::{End, GridSlot, Side, StepKind, layout_flow};
+use flow_core::{End, Side, StepKind, layout_flow};
 use gpui::{CursorStyle, Pixels, Point as GpuiPoint};
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
 use super::super::state::EditorMode;
 use crate::canvas_geom::{
-    ColumnHeaderHit, autoconnect_geometry, autoconnect_menu_items, hit_column_header,
-    hit_connection_point, hit_grid_slot, hit_lane_header, hit_line, hit_line_endpoint, hit_step,
-    is_side_occupied,
+    autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
+    hit_lane_header, hit_line, hit_line_endpoint, hit_step, is_side_occupied,
 };
 use crate::paint::minimap_bounds;
 
@@ -27,11 +26,11 @@ pub(in crate::editor) struct HoverCursor(pub CursorStyle);
 #[derive(Debug, Clone)]
 pub(super) enum CanvasHit {
     Minimap,
-    ColumnHeader(ColumnHeaderHit),
     AutoConnectMenuItem {
         step_id: String,
         side: Side,
         kind: StepKind,
+        same_lane: bool,
     },
     AutoConnectArrow {
         step_id: String,
@@ -52,7 +51,6 @@ pub(super) enum CanvasHit {
         lane_id: String,
         index: usize,
     },
-    EmptyCell(GridSlot),
     Empty,
 }
 
@@ -66,11 +64,10 @@ impl CanvasHit {
             };
         }
         match self {
-            Self::Minimap | Self::Empty | Self::EmptyCell(_) => CursorStyle::Arrow,
-            Self::ColumnHeader(_)
-            | Self::AutoConnectMenuItem { .. }
-            | Self::AutoConnectArrow { .. }
-            | Self::Line(_) => CursorStyle::PointingHand,
+            Self::Minimap | Self::Empty => CursorStyle::Arrow,
+            Self::AutoConnectMenuItem { .. } | Self::AutoConnectArrow { .. } | Self::Line(_) => {
+                CursorStyle::PointingHand
+            }
             Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => CursorStyle::Crosshair,
             Self::Step(_) | Self::LaneHeader { .. } => CursorStyle::OpenHand,
         }
@@ -130,12 +127,7 @@ impl FlowchartEditor {
             return CanvasHit::Empty;
         }
 
-        // 1. Column header `+` (insert) and `x` (delete) controls.
-        if let Some(col_hit) = hit_column_header(flow, &layout, world_pt, self.show_grid()) {
-            return CanvasHit::ColumnHeader(col_hit);
-        }
-
-        // 2. AutoConnect mini menu and available-side arrows of the hovered step.
+        // 1. AutoConnect mini menu and available-side arrows of the hovered step.
         if let Some(hovered_id) = self.hover.step_id()
             && let Some(step_rect) = layout.step_rect(hovered_id)
         {
@@ -143,14 +135,16 @@ impl FlowchartEditor {
                 if is_side_occupied(flow, &layout, hovered_id, side) {
                     continue;
                 }
-                let geom = autoconnect_geometry(step_rect, side, zoom);
+                let has_same_lane = has_adjacent_lane(flow, hovered_id, side);
+                let geom = autoconnect_geometry(step_rect, side, has_same_lane, zoom);
                 if self.hover.arrow() == Some((hovered_id, side)) {
-                    for (kind, item_rect) in autoconnect_menu_items(geom, zoom) {
-                        if item_rect.contains(world_pt) {
+                    for item in autoconnect_menu_items(geom, zoom) {
+                        if item.rect.contains(world_pt) {
                             return CanvasHit::AutoConnectMenuItem {
                                 step_id: hovered_id.to_owned(),
                                 side,
-                                kind,
+                                kind: item.kind,
+                                same_lane: item.same_lane,
                             };
                         }
                     }
@@ -198,7 +192,7 @@ impl FlowchartEditor {
             }
         }
 
-        // 5-8. Shapes, connectors, swimlane headers, and empty grid cells.
+        // 4-6. Shapes, connectors, and swimlane headers.
         if let Some(step) = hit_step(flow, &layout, world_pt) {
             return CanvasHit::Step(step.id.clone());
         }
@@ -207,9 +201,6 @@ impl FlowchartEditor {
         }
         if let Some((lane_id, index)) = hit_lane_header(&layout, world_pt) {
             return CanvasHit::LaneHeader { lane_id, index };
-        }
-        if let Some(slot) = hit_grid_slot(flow, &layout, world_pt) {
-            return CanvasHit::EmptyCell(slot);
         }
         CanvasHit::Empty
     }

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use flow_core::{Rect, layout_flow, line_label_point, step_at_slot, step_toward};
+use flow_core::{Rect, StepKind, layout_flow, line_label_point, step_at_slot, step_toward};
 use gpui::{
     Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
     canvas, div, px, rgb,
@@ -12,6 +12,7 @@ use gpui_component::input::Textarea;
 use super::super::FlowchartEditor;
 use super::super::pointer::mode_cursor;
 use super::super::state::{EditorMode, InlineEditTarget};
+use crate::canvas_geom::GridDropTarget;
 use crate::paint::{CanvasPaintState, SlotDropPreview, paint_canvas};
 use crate::theme::{CARD, RADIUS_SM, RING, SPACE_1, shadow_popover};
 
@@ -25,7 +26,6 @@ impl FlowchartEditor {
         let camera = self.camera;
         let selection = self.selection.clone();
         let selected_lane = self.selected_lane.clone();
-        let cursor_slot = self.cursor_slot.clone();
         let editing_step = self.mode.editing_step_id().map(str::to_owned);
         let editing_lane = self.mode.editing_lane_id().map(str::to_owned);
         let hovered_step = self.hover.step_id().map(str::to_owned);
@@ -44,20 +44,17 @@ impl FlowchartEditor {
         let mut dragging_over_lane = false;
         match &self.mode {
             EditorMode::MovingSteps {
-                target_slot,
+                target,
                 moved: true,
                 ..
-            } => {
-                dragging_over_lane = true;
-                active_container_lanes.insert(target_slot.lane.clone());
             }
-            EditorMode::DraggingPaletteShape {
-                target_slot: Some(slot),
+            | EditorMode::DraggingPaletteShape {
+                target: Some(target),
                 dragged: true,
                 ..
             } => {
                 dragging_over_lane = true;
-                active_container_lanes.insert(slot.lane.clone());
+                active_container_lanes.insert(target.lane_id().to_owned());
             }
             _ => {
                 for step in &live.steps {
@@ -101,27 +98,48 @@ impl FlowchartEditor {
                 anchor_id,
                 step_ids,
                 start_slot,
-                target_slot,
+                target,
                 moved: true,
-            } if target_slot != start_slot => {
+            } if *target != GridDropTarget::Cell(start_slot.clone()) => {
+                let shape_kind = live
+                    .steps
+                    .iter()
+                    .find(|s| s.id == *anchor_id)
+                    .map_or(StepKind::Process, |s| s.kind);
                 let is_swap = step_ids.len() <= 1
-                    && step_at_slot(&live, target_slot).is_some_and(|other| other.id != *anchor_id);
+                    && matches!(
+                        target,
+                        GridDropTarget::Cell(slot)
+                            if step_at_slot(&live, slot).is_some_and(|other| other.id != *anchor_id)
+                    );
                 Some(SlotDropPreview {
-                    slot: target_slot.clone(),
-                    kind: None,
+                    target: target.clone(),
+                    shape_kind,
                     is_swap,
                 })
             }
             EditorMode::DraggingPaletteShape {
                 kind,
-                target_slot: Some(slot),
+                target: Some(target),
                 dragged: true,
                 ..
-            } => Some(SlotDropPreview {
-                slot: slot.clone(),
-                kind: Some(*kind),
-                is_swap: false,
-            }),
+            } => {
+                let effective = match target {
+                    GridDropTarget::Cell(slot) if step_at_slot(&live, slot).is_some() => {
+                        GridDropTarget::InsertColumn {
+                            lane: slot.lane.clone(),
+                            track: slot.track,
+                            col: slot.col,
+                        }
+                    }
+                    other => other.clone(),
+                };
+                Some(SlotDropPreview {
+                    target: effective,
+                    shape_kind: *kind,
+                    is_swap: false,
+                })
+            }
             _ => None,
         };
 
@@ -213,7 +231,6 @@ impl FlowchartEditor {
                             camera,
                             selection: &selection,
                             selected_lane: selected_lane.as_deref(),
-                            cursor_slot: cursor_slot.as_ref(),
                             active_container_lanes: &active_container_lanes,
                             dragging_over_lane,
                             lane_insert_index,

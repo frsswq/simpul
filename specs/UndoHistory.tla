@@ -135,15 +135,26 @@ TypeOK ==
 BoundedPast ==
     Len(past) <= MaxDepth
 
+TotalDepthBound ==
+    Len(past) + Len(future) <= MaxDepth
+
 NoAdjacentDuplicatePast ==
-    Len(past) > 0 => past[Len(past)] /= present
+    /\ (Len(past) > 0 => past[Len(past)] /= present)
+    /\ \A i \in 1..Len(past) : (i < Len(past) => past[i] /= past[i + 1])
 
 NoAdjacentDuplicateFuture ==
-    Len(future) > 0 => future[Len(future)] /= present
+    /\ (Len(future) > 0 => future[Len(future)] /= present)
+    /\ \A i \in 1..Len(future) : (i < Len(future) => future[i] /= future[i + 1])
 
 UndoRedoAlwaysChangesPresent ==
     ~lastOpNoOp
 
 CoalesceRequiresNonEmptyPast ==
     lastGroup /= None => Len(past) > 0
+
+CoalesceImpliesEmptyFuture ==
+    lastGroup /= None => Len(future) = 0
+
+CoalesceTimeOrdered ==
+    lastGroup /= None => lastTime <= time
 ====

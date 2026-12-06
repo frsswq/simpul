@@ -1,44 +1,23 @@
 //! Explicit finite state machines for strict-grid editor interaction, `AutoConnect` hover,
-//! and async file open.
+//! and async file open/save.
 //!
 //! All transitions here are pure and independent of GPUI so their invariants match
-//! `specs/EditorStateMachine.tla` directly.
+//! `specs/EditorStateMachine.tla` and `specs/DocumentIo.tla` directly.
+
+mod io_machine;
+mod verify;
 
 use std::collections::HashSet;
 
 use flow_core::{End, Flow, GridSlot, Point, Side, StepKind};
-use simpul_kernel::{Effects, Seq, Slot, Token};
+use simpul_kernel::{Effects, Seq, Token};
 
-/// Static typed slot for per-window UI chrome and panel visibility state.
-pub(super) static CHROME_SLOT: Slot<ChromeState> = Slot::new();
-
-/// Decoupled UI chrome state stored in `FlowchartEditor`'s [`simpul_kernel::StateSlots`].
-#[derive(Debug, Clone)]
-pub(super) struct ChromeState {
-    pub show_minimap: bool,
-    pub show_grid: bool,
-    pub toolbar_menu: ToolbarMenu,
-    pub shapes_pane: PaneVisibility,
-    pub properties_pane: PaneVisibility,
-    pub status: Option<StatusMessage>,
-}
-
-impl Default for ChromeState {
-    fn default() -> Self {
-        Self {
-            show_minimap: false,
-            show_grid: true,
-            toolbar_menu: ToolbarMenu::Closed,
-            shapes_pane: PaneVisibility::Collapsed,
-            properties_pane: PaneVisibility::Collapsed,
-            status: Some(StatusMessage {
-                text: "Click any grid cell or press Enter, D, Y/N, Shift+Arrows, or C to build."
-                    .to_owned(),
-                is_error: false,
-            }),
-        }
-    }
-}
+pub(super) use self::io_machine::{
+    CHROME_SLOT, ChromeState, OpenEffect, OpenEvent, OpenFileState, PaneVisibility, SaveEffect,
+    SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
+};
+pub use self::verify::verify_desktop_state_machines;
+use crate::canvas_geom::GridDropTarget;
 
 /// Target entity currently being edited inline on the canvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,12 +41,12 @@ pub(super) enum EditorMode {
     Panning {
         last_screen: Point,
     },
-    /// Dragging one or more selected steps to a discrete target grid slot (swaps on single-step drop).
+    /// Dragging one or more selected steps to a spatial grid drop target (cell, new column, or new row).
     MovingSteps {
         anchor_id: String,
         step_ids: HashSet<String>,
         start_slot: GridSlot,
-        target_slot: GridSlot,
+        target: GridDropTarget,
         moved: bool,
     },
     ReorderingLane {
@@ -100,7 +79,7 @@ pub(super) enum EditorMode {
     DraggingPaletteShape {
         kind: StepKind,
         start_screen: Point,
-        target_slot: Option<GridSlot>,
+        target: Option<GridDropTarget>,
         cursor_world: Option<Point>,
         dragged: bool,
     },
@@ -164,6 +143,7 @@ impl EditorMode {
     /// no longer exists.
     pub(super) fn reconcile(
         &mut self,
+        flow: &Flow,
         valid_lanes: &HashSet<&str>,
         valid_steps: &HashSet<&str>,
         valid_lines: &HashSet<&str>,
@@ -172,9 +152,17 @@ impl EditorMode {
             Self::Idle
             | Self::Panning { .. }
             | Self::MarqueeSelect { .. }
-            | Self::DraggingPaletteShape { .. }
             | Self::DraggingPaletteLane { .. }
             | Self::DraggingMinimap => true,
+            Self::DraggingPaletteShape { target, .. } => {
+                if target
+                    .as_ref()
+                    .is_some_and(|t| !valid_lanes.contains(t.lane_id()))
+                {
+                    *target = None;
+                }
+                true
+            }
             Self::InlineEditing { target } => match target {
                 InlineEditTarget::Step(step_id) => valid_steps.contains(step_id.as_str()),
                 InlineEditTarget::Lane(lane_id) => valid_lanes.contains(lane_id.as_str()),
@@ -185,22 +173,35 @@ impl EditorMode {
                 anchor_id,
                 step_ids,
                 start_slot,
-                target_slot,
+                target,
                 ..
             } => {
-                valid_steps.contains(anchor_id.as_str())
+                !step_ids.is_empty()
+                    && step_ids.contains(anchor_id.as_str())
+                    && valid_steps.contains(anchor_id.as_str())
                     && step_ids.iter().all(|id| valid_steps.contains(id.as_str()))
                     && valid_lanes.contains(start_slot.lane.as_str())
-                    && valid_lanes.contains(target_slot.lane.as_str())
+                    && valid_lanes.contains(target.lane_id())
             }
             Self::ConnectingLine { from_step, .. } | Self::ConnectingFromStep { from_step } => {
                 valid_steps.contains(from_step.as_str())
             }
             Self::ReconnectingLine {
-                line_id, fixed_end, ..
+                line_id,
+                moving_from,
+                fixed_end,
+                ..
             } => {
                 valid_lines.contains(line_id.as_str())
                     && valid_steps.contains(fixed_end.step.as_str())
+                    && flow.lines.iter().any(|l| {
+                        l.id == *line_id
+                            && if *moving_from {
+                                l.to.step == fixed_end.step
+                            } else {
+                                l.from.step == fixed_end.step
+                            }
+                    })
             }
         };
 
@@ -350,142 +351,11 @@ impl HoverState {
     }
 }
 
-/// Async file-open state machine that guards against stale completions overwriting newer edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum OpenFileState {
-    #[default]
-    Idle,
-    Pending {
-        request_id: Token,
-        doc_gen: u64,
-    },
-}
-
-/// Input events for [`OpenFileState::step`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OpenEvent {
-    Begin {
-        doc_gen: u64,
-    },
-    Loaded {
-        request_id: Token,
-        current_doc_gen: u64,
-    },
-    Cancelled {
-        request_id: Token,
-    },
-    Failed {
-        request_id: Token,
-    },
-}
-
-/// Effects emitted by [`OpenFileState::step`] for the UI host to carry out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OpenEffect {
-    PromptForPath(Token),
-    AcceptLoaded,
-    NotifyStaleDoc,
-    SurfaceFailure,
-}
-
-impl OpenFileState {
-    /// Pure transition for async file-open requests fenced by monotonic [`Token`]s.
-    pub(super) fn step(&mut self, seq: &mut Seq, event: OpenEvent) -> Effects<OpenEffect> {
-        match event {
-            OpenEvent::Begin { doc_gen } => {
-                let request_id = seq.issue();
-                *self = Self::Pending {
-                    request_id,
-                    doc_gen,
-                };
-                Effects::one(OpenEffect::PromptForPath(request_id))
-            }
-            OpenEvent::Loaded {
-                request_id,
-                current_doc_gen,
-            } => match *self {
-                Self::Pending {
-                    request_id: active_id,
-                    doc_gen: expected_gen,
-                } if active_id == request_id => {
-                    *self = Self::Idle;
-                    if expected_gen == current_doc_gen {
-                        Effects::one(OpenEffect::AcceptLoaded)
-                    } else {
-                        Effects::one(OpenEffect::NotifyStaleDoc)
-                    }
-                }
-                Self::Idle | Self::Pending { .. } => Effects::none(),
-            },
-            OpenEvent::Cancelled { request_id } => {
-                if matches!(*self, Self::Pending { request_id: active_id, .. } if active_id == request_id)
-                {
-                    *self = Self::Idle;
-                }
-                Effects::none()
-            }
-            OpenEvent::Failed { request_id } => {
-                if matches!(*self, Self::Pending { request_id: active_id, .. } if active_id == request_id)
-                {
-                    *self = Self::Idle;
-                    Effects::one(OpenEffect::SurfaceFailure)
-                } else {
-                    Effects::none()
-                }
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct StatusMessage {
-    pub text: String,
-    pub is_error: bool,
-}
-
-/// Explicit state of the top toolbar dropdown menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum ToolbarMenu {
-    #[default]
-    Closed,
-    Export,
-}
-
-impl ToolbarMenu {
-    pub(super) fn toggle_export(&mut self) {
-        *self = match *self {
-            Self::Closed => Self::Export,
-            Self::Export => Self::Closed,
-        };
-    }
-}
-
-/// Explicit visibility state for collapsible Visio side panes (Shapes / Properties).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PaneVisibility {
-    Expanded,
-    Collapsed,
-}
-
-impl PaneVisibility {
-    pub(super) const fn is_expanded(self) -> bool {
-        matches!(self, Self::Expanded)
-    }
-
-    pub(super) fn toggle(&mut self) {
-        *self = match *self {
-            Self::Expanded => Self::Collapsed,
-            Self::Collapsed => Self::Expanded,
-        };
-    }
-}
-
 /// Verify the editor state-machine invariants modeled in `specs/EditorStateMachine.tla`.
 pub(super) fn check_editor_invariants(
     flow: &Flow,
     selection: &HashSet<String>,
     selected_lane: Option<&str>,
-    cursor_slot: Option<&GridSlot>,
     mode: &EditorMode,
     hover: &HoverState,
 ) -> Result<(), String> {
@@ -507,15 +377,6 @@ pub(super) fn check_editor_invariants(
         }
     }
 
-    if let Some(slot) = cursor_slot
-        && !valid_lanes.contains(slot.lane.as_str())
-    {
-        return Err(format!(
-            "CursorSlotValidLane violated: cursor lane \"{}\" missing from flow",
-            slot.lane
-        ));
-    }
-
     for id in selection {
         if !valid_steps.contains(id.as_str()) && !valid_lines.contains(id.as_str()) {
             return Err(format!(
@@ -528,9 +389,18 @@ pub(super) fn check_editor_invariants(
         EditorMode::Idle
         | EditorMode::Panning { .. }
         | EditorMode::MarqueeSelect { .. }
-        | EditorMode::DraggingPaletteShape { .. }
         | EditorMode::DraggingPaletteLane { .. }
         | EditorMode::DraggingMinimap => {}
+        EditorMode::DraggingPaletteShape { target, .. } => {
+            if let Some(drop_target) = target
+                && !valid_lanes.contains(drop_target.lane_id())
+            {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: palette drop target references missing lane \"{}\"",
+                    drop_target.lane_id()
+                ));
+            }
+        }
         EditorMode::InlineEditing { target } => match target {
             InlineEditTarget::Step(step_id) => {
                 if !valid_steps.contains(step_id.as_str()) {
@@ -565,9 +435,14 @@ pub(super) fn check_editor_invariants(
             anchor_id,
             step_ids,
             start_slot,
-            target_slot,
+            target,
             ..
         } => {
+            if step_ids.is_empty() || !step_ids.contains(anchor_id.as_str()) {
+                return Err(format!(
+                    "MovingStepsValidAnchor violated: anchor \"{anchor_id}\" not in non-empty moved step set"
+                ));
+            }
             if !valid_steps.contains(anchor_id.as_str()) {
                 return Err(format!(
                     "ModeTargetExistsInFlow violated: anchor step \"{anchor_id}\" missing from flow"
@@ -581,10 +456,10 @@ pub(super) fn check_editor_invariants(
                 }
             }
             if !valid_lanes.contains(start_slot.lane.as_str())
-                || !valid_lanes.contains(target_slot.lane.as_str())
+                || !valid_lanes.contains(target.lane_id())
             {
                 return Err(
-                    "ModeTargetExistsInFlow violated: moving step slot references missing lane"
+                    "ModeTargetExistsInFlow violated: moving step target references missing lane"
                         .to_owned(),
                 );
             }
@@ -598,7 +473,10 @@ pub(super) fn check_editor_invariants(
             }
         }
         EditorMode::ReconnectingLine {
-            line_id, fixed_end, ..
+            line_id,
+            moving_from,
+            fixed_end,
+            ..
         } => {
             if !valid_lines.contains(line_id.as_str()) {
                 return Err(format!(
@@ -611,7 +489,30 @@ pub(super) fn check_editor_invariants(
                     fixed_end.step
                 ));
             }
+            let endpoint_matches = flow.lines.iter().any(|l| {
+                l.id == *line_id
+                    && if *moving_from {
+                        l.to.step == fixed_end.step
+                    } else {
+                        l.from.step == fixed_end.step
+                    }
+            });
+            if !endpoint_matches {
+                return Err(format!(
+                    "ReconnectingLineValidEndpoint violated: fixed step \"{}\" is not the matching endpoint of line \"{line_id}\"",
+                    fixed_end.step
+                ));
+            }
         }
+    }
+
+    if (mode.is_editing() || matches!(mode, EditorMode::ConnectingFromStep { .. }))
+        && *hover != HoverState::Hidden
+    {
+        return Err(
+            "HoverHiddenDuringExclusiveModes violated: hover must be hidden during inline editing or keyboard connect"
+                .to_owned(),
+        );
     }
 
     if let Some(step_id) = hover.step_id()
@@ -630,14 +531,13 @@ pub(super) fn check_editor_invariants(
     Ok(())
 }
 
-/// Reconcile selection, lane selection, grid cursor, editor mode, and hover state against `Flow`.
+/// Reconcile selection, lane selection, editor mode, and hover state against `Flow`.
 ///
 /// Returns `true` if `InlineEditing` was cancelled because its target was removed.
 pub(super) fn reconcile_editor_state(
     flow: &Flow,
     selection: &mut HashSet<String>,
     selected_lane: &mut Option<String>,
-    cursor_slot: &mut Option<GridSlot>,
     mode: &mut EditorMode,
     hover: &mut HoverState,
 ) -> bool {
@@ -651,34 +551,14 @@ pub(super) fn reconcile_editor_state(
     {
         *selected_lane = None;
     }
-    if let Some(slot) = cursor_slot.as_ref()
-        && !valid_lanes.contains(slot.lane.as_str())
-    {
-        *cursor_slot = None;
-    }
     let was_editing = mode.is_editing();
-    let mode_reset = mode.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    let mode_reset = mode.reconcile(flow, &valid_lanes, &valid_steps, &valid_lines);
     hover.reconcile(&valid_steps);
 
     debug_assert!(
-        check_editor_invariants(
-            flow,
-            selection,
-            selected_lane.as_deref(),
-            cursor_slot.as_ref(),
-            mode,
-            hover,
-        )
-        .is_ok(),
+        check_editor_invariants(flow, selection, selected_lane.as_deref(), mode, hover).is_ok(),
         "Editor state invariant violated after reconcile: {:?}",
-        check_editor_invariants(
-            flow,
-            selection,
-            selected_lane.as_deref(),
-            cursor_slot.as_ref(),
-            mode,
-            hover,
-        )
+        check_editor_invariants(flow, selection, selected_lane.as_deref(), mode, hover)
     );
 
     was_editing && mode_reset

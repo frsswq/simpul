@@ -40,12 +40,13 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         match cell_role(cell) {
             Some("title") => {
                 chrome_ids.insert(cell.id.as_str());
+                let is_simpul = cell.object_attrs.contains_key("simpulTemplate");
                 if let Some(t) = cell.object_attrs.get("simpulTemplate")
                     && !t.is_empty()
                 {
                     template_id.clone_from(t);
                 }
-                if !cell.value.is_empty() {
+                if !cell.value.is_empty() || is_simpul {
                     fields.insert("title".to_owned(), cell.value.clone());
                 }
                 for (k, v) in &cell.object_attrs {
@@ -56,7 +57,8 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             }
             Some("code") => {
                 chrome_ids.insert(cell.id.as_str());
-                if !cell.value.is_empty() {
+                let is_simpul = cell.style.get("simpulRole").map(String::as_str) == Some("code");
+                if !cell.value.is_empty() || is_simpul {
                     fields.insert("code".to_owned(), cell.value.clone());
                 }
             }
@@ -403,7 +405,8 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
 
     let steps = quantize_steps_to_grid(&lanes, raw_steps);
 
-    let mut used_line_ids: HashSet<String> = HashSet::new();
+    // Reserve step IDs so imported line IDs stay disjoint (`DisjointStepLineIds`).
+    let mut used_line_ids: HashSet<String> = used_step_ids;
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut lines: Vec<Line> = Vec::new();
 

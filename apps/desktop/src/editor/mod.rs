@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, Flow, GridSlot, History, StepKind, rename_lane, sample_flow,
-    set_document, set_field, set_label, update_step_number, update_step_text,
+    DEFAULT_COALESCE_WINDOW, Flow, History, StepKind, rename_lane, sample_flow, set_document,
+    set_field, set_label, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -33,9 +33,10 @@ pub use self::actions::{
     ExportPng, ExportVsdx, NewFlow, OpenFlow, Redo, RenumberSteps, SaveFlow, ToggleMinimap, Undo,
     ZoomFit, ZoomIn, ZoomOut,
 };
+pub use self::state::verify_desktop_state_machines;
 use self::state::{
-    CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, StatusMessage,
-    ToolbarMenu, reconcile_editor_state,
+    CHROME_SLOT, ChromeState, EditorMode, HoverState, OpenFileState, PaneVisibility, SaveFileState,
+    StatusMessage, ToolbarMenu, reconcile_editor_state,
 };
 use crate::camera::Camera;
 
@@ -44,7 +45,6 @@ pub struct FlowchartEditor {
     doc_gen: u64,
     selection: HashSet<String>,
     selected_lane: Option<String>,
-    cursor_slot: Option<GridSlot>,
     quick_kind: StepKind,
     camera: Camera,
     canvas_bounds: Bounds<Pixels>,
@@ -57,6 +57,8 @@ pub struct FlowchartEditor {
     hover_seq: Seq,
     open_state: OpenFileState,
     open_seq: Seq,
+    save_state: SaveFileState,
+    save_seq: Seq,
     focus_handle: FocusHandle,
 
     // In-place step text editing widget
@@ -224,7 +226,6 @@ impl FlowchartEditor {
             doc_gen: 0,
             selection: HashSet::new(),
             selected_lane: None,
-            cursor_slot: None,
             quick_kind: StepKind::Process,
             camera: Camera::default(),
             canvas_bounds: Bounds::default(),
@@ -237,6 +238,8 @@ impl FlowchartEditor {
             hover_seq: Seq::default(),
             open_state: OpenFileState::Idle,
             open_seq: Seq::default(),
+            save_state: SaveFileState::Idle,
+            save_seq: Seq::default(),
             focus_handle,
             inline_editor,
             title_input,
@@ -270,7 +273,7 @@ impl FlowchartEditor {
     fn show_grid(&self) -> bool {
         self.slots
             .get(&CHROME_SLOT)
-            .is_none_or(|chrome| chrome.show_grid)
+            .is_some_and(|chrome| chrome.show_grid)
     }
 
     fn toolbar_menu(&self) -> ToolbarMenu {
@@ -322,7 +325,6 @@ impl FlowchartEditor {
             flow,
             &mut self.selection,
             &mut self.selected_lane,
-            &mut self.cursor_slot,
             &mut self.mode,
             &mut self.hover,
         );

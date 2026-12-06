@@ -19,8 +19,10 @@ use super::{
 };
 use crate::camera::Camera;
 use crate::canvas_geom::{
-    AutoConnectGeometry, autoconnect_geometry, autoconnect_menu_items, is_side_occupied,
+    AutoConnectGeometry, autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane,
+    is_side_occupied,
 };
+use crate::theme::{MUTED_FOREGROUND, UI_FONT_FAMILY};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StepPaintFlags {
@@ -321,7 +323,9 @@ fn paint_document_shape(viewport: Bounds<Pixels>, camera: Camera, doc: Rect, win
     }
 }
 
-/// Paint Visio `AutoConnect` hover arrows around `step` on available sides, plus the 4-shape mini menu on `active_side`.
+/// Paint Visio `AutoConnect` hover arrows around `step` on available sides, plus the floating
+/// shape mini menu on `active_side` (including a `Same lane` row on Top/Bottom when an adjacent lane exists).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_autoconnect(
     viewport: Bounds<Pixels>,
     camera: Camera,
@@ -331,12 +335,14 @@ pub(super) fn paint_autoconnect(
     step_rect: Rect,
     active_side: Option<Side>,
     window: &mut Window,
+    cx: &mut App,
 ) {
     for side in Side::ALL {
         if is_side_occupied(flow, layout, &step.id, side) {
             continue;
         }
-        let geom = autoconnect_geometry(step_rect, side, camera.zoom);
+        let two_rows = has_adjacent_lane(flow, &step.id, side);
+        let geom = autoconnect_geometry(step_rect, side, two_rows, camera.zoom);
         let arrow_bounds = rect_to_screen(viewport, camera, geom.arrow_rect);
         let x = arrow_bounds.origin.x;
         let y = arrow_bounds.origin.y;
@@ -378,7 +384,7 @@ pub(super) fn paint_autoconnect(
         }
 
         if active_side == Some(side) {
-            paint_autoconnect_menu(viewport, camera, geom, window);
+            paint_autoconnect_menu(viewport, camera, geom, window, cx);
         }
     }
 }
@@ -388,6 +394,7 @@ fn paint_autoconnect_menu(
     camera: Camera,
     geom: AutoConnectGeometry,
     window: &mut Window,
+    cx: &mut App,
 ) {
     let menu_bounds = rect_to_screen(viewport, camera, geom.menu_rect);
     window.paint_quad(quad(
@@ -399,8 +406,56 @@ fn paint_autoconnect_menu(
         BorderStyle::Solid,
     ));
 
-    for (kind, item_world) in autoconnect_menu_items(geom, camera.zoom) {
-        let item_bounds = rect_to_screen(viewport, camera, item_world);
+    if geom.has_same_lane_row {
+        let inv = (1.0 / camera.zoom).clamp(0.4, 2.5);
+        let pad = 4.0 * inv;
+        let label_h = 13.0 * inv;
+        let item_size = 26.0 * inv;
+        let row_gap = 4.0 * inv;
+        let adj_label = if geom.side == Side::Top {
+            "Prev lane"
+        } else {
+            "Next lane"
+        };
+        let label_font = (9.5_f64).clamp(8.0, 11.0) as f32;
+        let top_label_rect = Rect::new(
+            geom.menu_rect.x + pad,
+            geom.menu_rect.y + pad,
+            geom.menu_rect.width - pad * 2.0,
+            label_h,
+        );
+        paint_wrapped_text(
+            rect_to_screen(viewport, camera, top_label_rect),
+            adj_label,
+            UI_FONT_FAMILY,
+            label_font,
+            FontWeight::MEDIUM,
+            rgb(MUTED_FOREGROUND).into(),
+            TextAlign::Left,
+            window,
+            cx,
+        );
+        let bot_label_rect = Rect::new(
+            geom.menu_rect.x + pad,
+            geom.menu_rect.y + pad + label_h + item_size + row_gap,
+            geom.menu_rect.width - pad * 2.0,
+            label_h,
+        );
+        paint_wrapped_text(
+            rect_to_screen(viewport, camera, bot_label_rect),
+            "Same lane",
+            UI_FONT_FAMILY,
+            label_font,
+            FontWeight::MEDIUM,
+            rgb(MUTED_FOREGROUND).into(),
+            TextAlign::Left,
+            window,
+            cx,
+        );
+    }
+
+    for item in autoconnect_menu_items(geom, camera.zoom) {
+        let item_bounds = rect_to_screen(viewport, camera, item.rect);
         let pad = px(4.0);
         let icon_rect = Bounds::new(
             point(item_bounds.origin.x + pad, item_bounds.origin.y + pad),
@@ -409,7 +464,7 @@ fn paint_autoconnect_menu(
                 (item_bounds.size.height - pad * 2.0).max(px(4.0)),
             ),
         );
-        paint_mini_shape_icon(icon_rect, kind, window);
+        paint_mini_shape_icon(icon_rect, item.kind, window);
     }
 }
 

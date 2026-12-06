@@ -66,6 +66,7 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
     for shape in &resolved {
         if is_cff_container(shape) {
             chrome_sheets.insert(shape.raw.id);
+            let is_simpul = shape.raw.props.contains_key("SimpulTemplate");
             if let Some(id) = shape.raw.props.get("SimpulFlowId")
                 && !id.is_empty()
             {
@@ -82,7 +83,7 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
                 }
             }
             let title = extract_group_heading(shape.raw);
-            if !title.is_empty() {
+            if !title.is_empty() || is_simpul {
                 fields.insert("title".to_owned(), title);
             }
         } else if is_swimlane_list(shape) {
@@ -96,9 +97,7 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
             chrome_sheets.insert(shape.raw.id);
             if shape.raw.props.get("SimpulRole").map(String::as_str) == Some("code") {
                 let code_txt = clean_visio_text(&shape.raw.text);
-                if !code_txt.is_empty() {
-                    fields.insert("code".to_owned(), code_txt);
-                }
+                fields.insert("code".to_owned(), code_txt);
             }
         } else if is_swimlane(shape) {
             lane_sheets.push(shape);
@@ -367,7 +366,8 @@ fn build_flow_from_page(page: ParsedPage) -> Result<Flow, FlowError> {
 
     let steps = quantize_steps_to_grid(&lanes, raw_steps);
 
-    let mut used_line_ids: HashSet<String> = HashSet::new();
+    // Reserve step IDs so imported line IDs stay disjoint (`DisjointStepLineIds`).
+    let mut used_line_ids: HashSet<String> = used_step_ids;
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut lines: Vec<Line> = Vec::new();
 

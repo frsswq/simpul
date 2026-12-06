@@ -4,16 +4,15 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    GridSlot, Point, Rect, Side, StepKind, chain_step, compact_grid, connect_toward, frame_of,
-    layout_flow, new_flow, place_step, remove_items, remove_lane, rename_lane, renumber, set_label,
-    step_at_slot, step_toward, update_step_text,
+    Point, Rect, Side, StepKind, chain_step, chain_step_same_lane, compact_grid, connect_toward,
+    frame_of, new_flow, remove_items, remove_lane, rename_lane, renumber, set_label, step_toward,
+    update_step_text,
 };
 use gpui::{Context, KeyDownEvent, Window, actions};
 use simpul_kernel::{CommandRegistry, CommandSpec};
 
 use super::FlowchartEditor;
 use super::state::{EditorMode, HoverEvent, InlineEditTarget, ToolbarMenu};
-use crate::canvas_geom::visible_col_count;
 
 actions!(
     flowchart,
@@ -221,12 +220,7 @@ impl FlowchartEditor {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
         self.selection.clear();
         self.selected_lane = None;
-        let fresh = new_flow("sop");
-        self.cursor_slot = fresh
-            .lanes
-            .first()
-            .map(|lane| GridSlot::new(lane.id.clone(), 0, 0));
-        self.history.reset(fresh);
+        self.history.reset(new_flow("sop"));
         self.doc_gen = self.doc_gen.wrapping_add(1);
         self.current_file = None;
         self.needs_initial_fit = true;
@@ -359,7 +353,7 @@ impl FlowchartEditor {
         self.camera.fit_rect(
             vw,
             vh,
-            Rect::new(-24.0, -36.0, frame.width + 48.0, frame.height + 60.0),
+            Rect::new(-24.0, -24.0, frame.width + 48.0, frame.height + 48.0),
             36.0,
         );
     }
@@ -376,10 +370,28 @@ impl FlowchartEditor {
             return;
         }
         let mods = &event.keystroke.modifiers;
-        if mods.control || mods.platform || mods.alt {
+        if mods.control || mods.platform {
             return;
         }
         let key = event.keystroke.key.as_str();
+
+        // Alt + Up/Down on a selected step adds a new top or bottom row inside the same swimlane.
+        if mods.alt {
+            if self.mode.is_idle()
+                && matches!(key, "up" | "down")
+                && let Some(step_id) = self.single_selected_step_id()
+            {
+                self.chain_same_lane_and_edit(
+                    &step_id,
+                    key == "down",
+                    StepKind::Process,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
 
         if key == "space" {
             self.space_pan_held = true;
@@ -405,18 +417,16 @@ impl FlowchartEditor {
             return;
         }
 
-        // Arrow keys move the active grid cursor across cells (selecting any occupied step).
+        // Arrow keys navigate selection to the nearest shape in that direction.
         if matches!(key, "left" | "right" | "up" | "down") {
-            self.move_grid_cursor(key, window, cx);
+            self.navigate_step_selection(key, window, cx);
             return;
         }
 
-        // Enter / Tab: chain a new Process step to the right (or place on an empty cursor cell).
+        // Enter / Tab: chain a new Process step to the right, or edit selected lane/line.
         if matches!(key, "enter" | "tab") {
             if let Some(step_id) = self.single_selected_step_id() {
                 self.chain_and_edit(&step_id, Side::Right, StepKind::Process, None, window, cx);
-            } else if let Some(slot) = self.cursor_slot.clone() {
-                self.place_at_cursor_and_edit(slot, StepKind::Process, window, cx);
             } else if let Some(lane_id) = self.selected_lane.clone() {
                 self.begin_inline_lane_edit(&lane_id, window, cx);
             } else if let Some(line_id) = self.single_selected_line_id() {
@@ -477,109 +487,30 @@ impl FlowchartEditor {
             }),
             _ => None,
         };
-        if let Some(kind) = maybe_kind {
-            if let Some(step_id) = self.single_selected_step_id() {
-                self.chain_and_edit(&step_id, Side::Right, kind, None, window, cx);
-            } else if let Some(slot) = self.cursor_slot.clone() {
-                self.place_at_cursor_and_edit(slot, kind, window, cx);
-            }
+        if let Some(kind) = maybe_kind
+            && let Some(step_id) = self.single_selected_step_id()
+        {
+            self.chain_and_edit(&step_id, Side::Right, kind, None, window, cx);
         }
     }
 
-    fn move_grid_cursor(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let flow = self.flow();
-        if flow.lanes.is_empty() {
-            return;
-        }
-        let layout = layout_flow(flow);
-        let max_col = visible_col_count(&layout).saturating_sub(1);
-
-        let current = self
-            .cursor_slot
-            .clone()
-            .or_else(|| {
-                self.single_selected_step_id()
-                    .and_then(|id| flow.steps.iter().find(|s| s.id == id))
-                    .map(flow_core::Step::slot)
-            })
-            .unwrap_or_else(|| GridSlot::new(flow.lanes[0].id.clone(), 0, 0));
-
-        let lane_idx = flow
-            .lanes
-            .iter()
-            .position(|l| l.id == current.lane)
-            .unwrap_or(0);
-        let track_count = layout
-            .lanes
-            .get(lane_idx)
-            .map_or(1, |l| l.track_ys.len().max(1)) as u16;
-
-        let next = match dir {
-            "left" => GridSlot::new(current.lane, current.track, current.col.saturating_sub(1)),
-            "right" => GridSlot::new(
-                current.lane,
-                current.track,
-                current.col.saturating_add(1).min(max_col),
-            ),
-            "down" => {
-                if current.track + 1 < track_count {
-                    GridSlot::new(current.lane, current.track + 1, current.col)
-                } else if lane_idx + 1 < flow.lanes.len() {
-                    GridSlot::new(flow.lanes[lane_idx + 1].id.clone(), 0, current.col)
-                } else {
-                    current
-                }
-            }
-            "up" => {
-                if current.track > 0 {
-                    GridSlot::new(current.lane, current.track - 1, current.col)
-                } else if lane_idx > 0 {
-                    let prev_tracks = layout
-                        .lanes
-                        .get(lane_idx - 1)
-                        .map_or(1, |l| l.track_ys.len().max(1))
-                        as u16;
-                    GridSlot::new(
-                        flow.lanes[lane_idx - 1].id.clone(),
-                        prev_tracks.saturating_sub(1),
-                        current.col,
-                    )
-                } else {
-                    current
-                }
-            }
-            _ => current,
+    fn navigate_step_selection(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let side = match dir {
+            "left" => Side::Left,
+            "right" => Side::Right,
+            "up" => Side::Top,
+            "down" => Side::Bottom,
+            _ => return,
         };
-
-        let hit_step_id = step_at_slot(flow, &next).map(|step| step.id.clone());
-        self.selected_lane = None;
-        self.selection.clear();
-        if let Some(step_id) = hit_step_id {
-            self.selection.insert(step_id);
-        }
-        self.cursor_slot = Some(next);
-        self.sync_inspector_inputs(window, cx);
-        cx.notify();
-    }
-
-    fn place_at_cursor_and_edit(
-        &mut self,
-        slot: GridSlot,
-        kind: StepKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (next, maybe_id) = place_step(self.flow(), kind, slot.clone());
-        let Some(new_id) = maybe_id else {
-            return;
+        let next_id = if let Some(cur_id) = self.single_selected_step_id() {
+            step_toward(self.flow(), &cur_id, side).map(|s| s.id.clone())
+        } else {
+            self.flow().steps.first().map(|s| s.id.clone())
         };
-        if self.history.push(next) {
+        if let Some(step_id) = next_id {
             self.selected_lane = None;
-            self.selection = HashSet::from([new_id.clone()]);
-            self.cursor_slot = Some(slot);
-            self.reconcile_after_flow_change(Some(window), cx);
+            self.selection = HashSet::from([step_id]);
             self.sync_inspector_inputs(window, cx);
-            self.begin_inline_edit(&new_id, window, cx);
             cx.notify();
         }
     }
@@ -598,15 +529,33 @@ impl FlowchartEditor {
         let Some(new_id) = maybe_id else {
             return;
         };
-        let new_slot = next
-            .steps
-            .iter()
-            .find(|s| s.id == new_id)
-            .map(flow_core::Step::slot);
         if self.history.push(next) {
             self.selected_lane = None;
             self.selection = HashSet::from([new_id.clone()]);
-            self.cursor_slot = new_slot;
+            self.reconcile_after_flow_change(Some(window), cx);
+            self.sync_inspector_inputs(window, cx);
+            self.begin_inline_edit(&new_id, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn chain_same_lane_and_edit(
+        &mut self,
+        from_id: &str,
+        below: bool,
+        kind: StepKind,
+        label: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
+        let (next, maybe_id) = chain_step_same_lane(self.flow(), from_id, below, kind, label);
+        let Some(new_id) = maybe_id else {
+            return;
+        };
+        if self.history.push(next) {
+            self.selected_lane = None;
+            self.selection = HashSet::from([new_id.clone()]);
             self.reconcile_after_flow_change(Some(window), cx);
             self.sync_inspector_inputs(window, cx);
             self.begin_inline_edit(&new_id, window, cx);
@@ -626,10 +575,8 @@ impl FlowchartEditor {
             return;
         };
         let text = step.text.clone();
-        let slot = step.slot();
         self.selected_lane = None;
         self.selection = HashSet::from([step_id.to_owned()]);
-        self.cursor_slot = Some(slot);
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::Step(step_id.to_owned()),
         };
@@ -733,10 +680,16 @@ impl FlowchartEditor {
         from_id: &str,
         side: Side,
         explicit_kind: Option<StepKind>,
+        same_lane: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let _ = self.hover.step(&mut self.hover_seq, HoverEvent::Clear);
+        if same_lane && matches!(side, Side::Top | Side::Bottom) {
+            let kind = explicit_kind.unwrap_or(self.quick_kind);
+            self.chain_same_lane_and_edit(from_id, side == Side::Bottom, kind, None, window, cx);
+            return;
+        }
         if explicit_kind.is_none() && step_toward(self.flow(), from_id, side).is_some() {
             let (next, added_line) = connect_toward(self.flow(), from_id, side);
             if added_line.is_some() && self.history.push(next) {

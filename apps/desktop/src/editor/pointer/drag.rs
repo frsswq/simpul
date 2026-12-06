@@ -3,17 +3,18 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, End, Flow, Point, Rect, Side, add_line, end_point_rect, insert_column,
-    insert_lane_at, layout_flow, move_step_to_slot, move_steps_by_delta, nearest_side_rect,
-    orthogonal_path, place_step, reconnect_line, reorder_lane, step_at_slot,
+    ComputedLayout, End, Flow, Point, Rect, Side, add_line, end_point_rect, insert_lane_at,
+    layout_flow, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
+    move_steps_by_delta, nearest_side_rect, orthogonal_path, place_step, place_step_in_new_column,
+    place_step_in_new_track, reconnect_line, reorder_lane, step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window};
 
 use super::super::FlowchartEditor;
 use super::super::state::EditorMode;
 use crate::canvas_geom::{
-    autoconnect_geometry, hit_connection_point, hit_grid_slot, hit_step, is_side_occupied,
-    lane_insert_index_at, lane_reorder_target_index,
+    GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_connection_point, hit_drop_target,
+    hit_step, is_side_occupied, lane_insert_index_at, lane_reorder_target_index,
 };
 use crate::paint::ConnectionPreview;
 
@@ -50,15 +51,15 @@ impl FlowchartEditor {
             }
             EditorMode::MovingSteps {
                 start_slot,
-                target_slot,
+                target,
                 moved,
                 ..
             } => {
-                if let Some(slot) = hit_grid_slot(&flow_snapshot, &layout, world_pt) {
-                    if slot != *start_slot {
+                if let Some(next_target) = hit_drop_target(&flow_snapshot, &layout, world_pt) {
+                    if next_target != GridDropTarget::Cell(start_slot.clone()) {
                         *moved = true;
                     }
-                    *target_slot = slot;
+                    *target = next_target;
                     cx.notify();
                 }
             }
@@ -85,7 +86,7 @@ impl FlowchartEditor {
             }
             EditorMode::DraggingPaletteShape {
                 start_screen,
-                target_slot,
+                target,
                 cursor_world,
                 dragged,
                 ..
@@ -95,8 +96,8 @@ impl FlowchartEditor {
                     *dragged = true;
                 }
                 *cursor_world = in_canvas.then_some(world_pt);
-                *target_slot = if in_canvas {
-                    hit_grid_slot(&flow_snapshot, &layout, world_pt)
+                *target = if in_canvas {
+                    hit_drop_target(&flow_snapshot, &layout, world_pt)
                 } else {
                     None
                 };
@@ -165,18 +166,56 @@ impl FlowchartEditor {
                 anchor_id,
                 step_ids,
                 start_slot,
-                target_slot,
+                target,
                 moved,
             } => {
-                if moved && target_slot != start_slot {
+                if moved && target != GridDropTarget::Cell(start_slot.clone()) {
                     if step_ids.len() <= 1 {
-                        self.cursor_slot = Some(target_slot.clone());
-                        self.apply_edit_and_sync(
-                            |flow| move_step_to_slot(flow, &anchor_id, target_slot.clone()),
-                            window,
-                            cx,
-                        );
+                        match target {
+                            GridDropTarget::Cell(slot) => {
+                                self.apply_edit_and_sync(
+                                    |flow| move_step_to_slot(flow, &anchor_id, slot.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            GridDropTarget::InsertColumn { lane, track, col } => {
+                                self.apply_edit_and_sync(
+                                    |flow| {
+                                        move_step_to_new_column(flow, &anchor_id, &lane, track, col)
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            GridDropTarget::InsertTrack {
+                                lane,
+                                insert_track,
+                                col,
+                            } => {
+                                self.apply_edit_and_sync(
+                                    |flow| {
+                                        move_step_to_new_track(
+                                            flow,
+                                            &anchor_id,
+                                            &lane,
+                                            insert_track,
+                                            col,
+                                        )
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
                     } else {
+                        let (target_lane, target_col) = match &target {
+                            GridDropTarget::Cell(slot) => (slot.lane.as_str(), slot.col),
+                            GridDropTarget::InsertColumn { lane, col, .. }
+                            | GridDropTarget::InsertTrack { lane, col, .. } => {
+                                (lane.as_str(), *col)
+                            }
+                        };
                         let flow = self.flow();
                         let start_lane_idx = flow
                             .lanes
@@ -186,13 +225,12 @@ impl FlowchartEditor {
                         let target_lane_idx = flow
                             .lanes
                             .iter()
-                            .position(|l| l.id == target_slot.lane)
+                            .position(|l| l.id == target_lane)
                             .unwrap_or(0) as isize;
                         let d_lane = target_lane_idx - start_lane_idx;
                         let d_col =
-                            isize::try_from(i64::from(target_slot.col) - i64::from(start_slot.col))
+                            isize::try_from(i64::from(target_col) - i64::from(start_slot.col))
                                 .unwrap_or(0);
-                        self.cursor_slot = Some(target_slot);
                         self.apply_edit_and_sync(
                             |flow| move_steps_by_delta(flow, &step_ids, d_lane, d_col),
                             window,
@@ -286,7 +324,7 @@ impl FlowchartEditor {
             }
             EditorMode::DraggingPaletteShape {
                 kind,
-                target_slot,
+                target,
                 dragged,
                 ..
             } => {
@@ -303,30 +341,55 @@ impl FlowchartEditor {
                             if is_side_occupied(&flow, &layout, &hovered_id, side) {
                                 continue;
                             }
-                            let geom = autoconnect_geometry(step_rect, side, self.camera.zoom);
+                            let has_same_lane = has_adjacent_lane(&flow, &hovered_id, side);
+                            let geom = autoconnect_geometry(
+                                step_rect,
+                                side,
+                                has_same_lane,
+                                self.camera.zoom,
+                            );
                             if geom.bridge_rect.contains(world_pt) {
-                                self.trigger_autoconnect(&hovered_id, side, Some(kind), window, cx);
+                                self.trigger_autoconnect(
+                                    &hovered_id,
+                                    side,
+                                    Some(kind),
+                                    false,
+                                    window,
+                                    cx,
+                                );
                                 cx.notify();
                                 return;
                             }
                         }
                     }
-                    // Otherwise snap strictly into the target grid cell (inserting a column if occupied).
-                    if let Some(slot) =
-                        target_slot.or_else(|| hit_grid_slot(&flow, &layout, world_pt))
+                    // Otherwise drop directly into the spatial grid target (cell, new column, or new row).
+                    if let Some(drop_target) =
+                        target.or_else(|| hit_drop_target(&flow, &layout, world_pt))
                     {
-                        let base = if step_at_slot(&flow, &slot).is_some() {
-                            insert_column(&flow, slot.col)
-                        } else {
-                            flow
+                        let (next, added) = match drop_target {
+                            GridDropTarget::Cell(slot) => {
+                                if step_at_slot(&flow, &slot).is_some() {
+                                    place_step_in_new_column(
+                                        &flow, kind, &slot.lane, slot.track, slot.col,
+                                    )
+                                } else {
+                                    place_step(&flow, kind, slot)
+                                }
+                            }
+                            GridDropTarget::InsertColumn { lane, track, col } => {
+                                place_step_in_new_column(&flow, kind, &lane, track, col)
+                            }
+                            GridDropTarget::InsertTrack {
+                                lane,
+                                insert_track,
+                                col,
+                            } => place_step_in_new_track(&flow, kind, &lane, insert_track, col),
                         };
-                        let (next, added) = place_step(&base, kind, slot.clone());
                         if let Some(new_id) = added
                             && self.history.push(next)
                         {
                             self.selected_lane = None;
                             self.selection = HashSet::from([new_id.clone()]);
-                            self.cursor_slot = Some(slot);
                             self.reconcile_after_flow_change(Some(window), cx);
                             self.sync_inspector_inputs(window, cx);
                             self.begin_inline_edit(&new_id, window, cx);

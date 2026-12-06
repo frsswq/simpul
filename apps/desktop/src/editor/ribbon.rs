@@ -147,7 +147,7 @@ impl FlowchartEditor {
                     .child(toolbar_icon_btn(
                         "tb-grid",
                         ICON_GRID,
-                        "Toggle Grid Slots & Columns",
+                        "Toggle Alignment Guides",
                         true,
                         self.show_grid(),
                         cx.listener(|this, _, _, cx| {

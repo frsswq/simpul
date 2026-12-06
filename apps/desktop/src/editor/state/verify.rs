@@ -1,0 +1,456 @@
+//! Generative property checks for pure desktop editor state machines (`EditorMode`,
+//! `HoverState`, `OpenFileState`, `SaveFileState`, `reconcile_editor_state`) and `Camera`.
+//!
+//! Covers historical bugs H6, H7, H8 (`12d17ce`) and newly discovered counterexamples
+//! I-23 (`MovingStepsValidAnchor`), I-24 (`DraggingPaletteShapeValidTarget`),
+//! I-25 (`ReconnectingLineValidEndpoint`), I-26 (`SaveFileState` async fencing),
+//! I-27 (`HoverHiddenDuringExclusiveModes`), and I-28 (`Camera` NaN/finite invariants).
+
+use std::collections::HashSet;
+
+use flow_core::{
+    End, GridSlot, Point, Rect, Side, StepKind, add_line, layout_flow, new_flow, place_step,
+    reconnect_line, remove_items, remove_lane,
+};
+use simpul_kernel::{Seq, Token};
+
+use super::{
+    EditorMode, HoverEffect, HoverEvent, HoverState, InlineEditTarget, OpenEffect, OpenEvent,
+    OpenFileState, SaveEffect, SaveEvent, SaveFileState, check_editor_invariants,
+    reconcile_editor_state,
+};
+use crate::camera::{Camera, MAX_ZOOM, MIN_ZOOM};
+use crate::canvas_geom::{GridDropTarget, hit_drop_target};
+
+struct Rng(u64);
+
+impl Rng {
+    const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn usize(&mut self, bound: usize) -> usize {
+        if bound <= 1 {
+            0
+        } else {
+            (self.next_u64() as usize) % bound
+        }
+    }
+
+    fn bool(&mut self) -> bool {
+        (self.next_u64() & 1) == 1
+    }
+}
+
+fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
+    if cond { Ok(()) } else { Err(msg.into()) }
+}
+
+/// Historical Bug H7 (`12d17ce`): stale grace-hide timers must never hide active hover.
+fn prop_hover_fencing(rng: &mut Rng) -> Result<(), String> {
+    let steps = ["s1", "s2", "s3"];
+    for trial in 0..200 {
+        let mut hover = HoverState::Hidden;
+        let mut seq = Seq::default();
+        let mut pending: Vec<Token> = Vec::new();
+        let mut latest_tok: Option<Token> = None;
+
+        for step_idx in 0..40 {
+            let op = rng.usize(5);
+            match op {
+                0 => {
+                    let s = steps[rng.usize(steps.len())].to_owned();
+                    let _ = hover.step(&mut seq, HoverEvent::EnterStep(s));
+                }
+                1 => {
+                    let s = steps[rng.usize(steps.len())].to_owned();
+                    let side = Side::ALL[rng.usize(4)];
+                    let _ = hover.step(&mut seq, HoverEvent::EnterArrow { step_id: s, side });
+                }
+                2 => {
+                    let effects = hover.step(&mut seq, HoverEvent::PointerLeft);
+                    for eff in effects {
+                        if let HoverEffect::ScheduleGraceHide(tok) = eff {
+                            check(tok.get() > 0, "GraceHiding token must be non-zero")?;
+                            if let Some(prev) = latest_tok {
+                                check(tok > prev, "hover tokens must be strictly monotonic")?;
+                            }
+                            latest_tok = Some(tok);
+                            pending.push(tok);
+                        }
+                    }
+                }
+                3 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let tok = pending.swap_remove(idx);
+                    let was_active_grace =
+                        matches!(hover, HoverState::GraceHiding { token, .. } if token == tok);
+                    let was_non_hidden = hover != HoverState::Hidden;
+                    let _ = hover.step(&mut seq, HoverEvent::GraceExpired(tok));
+                    if was_active_grace {
+                        check(
+                            hover == HoverState::Hidden,
+                            format!(
+                                "trial {trial} step {step_idx}: active grace timer did not hide"
+                            ),
+                        )?;
+                    } else if was_non_hidden {
+                        check(
+                            hover != HoverState::Hidden,
+                            format!(
+                                "trial {trial} step {step_idx}: stale grace timer {tok:?} hid active hover!"
+                            ),
+                        )?;
+                    }
+                }
+                _ => {
+                    let _ = hover.step(&mut seq, HoverEvent::Clear);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Historical Bug H8 (`12d17ce`): stale async open completions must never overwrite newer docs.
+fn prop_open_file_fencing(rng: &mut Rng) -> Result<(), String> {
+    for trial in 0..200 {
+        let mut state = OpenFileState::Idle;
+        let mut seq = Seq::default();
+        let mut doc_gen = 0u64;
+        let mut latest_req: Option<Token> = None;
+        let mut pending: Vec<(Token, u64)> = Vec::new();
+
+        for step_idx in 0..40 {
+            match rng.usize(5) {
+                0 => {
+                    doc_gen += 1;
+                }
+                1 => {
+                    let effects = state.step(&mut seq, OpenEvent::Begin { doc_gen });
+                    for eff in effects {
+                        if let OpenEffect::PromptForPath(tok) = eff {
+                            latest_req = Some(tok);
+                            pending.push((tok, doc_gen));
+                        }
+                    }
+                }
+                2 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, captured_gen) = pending.swap_remove(idx);
+                    let effects = state.step(
+                        &mut seq,
+                        OpenEvent::Loaded {
+                            request_id: req,
+                            current_doc_gen: doc_gen,
+                        },
+                    );
+                    let accepted = effects
+                        .into_iter()
+                        .any(|e| matches!(e, OpenEffect::AcceptLoaded));
+                    if accepted {
+                        check(
+                            Some(req) == latest_req && captured_gen == doc_gen,
+                            format!(
+                                "trial {trial} step {step_idx}: stale async open accepted (req={req:?}, latest={latest_req:?}, gen={captured_gen} vs {doc_gen})"
+                            ),
+                        )?;
+                        doc_gen += 1;
+                    }
+                }
+                3 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, _) = pending.swap_remove(idx);
+                    let _ = state.step(&mut seq, OpenEvent::Cancelled { request_id: req });
+                }
+                _ if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, _) = pending.swap_remove(idx);
+                    let _ = state.step(&mut seq, OpenEvent::Failed { request_id: req });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Counterexample I-26 (`DocumentIo.tla`): stale async Save As must never hijack `current_file`.
+fn prop_save_file_fencing(rng: &mut Rng) -> Result<(), String> {
+    for trial in 0..200 {
+        let mut state = SaveFileState::Idle;
+        let mut seq = Seq::default();
+        let mut doc_id = 1u64;
+        let mut doc_gen = 0u64;
+        let mut current_file_doc: Option<u64> = None;
+        let mut latest_req: Option<Token> = None;
+        let mut pending: Vec<(Token, u64, u64)> = Vec::new();
+
+        for step_idx in 0..40 {
+            match rng.usize(5) {
+                0 => {
+                    // User edits current document.
+                    doc_gen += 1;
+                }
+                1 => {
+                    // User clicks New / Open -> new document identity.
+                    doc_id += 1;
+                    doc_gen += 1;
+                    current_file_doc = None;
+                }
+                2 => {
+                    let effects = state.step(&mut seq, SaveEvent::Begin { doc_gen });
+                    for eff in effects {
+                        if let SaveEffect::PromptForPath(tok) = eff {
+                            latest_req = Some(tok);
+                            pending.push((tok, doc_gen, doc_id));
+                        }
+                    }
+                }
+                3 if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, captured_gen, captured_doc) = pending.swap_remove(idx);
+                    let effects = state.step(
+                        &mut seq,
+                        SaveEvent::Saved {
+                            request_id: req,
+                            current_doc_gen: doc_gen,
+                        },
+                    );
+                    for eff in effects {
+                        if matches!(eff, SaveEffect::AttachCurrentFile) {
+                            check(
+                                Some(req) == latest_req
+                                    && captured_gen == doc_gen
+                                    && captured_doc == doc_id,
+                                format!(
+                                    "trial {trial} step {step_idx}: stale Save As hijacked current_file!"
+                                ),
+                            )?;
+                            current_file_doc = Some(captured_doc);
+                        }
+                    }
+                }
+                _ if !pending.is_empty() => {
+                    let idx = rng.usize(pending.len());
+                    let (req, _, _) = pending.swap_remove(idx);
+                    let _ = state.step(&mut seq, SaveEvent::Finished { request_id: req });
+                }
+                _ => {}
+            }
+            if let Some(owner) = current_file_doc {
+                check(
+                    owner == doc_id,
+                    format!("trial {trial} step {step_idx}: current_file owner mismatch"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Historical Bug H6 (`12d17ce`) + Counterexamples I-23, I-24, I-25, I-27:
+/// `reconcile_editor_state` always restores every invariant after any document mutation.
+fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
+    for trial in 0..150 {
+        let base = new_flow("sop");
+        let l0 = base.lanes[0].id.clone();
+        let l1 = base.lanes[1].id.clone();
+        let (f1, s1_opt) = place_step(&base, StepKind::Start, GridSlot::new(&l0, 0, 0));
+        let s1 = s1_opt.ok_or_else(|| "s1 place failed".to_owned())?;
+        let (f2, s2_opt) = place_step(&f1, StepKind::Process, GridSlot::new(&l1, 0, 1));
+        let s2 = s2_opt.ok_or_else(|| "s2 place failed".to_owned())?;
+        let (f3, s3_opt) = place_step(&f2, StepKind::End, GridSlot::new(&l1, 0, 2));
+        let s3 = s3_opt.ok_or_else(|| "s3 place failed".to_owned())?;
+        let (flow, e1_opt) = add_line(&f3, End::auto(&s1), End::auto(&s2));
+        let e1 = e1_opt.ok_or_else(|| "e1 add_line failed".to_owned())?;
+
+        let mut selection = HashSet::from([s1.clone(), e1.clone()]);
+        let mut selected_lane = rng.bool().then(|| l1.clone());
+        let mut hover = HoverState::OnStep {
+            step_id: s2.clone(),
+        };
+
+        // Test every tricky mode including our 3 newly discovered counterexamples:
+        // - MovingSteps with empty step_ids / missing anchor (I-23)
+        // - DraggingPaletteShape with target referencing lane l1 (I-24)
+        // - ReconnectingLine whose fixed endpoint gets invalidated by reconnect_line (I-25)
+        let mut mode = match trial % 6 {
+            0 => EditorMode::MovingSteps {
+                anchor_id: s1.clone(),
+                step_ids: HashSet::new(), // Counterexample I-23
+                start_slot: GridSlot::new(&l0, 0, 0),
+                target: GridDropTarget::Cell(GridSlot::new(&l1, 0, 1)),
+                moved: false,
+            },
+            1 => EditorMode::DraggingPaletteShape {
+                kind: StepKind::Process,
+                start_screen: Point::ZERO,
+                target: Some(GridDropTarget::Cell(GridSlot::new(&l1, 0, 1))), // Counterexample I-24
+                cursor_world: Some(Point::new(200.0, 200.0)),
+                dragged: true,
+            },
+            2 => EditorMode::ReconnectingLine {
+                line_id: e1.clone(),
+                moving_from: true,
+                fixed_end: End::auto(&s2), // Counterexample I-25 when e1 reconnects to s3
+                cursor_world: Point::new(250.0, 120.0),
+            },
+            3 => EditorMode::InlineEditing {
+                target: InlineEditTarget::Step(s2.clone()),
+            },
+            4 => EditorMode::ConnectingFromStep {
+                from_step: s2.clone(),
+            },
+            _ => EditorMode::ReorderingLane {
+                lane_id: l1.clone(),
+                start_world_y: 200.0,
+                target_index: 0,
+                moved: true,
+            },
+        };
+
+        // Exclusive modes start with hidden hover.
+        if mode.is_editing() || matches!(mode, EditorMode::ConnectingFromStep { .. }) {
+            hover = HoverState::Hidden;
+        }
+
+        // Apply a mutating document change.
+        let mutated = match rng.usize(4) {
+            0 => remove_lane(&flow, &l1),
+            1 => remove_items(&flow, &HashSet::from([s2.clone()])),
+            2 => reconnect_line(&flow, &e1, End::auto(&s1), End::auto(&s3)),
+            _ => remove_items(&flow, &HashSet::from([e1.clone()])),
+        };
+        mutated.check_invariants()?;
+
+        let _ = reconcile_editor_state(
+            &mutated,
+            &mut selection,
+            &mut selected_lane,
+            &mut mode,
+            &mut hover,
+        );
+        check_editor_invariants(
+            &mutated,
+            &selection,
+            selected_lane.as_deref(),
+            &mode,
+            &hover,
+        )
+        .map_err(|e| format!("trial {trial}: post-reconcile invariant failed: {e}"))?;
+
+        // Specifically verify DraggingPaletteShape cleared stale lane target if l1 was removed.
+        if !mutated.lanes.iter().any(|l| l.id == l1)
+            && let EditorMode::DraggingPaletteShape { target, .. } = &mode
+        {
+            check(
+                target.is_none(),
+                format!("trial {trial}: DraggingPaletteShape retained deleted lane target"),
+            )?;
+        }
+
+        // Verify hit_drop_target always returns a valid lane ID in the layout.
+        let layout = layout_flow(&mutated);
+        let probe = Point::new(
+            200.0 + (rng.usize(400) as f64),
+            80.0 + (rng.usize(250) as f64),
+        );
+        if let Some(drop_target) = hit_drop_target(&mutated, &layout, probe) {
+            check(
+                mutated.lanes.iter().any(|l| l.id == drop_target.lane_id()),
+                format!("trial {trial}: hit_drop_target returned unknown lane"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Counterexample I-28: `Camera` zoom/offset stay finite & clamped even under adversarial inputs,
+/// and world<->local transforms are exact inverses.
+fn prop_camera_invariants(rng: &mut Rng) -> Result<(), String> {
+    for trial in 0..150 {
+        let mut cam = Camera::default();
+        for _ in 0..20 {
+            let cursor = Point::new(rng.usize(1200) as f64, rng.usize(800) as f64);
+            match rng.usize(5) {
+                0 => {
+                    // Adversarial NaN / non-positive zoom factors must not poison camera.
+                    let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.5][rng.usize(5)];
+                    cam.zoom_at(cursor, bad);
+                }
+                1 => {
+                    let factor = if rng.bool() { 1.15 } else { 1.0 / 1.15 };
+                    let world_before = cam.local_to_world(cursor);
+                    cam.zoom_at(cursor, factor);
+                    let world_after = cam.local_to_world(cursor);
+                    check(
+                        world_before.distance(world_after) < 1e-6,
+                        format!("trial {trial}: zoom_at drifted anchor point"),
+                    )?;
+                }
+                2 => {
+                    let dx = if rng.usize(5) == 0 {
+                        f64::NAN
+                    } else {
+                        (rng.usize(200) as f64) - 100.0
+                    };
+                    let dy = (rng.usize(200) as f64) - 100.0;
+                    cam.pan(dx, dy);
+                }
+                3 => {
+                    let rect = if rng.usize(5) == 0 {
+                        Rect::new(f64::NAN, 0.0, 500.0, 300.0)
+                    } else {
+                        Rect::new(
+                            0.0,
+                            0.0,
+                            600.0 + (rng.usize(600) as f64),
+                            300.0 + (rng.usize(400) as f64),
+                        )
+                    };
+                    cam.fit_rect(1200.0, 800.0, rect, 24.0);
+                }
+                _ => {
+                    let p = Point::new(
+                        (rng.usize(2000) as f64) - 500.0,
+                        (rng.usize(1500) as f64) - 200.0,
+                    );
+                    let roundtrip = cam.local_to_world(cam.world_to_local(p));
+                    check(
+                        roundtrip.distance(p) < 1e-6,
+                        format!("trial {trial}: camera world<->local inverse drifted"),
+                    )?;
+                }
+            }
+            check(
+                cam.zoom.is_finite()
+                    && cam.zoom >= MIN_ZOOM
+                    && cam.zoom <= MAX_ZOOM
+                    && cam.offset.x.is_finite()
+                    && cam.offset.y.is_finite(),
+                format!("trial {trial}: camera invariants violated: {cam:?}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Run all pure desktop state-machine and camera property checks.
+pub fn verify_desktop_state_machines() -> Result<(), String> {
+    let mut rng = Rng::new(0xDE5C_0001_2026_1206);
+    prop_hover_fencing(&mut rng)?;
+    prop_open_file_fencing(&mut rng)?;
+    prop_save_file_fencing(&mut rng)?;
+    prop_reconcile_editor_invariants(&mut rng)?;
+    prop_camera_invariants(&mut rng)?;
+    Ok(())
+}

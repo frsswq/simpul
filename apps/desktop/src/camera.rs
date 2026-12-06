@@ -52,6 +52,13 @@ impl Camera {
 
     /// Zoom around a viewport-local anchor point so the world point under the cursor stays fixed.
     pub fn zoom_at(&mut self, cursor_local: Point, factor: f64) {
+        if !factor.is_finite()
+            || factor <= 0.0
+            || !cursor_local.x.is_finite()
+            || !cursor_local.y.is_finite()
+        {
+            return;
+        }
         let world_before = self.local_to_world(cursor_local);
         self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         self.offset = Point::new(
@@ -62,13 +69,27 @@ impl Camera {
 
     /// Pan the camera by a delta in screen pixels.
     pub fn pan(&mut self, dx: f64, dy: f64) {
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
         self.offset.x += dx;
         self.offset.y += dy;
     }
 
     /// Fit a world bounding box inside a viewport of size `(view_w, view_h)` with `padding`.
     pub fn fit_rect(&mut self, view_w: f64, view_h: f64, world: Rect, padding: f64) {
-        if view_w <= 1.0 || view_h <= 1.0 || world.width <= 1.0 || world.height <= 1.0 {
+        if !view_w.is_finite()
+            || !view_h.is_finite()
+            || !world.x.is_finite()
+            || !world.y.is_finite()
+            || !world.width.is_finite()
+            || !world.height.is_finite()
+            || !padding.is_finite()
+            || view_w <= 1.0
+            || view_h <= 1.0
+            || world.width <= 1.0
+            || world.height <= 1.0
+        {
             return;
         }
         let avail_w = (view_w - padding * 2.0).max(40.0);

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::edits::compact_lane_tracks;
 use crate::model::{DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 
@@ -124,7 +125,12 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
             let col = step.col.unwrap_or(0);
             let mut track = step.track.unwrap_or(0);
             while occupied.contains(&(lane.clone(), track, col)) {
-                track = track.saturating_add(1);
+                let Some(next_track) = track.checked_add(1) else {
+                    return Err(FlowError::Validation(format!(
+                        "steps[{index}] exhausted available tracks in lane \"{lane}\" col {col}"
+                    )));
+                };
+                track = next_track;
             }
             occupied.insert((lane.clone(), track, col));
 
@@ -156,6 +162,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 document_style,
             });
         }
+        compact_lane_tracks(&mut out);
         out
     } else {
         let mut raw = Vec::with_capacity(wire.steps.len());
@@ -171,7 +178,15 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
             let y = step.y.unwrap_or(0.0);
             let w = step.width.unwrap_or(def_w);
             let h = step.height.unwrap_or(def_h);
-            if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+            let center_x = x + w / 2.0;
+            let center_y = y + h / 2.0;
+            if !x.is_finite()
+                || !y.is_finite()
+                || !w.is_finite()
+                || !h.is_finite()
+                || !center_x.is_finite()
+                || !center_y.is_finite()
+            {
                 return Err(FlowError::Validation(format!(
                     "steps[{index}] has non-finite legacy coordinates"
                 )));
@@ -182,8 +197,8 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 kind: step.kind,
                 text: step.text,
                 lane: step.lane,
-                center_x: x + w / 2.0,
-                center_y: y + h / 2.0,
+                center_x,
+                center_y,
                 document: step.document,
                 document_style: step.document_style,
                 explicit_col: step.col,
@@ -201,6 +216,12 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         if !line_ids.insert(line.id.clone()) {
             return Err(FlowError::Validation(format!(
                 "{where_label} duplicates line id \"{}\"",
+                line.id
+            )));
+        }
+        if step_ids.contains(line.id.as_str()) {
+            return Err(FlowError::Validation(format!(
+                "{where_label} id \"{}\" collides with a step id",
                 line.id
             )));
         }

@@ -19,14 +19,14 @@ Do not write raw hex literals inside editor chrome modules.
 | `BACKGROUND` (`#F3F2F1`) | `FOREGROUND` (`#1F1E1D`) | Window chrome shell, ribbon strip, and bottom bars. |
 | `CARD` (`#FFFFFF`) | `CARD_FOREGROUND` (`#1F1E1D`) | Floating ribbon command card, active page tab, and inline editor. |
 | `SIDEBAR` (`#FAFAFA`) | `SIDEBAR_FOREGROUND`, `SIDEBAR_HEADER`, `SIDEBAR_BORDER` | Collapsible `Shapes` and `Properties` task panes. |
-| `PRIMARY` (`#2B579A`) | `PRIMARY_FOREGROUND` (`#FFFFFF`), `PRIMARY_HOVER` (`#22467E`) | Primary action (`Export .vsdx`), active tab underline, and pane titles. |
+| `PRIMARY` (`#2B579A`) | `PRIMARY_FOREGROUND` (`#FFFFFF`), `PRIMARY_HOVER` (`#22467E`) | Primary action (`Export`), active tab underline, and pane titles. |
 | `ACCENT` (`#E6F0FA`) | `ACCENT_FOREGROUND` (`#1D427A`), `ACCENT_BORDER` (`#9BC3E8`) | Selected tool, active stencil item, and active toggle buttons. |
 | `MUTED` (`#F3F2F1`) | `MUTED_FOREGROUND` (`#605E5C`), `DISABLED_FOREGROUND` (`#A19F9D`) | Subdued surfaces, group captions, field labels, and disabled commands. |
 | `HOVER` (`#EBE9E7`) | `FOREGROUND` | Neutral hover wash on ghost buttons and list items. |
 | `BORDER` (`#D2D0CE`) | `BORDER_SUBTLE` (`#E4E2E0`), `INPUT_BORDER` (`#C8C6C4`), `RING` (`#2B579A`) | Structural dividers, internal hairlines, input frames, and focus rings. |
 | `DESTRUCTIVE` (`#C42B1C`) | `CARD` | Error notices and validation feedback. |
 | `BRAND_NAVY` (`#1D3863`) | - | vector brand mark in the flowchart document template. |
-| `PASTEBOARD` (`#E6E6E6`) | `PAGE_BORDER`, `GRID_MAJOR` | Canvas pasteboard, elevated diagram sheet, and strict grid slot outlines. |
+| `PASTEBOARD` (`#E6E6E6`) | `PAGE_BORDER`, `GRID_MAJOR` | Canvas pasteboard, elevated diagram sheet, and optional alignment guides. |
 
 ## 2. Single-Root Derived Radius Scale
 
@@ -86,7 +86,7 @@ Keep the window structure fixed to five clear regions:
 1. **Unified Top Toolbar (`TOOLBAR_HEIGHT` = 44 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Grid`, `Compact Grid`), `Properties` pane toggle, and a primary `Export` dropdown menu (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `PNG .png`).
    The native window titlebar displays `<Document Name> - Simpul`.
 2. **Collapsible `Shapes` Stencil Pane (`SHAPES_RAIL_WIDTH` = 48 px default / `SHAPES_PANE_WIDTH` = 216 px expanded):** Opens collapsed by default as a slim Visio-style icon rail with an expand chevron and directly draggable icons for the four flowchart shapes (`Process`, `Decision`, `Subprocess`, `Start/End`) plus `Swimlane`, and expands to a labeled 2-column stencil grid when needed.
-3. **Strict Grid Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with swimlane-column cell slots and interactive column headers (`+` insert, `×` delete) when Grid is enabled, active cell cursor for keyboard authoring, and floating Pan & Zoom minimap when enabled.
+3. **Strict Grid Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with clean swimlanes, optional faint alignment guides when toggled, live spatial drop guides while dragging a shape (column insertion bars, same-lane top/bottom/between row insertion bars, and swap indicators), 2-row Top/Bottom `AutoConnect` menus for adjacent-lane or same-lane chaining, and floating Pan & Zoom minimap when enabled.
 4. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, showing read-only grid slot coordinates (`Col N · Row M`), `Change Shape` 4-icon strip, `Single` / `Multiple` document callout toggle, quick `Yes` / `No` connector labels, optional `Start Side` / `End Side` port overrides (`Auto`, `T`, `R`, `B`, `L`), and Swimlane reorder/delete/insert controls.
 5. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
 
@@ -98,10 +98,10 @@ Thus, the cursor and the click result always agree.
 
 | Target or interaction | Cursor |
 | --- | --- |
-| Empty grid cell, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
+| Empty canvas, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
 | Unselected or selected shape body, and swimlane header | Open hand (closed hand during slot move or lane reorder) |
 | Connection point, connector end handle, keyboard connect mode (`C`), and connector drawing or gluing | Crosshair |
-| Column header buttons (`+` / `×`), `AutoConnect` arrow, `AutoConnect` mini-menu shape, and connector line | Pointing hand |
+| `AutoConnect` arrow, `AutoConnect` mini-menu shape, and connector line | Pointing hand |
 | Space held, or pan in progress | Open hand, then closed hand |
 | Stencil shape or swimlane dragged over the page | Copy |
 | Stencil shape or swimlane dragged outside the page | Not allowed |
@@ -116,7 +116,7 @@ On Windows, GPUI shows the open hand, closed hand, and copy cursors as the stand
 Simpul is for non-technical business users.
 
 - Never surface `.json`, `JSON`, schema jargon, or internal element IDs in buttons, titles, dialogs, or status messages.
-- Use standard Microsoft Visio terminology across all controls and messages: `Process`, `Decision`, `Subprocess`, `Start/End`, `Connector`, `Swimlane`, `Change Shape`, `Number Shapes`, `Fit to Window`, `Pan & Zoom`, `Properties`, `Export .vsdx`, and `draw.io`.
+- Use standard Microsoft Visio terminology across all controls and messages: `Process`, `Decision`, `Subprocess`, `Start/End`, `Connector`, `Swimlane`, `Change Shape`, `Number Shapes`, `Fit to Window`, `Pan & Zoom`, `Properties`, `Export`, and `draw.io`.
 - Prioritize crisp vector icons with hover tooltips over text abbreviations (never use text abbreviations such as `Up` or `Dn`, or text-only shape pickers).
 - Keep destructive controls calm (neutral ghost icons instead of bright red pills) unless confirming an irreversible action.
 

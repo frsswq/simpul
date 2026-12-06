@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use flow_core::{
-    End, Flow, Point, Side, add_line, delete_column, frame_of, insert_column, layout_flow,
-    place_step,
+    End, Flow, Point, Side, add_line, frame_of, layout_flow, place_step, place_step_in_new_column,
+    place_step_in_new_track, step_at_slot,
 };
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
@@ -16,7 +16,10 @@ use self::hit::CanvasHit;
 pub(super) use self::hit::mode_cursor;
 use super::FlowchartEditor;
 use super::state::{EditorMode, HoverEffect, HoverEvent};
-use crate::canvas_geom::{ColumnHeaderHit, autoconnect_geometry, hit_step, is_side_occupied};
+use crate::canvas_geom::{
+    GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
+    is_side_occupied,
+};
 use crate::paint::minimap_transform;
 
 /// Grace period before hiding `AutoConnect` arrows after the pointer leaves.
@@ -63,7 +66,8 @@ impl FlowchartEditor {
                 if is_side_occupied(flow, &layout, &hovered_id, side) {
                     continue;
                 }
-                let geom = autoconnect_geometry(step_rect, side, self.camera.zoom);
+                let has_same_lane = has_adjacent_lane(flow, &hovered_id, side);
+                let geom = autoconnect_geometry(step_rect, side, has_same_lane, self.camera.zoom);
                 let in_menu = self.hover.arrow() == Some((hovered_id.as_str(), side))
                     && geom.menu_rect.contains(world_pt);
                 if geom.bridge_rect.contains(world_pt) || in_menu {
@@ -176,29 +180,17 @@ impl FlowchartEditor {
                 cx.notify();
                 return;
             }
-            CanvasHit::ColumnHeader(action) => {
-                match action {
-                    ColumnHeaderHit::InsertBefore(col) => {
-                        self.apply_edit_and_sync(|flow| insert_column(flow, col), window, cx);
-                        self.set_status(format!("Inserted column {}.", col + 1), false, cx);
-                    }
-                    ColumnHeaderHit::Delete(col) => {
-                        self.apply_edit_and_sync(|flow| delete_column(flow, col), window, cx);
-                        self.set_status(format!("Deleted column {}.", col + 1), false, cx);
-                    }
-                }
-                return;
-            }
             CanvasHit::AutoConnectMenuItem {
                 step_id,
                 side,
                 kind,
+                same_lane,
             } => {
-                self.trigger_autoconnect(&step_id, side, Some(kind), window, cx);
+                self.trigger_autoconnect(&step_id, side, Some(kind), same_lane, window, cx);
                 return;
             }
             CanvasHit::AutoConnectArrow { step_id, side } => {
-                self.trigger_autoconnect(&step_id, side, None, window, cx);
+                self.trigger_autoconnect(&step_id, side, None, event.modifiers.alt, window, cx);
                 return;
             }
             CanvasHit::LineEndpoint {
@@ -234,42 +226,48 @@ impl FlowchartEditor {
                 self.press_lane_header(lane_id, index, event, world_pt, window, cx);
                 return;
             }
-            CanvasHit::EmptyCell(slot) => {
-                // Double-clicking an empty cell places the active shape immediately.
-                if event.click_count >= 2 {
-                    let kind = self.quick_kind;
-                    let (next, added) = place_step(self.flow(), kind, slot.clone());
-                    if let Some(new_id) = added
-                        && self.history.push(next)
-                    {
-                        self.selected_lane = None;
-                        self.selection = HashSet::from([new_id.clone()]);
-                        self.cursor_slot = Some(slot);
-                        self.reconcile_after_flow_change(Some(window), cx);
-                        self.sync_inspector_inputs(window, cx);
-                        self.begin_inline_edit(&new_id, window, cx);
-                    }
-                    return;
-                }
-                self.cursor_slot = Some(slot);
-                if !event.modifiers.shift {
-                    self.selection.clear();
-                    self.selected_lane = None;
-                    self.sync_inspector_inputs(window, cx);
-                }
-                self.mode = EditorMode::MarqueeSelect {
-                    start_world: world_pt,
-                    current_world: world_pt,
-                    additive: event.modifiers.shift,
-                };
-                cx.notify();
-                return;
-            }
             CanvasHit::Empty => {
+                // Double-clicking empty canvas space inside a swimlane drops the active shape
+                // directly (snapping to the cell, inserting a column, or opening a new row).
+                if event.click_count >= 2 {
+                    let flow = self.flow().clone();
+                    let layout = layout_flow(&flow);
+                    if let Some(target) = hit_drop_target(&flow, &layout, world_pt) {
+                        let kind = self.quick_kind;
+                        let (next, added) = match target {
+                            GridDropTarget::Cell(slot) => {
+                                if step_at_slot(&flow, &slot).is_some() {
+                                    place_step_in_new_column(
+                                        &flow, kind, &slot.lane, slot.track, slot.col,
+                                    )
+                                } else {
+                                    place_step(&flow, kind, slot)
+                                }
+                            }
+                            GridDropTarget::InsertColumn { lane, track, col } => {
+                                place_step_in_new_column(&flow, kind, &lane, track, col)
+                            }
+                            GridDropTarget::InsertTrack {
+                                lane,
+                                insert_track,
+                                col,
+                            } => place_step_in_new_track(&flow, kind, &lane, insert_track, col),
+                        };
+                        if let Some(new_id) = added
+                            && self.history.push(next)
+                        {
+                            self.selected_lane = None;
+                            self.selection = HashSet::from([new_id.clone()]);
+                            self.reconcile_after_flow_change(Some(window), cx);
+                            self.sync_inspector_inputs(window, cx);
+                            self.begin_inline_edit(&new_id, window, cx);
+                        }
+                        return;
+                    }
+                }
                 if !event.modifiers.shift {
                     self.selection.clear();
                     self.selected_lane = None;
-                    self.cursor_slot = None;
                     self.sync_inspector_inputs(window, cx);
                 }
                 self.mode = EditorMode::MarqueeSelect {
@@ -282,7 +280,7 @@ impl FlowchartEditor {
             }
         };
 
-        // Step hit: select, update grid cursor, double-click to edit, or drag to a grid slot.
+        // Step hit: select, double-click to edit, or drag to a spatial grid drop target.
         self.selected_lane = None;
         let anchor_slot = self
             .flow()
@@ -290,9 +288,6 @@ impl FlowchartEditor {
             .iter()
             .find(|s| s.id == id)
             .map(flow_core::Step::slot);
-        if let Some(ref slot) = anchor_slot {
-            self.cursor_slot = Some(slot.clone());
-        }
 
         if event.click_count >= 2 {
             self.selection = HashSet::from([id.clone()]);
@@ -311,7 +306,9 @@ impl FlowchartEditor {
         }
         self.sync_inspector_inputs(window, cx);
 
-        if let Some(start_slot) = anchor_slot {
+        if self.selection.contains(&id)
+            && let Some(start_slot) = anchor_slot
+        {
             let step_ids: HashSet<String> = self
                 .flow()
                 .steps
@@ -319,13 +316,15 @@ impl FlowchartEditor {
                 .filter(|s| self.selection.contains(&s.id))
                 .map(|s| s.id.clone())
                 .collect();
-            self.mode = EditorMode::MovingSteps {
-                anchor_id: id,
-                step_ids,
-                target_slot: start_slot.clone(),
-                start_slot,
-                moved: false,
-            };
+            if !step_ids.is_empty() && step_ids.contains(&id) {
+                self.mode = EditorMode::MovingSteps {
+                    anchor_id: id,
+                    step_ids,
+                    target: GridDropTarget::Cell(start_slot.clone()),
+                    start_slot,
+                    moved: false,
+                };
+            }
         }
         cx.notify();
     }

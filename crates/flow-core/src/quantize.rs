@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::edits::compact_lane_tracks;
 use crate::model::{DocumentStyle, Lane, Step, StepKind};
 
 /// Horizontal center clustering tolerance (px) for assigning freeform shapes to shared columns.
@@ -92,8 +93,8 @@ pub fn quantize_steps_to_grid(lanes: &[Lane], raw_steps: Vec<RawPlacedStep>) -> 
         }
     }
 
-    // 3. Emit grid steps preserving input order.
-    raw_steps
+    // 3. Emit grid steps preserving input order, with contiguous lane tracks.
+    let mut out: Vec<Step> = raw_steps
         .into_iter()
         .enumerate()
         .map(|(idx, raw)| {
@@ -129,7 +130,9 @@ pub fn quantize_steps_to_grid(lanes: &[Lane], raw_steps: Vec<RawPlacedStep>) -> 
                 document_style,
             }
         })
-        .collect()
+        .collect();
+    compact_lane_tracks(&mut out);
+    out
 }
 
 fn try_restore_explicit_grid(
@@ -184,6 +187,7 @@ fn try_restore_explicit_grid(
             document_style,
         });
     }
+    compact_lane_tracks(&mut out);
     Some(out)
 }
 

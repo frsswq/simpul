@@ -29,7 +29,7 @@ The Cargo workspace contains three crates:
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
 - Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, and `OpenFileState`) in `apps/desktop/src/editor/state.rs`.
-- Formal safety invariants (`UniqueOccupiedSlot`, `ValidStepLanes`, `ValidLineEndpoints`, `CursorSlotValidLane`, and more) are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
+- Formal safety invariants (`UniqueOccupiedSlot`, `ValidStepLanes`, `ValidLineEndpoints`, `SelectionExistsInFlow`, `ModeTargetExistsInFlow`, and more) are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
 
 ## Prerequisites
 
@@ -94,30 +94,30 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Action | Shortcut / Gesture |
 | --- | --- |
 | New SOP flowchart | `Ctrl+N` / `Cmd+N` |
-| Open `.json` file | `Ctrl+O` / `Cmd+O` |
-| Save `.json` file | `Ctrl+S` / `Cmd+S` |
+| Open flowchart (`.vsdx`, `.drawio`, or `.json`) | `Ctrl+O` / `Cmd+O` |
+| Save flowchart (defaults to `.vsdx`) | `Ctrl+S` / `Cmd+S` |
 | Undo | `Ctrl+Z` / `Cmd+Z` |
 | Redo | `Ctrl+Y` / `Ctrl+Shift+Z` / `Cmd+Shift+Z` |
-| Delete selected items | `Delete` / `Backspace` |
-| Edit selected step text in place | Double-click step or `F2` |
-| Save inline step text | `Enter` or click outside |
-| Insert newline in inline step text | `Shift+Enter` |
-| Move grid cursor across cells | `Arrow` keys |
-| Chain next Process right (or place in empty cell) | `Enter` or `Tab` |
-| Place or chain Process / Decision / Subprocess / Start-End | `P` / `D` / `S` / `T` |
+| Delete selected items or swimlane | `Delete` / `Backspace` |
+| Edit selected step, swimlane, or connector text in place | Double-click item or `F2` |
+| Save inline text | `Enter` or click outside |
+| Insert newline in inline text | `Shift+Enter` |
+| Move selection to nearest shape in direction | `Arrow` keys |
+| Chain next Process right from selected step | `Enter` or `Tab` |
+| Chain Process / Decision / Subprocess / Start-End right | `P` / `D` / `S` / `T` (`E`) |
 | Quick branch from selected Decision (`Yes` right / `No` down) | `Y` / `N` |
 | Cross-lane handoff from selected step | `Shift+Down` / `Shift+Up` |
+| Same-lane new top or bottom row from selected step | `Alt+Up` / `Alt+Down` |
 | Click-to-connect selected step to another step | `C`, then click target shape |
 | Cancel edit, connect mode, or clear selection | `Escape` |
-| Drag shape to another cell | Drag onto empty cell to move, or onto occupied cell to swap |
-| Insert or delete grid column | Click `+` or `×` on column header bar |
+| Drag shape to move, swap, insert column, or insert row | Drag onto an empty cell to move, an occupied cell to swap, a column gap/edge to insert a column, or a lane's top/bottom/between-row strip to open a new row in that same lane |
 | Compact empty columns and rows | `Compact Grid` toolbar button |
 | Zoom around cursor | Mouse wheel |
 | Zoom in / out / fit view | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Pan viewport | Middle-drag or `Space` + left-drag |
 | Multi-select steps | `Shift` + click or drag marquee box |
-| Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the 4-shape mini menu |
-| Drag stencil onto grid or arrow | Drag a shape from the left stencil palette onto any grid cell or `AutoConnect` arrow |
+| Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the mini menu (Top and Bottom arrows offer both `Next lane`/`Prev lane` and `Same lane` rows) |
+| Drag stencil onto canvas or arrow | Drag a shape from the left stencil palette onto any cell, column gap/edge, same-lane row strip, or `AutoConnect` arrow |
 
 ## Planned Follow-Ups
 

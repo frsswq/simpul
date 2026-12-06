@@ -17,13 +17,14 @@ pub mod svg_path;
 pub mod template;
 
 pub use edits::{
-    add_lane, add_line, best_sides_between, chain_step, compact_grid, compact_lane_tracks,
-    connect_toward, delete_column, has_side_override, insert_column, insert_lane_at, lane_at,
-    move_lane, move_step_to_slot, move_steps_by_delta, new_flow, next_step_id, place_step,
-    reconnect_line, remove_items, remove_lane, rename_lane, renumber, reorder_lane,
-    reset_line_sides, resolve_all_line_sides, set_document, set_document_style, set_field,
-    set_label, set_lanes, set_line_sides, step_at_slot, step_toward, toggle_step_number,
-    update_step_kind, update_step_number, update_step_text,
+    add_lane, add_line, best_sides_between, chain_step, chain_step_same_lane, compact_grid,
+    compact_lane_tracks, connect_toward, delete_column, has_side_override, insert_column,
+    insert_lane_at, lane_at, move_lane, move_step_to_new_column, move_step_to_new_track,
+    move_step_to_slot, move_steps_by_delta, new_flow, next_step_id, place_step,
+    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
+    rename_lane, renumber, reorder_lane, reset_line_sides, resolve_all_line_sides, set_document,
+    set_document_style, set_field, set_label, set_lanes, set_line_sides, step_at_slot, step_toward,
+    toggle_step_number, update_step_kind, update_step_number, update_step_text,
 };
 pub use export::drawio::{read_drawio, write_drawio};
 pub use export::render::{RenderError, write_pdf, write_png, write_svg};
