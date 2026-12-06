@@ -29,6 +29,9 @@ The Cargo workspace contains three crates:
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
 - Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, `OpenFileState`, and `SaveFileState`) in `apps/desktop/src/editor/state/`.
+- `docs/statechart.md` shows each state machine as a Mermaid diagram and a transition table.
+  The `simpul-statechart` tool (`tools/statechart`) makes it from the source code, and `./scripts/guardrails.sh` fails when it is stale.
+  Run `cargo run -p simpul-statechart` to update it, or enable the pre-commit hook with `git config core.hooksPath .githooks`.
 - Formal safety invariants (`UniqueOccupiedSlot`, `ValidStepLanes`, `ValidLineEndpoints`, `SelectionExistsInFlow`, `ModeTargetExistsInFlow`, and more) are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
 
 ## Prerequisites

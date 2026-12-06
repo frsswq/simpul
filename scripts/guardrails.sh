@@ -323,6 +323,12 @@ if (( SKIP_CARGO == 0 )); then
         fail=1
     fi
 
+    echo "[10/12] Checking that docs/statechart.md matches the state machines in the source..."
+    if ! cargo run -q -p simpul-statechart -- --check; then
+        echo "FAIL: docs/statechart.md is stale. Run: cargo run -p simpul-statechart" >&2
+        fail=1
+    fi
+
     echo "[11/12] Running live kernel, flow-core, and desktop state-machine verification..."
     if ! cargo run -p simpul-kernel --example verify_kernel; then
         echo "FAIL: simpul-kernel verify_kernel failed." >&2

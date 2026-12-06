@@ -1,0 +1,17 @@
+[package]
+name = "simpul-statechart"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Generates docs/statechart.md from the explicit state-machine enums in the Rust source."
+
+[[bin]]
+name = "statechart"
+path = "src/main.rs"
+
+[dependencies]
+quote = "1"
+syn = { version = "2", features = ["full", "visit", "printing", "parsing"] }
+
+[lints]
+workspace = true

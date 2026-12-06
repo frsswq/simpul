@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Write docs/statechart.md again from the source and stage it, so the commit never has a stale diagram.
+# Enable once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if ! git diff --cached --name-only --diff-filter=ACMRD | grep -qE '\.rs$'; then
+    exit 0
+fi
+
+cargo run -q -p simpul-statechart
+git add docs/statechart.md

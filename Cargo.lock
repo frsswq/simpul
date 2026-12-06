@@ -5828,6 +5828,14 @@ name = "simpul-kernel"
 version = "0.1.0"
 
 [[package]]
+name = "simpul-statechart"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -4,6 +4,7 @@ members = [
     "crates/flow-core",
     "crates/simpul-kernel",
     "apps/desktop",
+    "tools/statechart",
 ]
 
 [workspace.package]
