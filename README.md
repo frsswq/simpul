@@ -28,7 +28,7 @@ The Cargo workspace contains three crates:
 - Bottom-to-top vertical lane headers and the vector template logo render through `Window::paint_svg` with `TransformationMatrix::rotate`.
 - Inspector text edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
-- Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, and `OpenFileState`) in `apps/desktop/src/editor/state.rs`.
+- Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, `OpenFileState`, and `SaveFileState`) in `apps/desktop/src/editor/state/`.
 - Formal safety invariants (`UniqueOccupiedSlot`, `ValidStepLanes`, `ValidLineEndpoints`, `SelectionExistsInFlow`, `ModeTargetExistsInFlow`, and more) are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
 
 ## Prerequisites
@@ -105,6 +105,8 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Delete selected items or swimlane | `Delete` / `Backspace` |
 | Open canvas context menu | Right-click a shape, connector, swimlane header, or empty canvas |
 | Edit selected step, swimlane, or connector text in place | Double-click item or `F2` |
+| Edit flowchart title or code | Click title or code directly in the top header bar |
+| Replace, reset, or hide top-left flowchart logo | Click the top-left logo box (supports PNG, JPG, WebP, or SVG) |
 | Save inline text | `Enter` or click outside |
 | Insert newline in inline text | `Shift+Enter` |
 | Move selection to nearest shape in direction | `Arrow` keys |

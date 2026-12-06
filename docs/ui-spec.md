@@ -1,126 +1,63 @@
 # Simpul Desktop UI Specification (`simpul-desktop`)
 
-This document defines the design token system, typography rhythm, geometry scales, and UI contract for Simpul.
-The token architecture adapts the `shadcn/ui` theming and `typeset` conventions to a Microsoft Visio Professional desktop shell in GPUI.
-Keep every color, radius, spacing step, font feature, control height, and shadow tier in `apps/desktop/src/theme.rs`.
+This document defines the UI rules, workspace regions, pointer cursor contract, and copy rules for Simpul.
+All numeric token values (hex colors, corner radii, spacing steps, typography scales, control heights, icon sizes, and shadow tiers) live in `apps/desktop/src/theme.rs` as the single source of truth.
 
-## Design Baseline
+## Design Rules
 
-Simpul combines the familiar Microsoft Visio (Office Fluent light) desktop workspace with `shadcn/ui` token discipline.
-Maximize diagram canvas area and keep chrome calm, crisp, and predictable.
+1. **Theme tokens only.**
+   Read colors, radii, spacing, typography, control sizes, and shadows from `apps/desktop/src/theme.rs`.
+   Never write raw hex literals or off-scale spacing inside editor chrome modules.
+2. **Paired surfaces and foregrounds.**
+   Pair each surface token (`BACKGROUND`, `CARD`, `SIDEBAR`, `PRIMARY`, `ACCENT`, `MUTED`, `HOVER`) with its matching foreground token so text and icons keep clean contrast.
+3. **One primary accent per screen.**
+   Reserve `PRIMARY` for the primary `Export` action, active page tab underlines, and pane titles.
+4. **Separate app chrome fonts from diagram fonts.**
+   Bundle `Inter` v4.1 (`apps/desktop/assets/fonts/`) as `UI_FONT_FAMILY` with OpenType kerning (`font_features_ui()`) and tabular numerals (`font_features_tabular()`) on numeric indicators.
+   Keep diagram template fonts (`Georgia`, `Calibri`, `Arial Narrow`) in `crates/flow-core/src/style.rs`.
+5. **Single floating elevation tier.**
+   Use `shadow_popover()` for all floating overlays (`Export` menu, Draft Library popover, canvas context menus, Command Palette modal, and inline text editor).
 
-## 1. Paired Semantic Color Tokens (`apps/desktop/src/theme.rs`)
+## Workspace Shell Regions
 
-Follow the `shadcn/ui` surface-and-foreground pairing rule: every surface token has a matching foreground token for text and icons that sit on that surface.
-Do not write raw hex literals inside editor chrome modules.
+Keep the window structure fixed to five regions:
 
-| Surface Token | Foreground / Companion | Role |
-| --- | --- | --- |
-| `BACKGROUND` (`#F3F2F1`) | `FOREGROUND` (`#1F1E1D`) | Window chrome shell, ribbon strip, and bottom bars. |
-| `CARD` (`#FFFFFF`) | `CARD_FOREGROUND` (`#1F1E1D`) | Floating ribbon command card, active page tab, and inline editor. |
-| `SIDEBAR` (`#FAFAFA`) | `SIDEBAR_FOREGROUND`, `SIDEBAR_HEADER`, `SIDEBAR_BORDER` | Collapsible `Shapes` and `Properties` task panes. |
-| `PRIMARY` (`#2B579A`) | `PRIMARY_FOREGROUND` (`#FFFFFF`), `PRIMARY_HOVER` (`#22467E`) | Primary action (`Export`), active tab underline, and pane titles. |
-| `ACCENT` (`#E6F0FA`) | `ACCENT_FOREGROUND` (`#1D427A`), `ACCENT_BORDER` (`#9BC3E8`) | Selected tool, active stencil item, and active toggle buttons. |
-| `MUTED` (`#F3F2F1`) | `MUTED_FOREGROUND` (`#605E5C`), `DISABLED_FOREGROUND` (`#A19F9D`) | Subdued surfaces, group captions, field labels, and disabled commands. |
-| `HOVER` (`#EBE9E7`) | `FOREGROUND` | Neutral hover wash on ghost buttons and list items. |
-| `BORDER` (`#D2D0CE`) | `BORDER_SUBTLE` (`#E4E2E0`), `INPUT_BORDER` (`#C8C6C4`), `RING` (`#2B579A`) | Structural dividers, internal hairlines, input frames, and focus rings. |
-| `DESTRUCTIVE` (`#C42B1C`) | `CARD` | Error notices and validation feedback. |
-| `BRAND_NAVY` (`#1D3863`) | - | vector brand mark in the flowchart document template. |
-| `PASTEBOARD` (`#E6E6E6`) | `PAGE_BORDER`, `GRID_MAJOR` | Canvas pasteboard, elevated diagram sheet, and optional alignment guides. |
-
-## 2. Single-Root Derived Radius Scale
-
-Define one base corner radius (`RADIUS_BASE = 6.0` px) and derive all other corner radii from it:
-
-| Token | Formula | Value | Used By |
-| --- | --- | --- | --- |
-| `RADIUS_NONE` | `0` | `0 px` | Diagram page sheet, ruler corner. |
-| `RADIUS_XS` | `RADIUS_BASE * 0.5` | `3 px` | Small ribbon buttons, stencil rows, status icons, shape-kind chips. |
-| `RADIUS_SM` | `RADIUS_BASE * 0.67` | `4 px` | Quick-access buttons, header pills, large ribbon buttons, inline editor. |
-| `RADIUS_MD` | `RADIUS_BASE` | `6 px` | Floating ribbon command card, overlays. |
-| `RADIUS_LG` | `RADIUS_BASE * 1.33` | `8 px` | Dialogs and larger floating containers. |
-
-## 3. Spacing Rhythm Ladder (4 px Grid)
-
-Use only named spacing tokens from `crate::theme` for flex gaps and padding:
-
-| Token | Value | Typical Use |
-| --- | --- | --- |
-| `SPACE_0_5` | `2 px` | Stacked 2-row ribbon buttons, stencil item list gap. |
-| `SPACE_1` | `4 px` | Tight sibling gaps (QAT icons, tabs, chip rows, divider margin). |
-| `SPACE_1_5` | `6 px` | Icon-to-label gap, compact button horizontal padding, ribbon group padding. |
-| `SPACE_2` | `8 px` | Ribbon card outer gutter, field stack gap, footer padding. |
-| `SPACE_2_5` | `10 px` | Standard header button padding, stencil row horizontal padding. |
-| `SPACE_3` | `12 px` | Pane header horizontal inset, inspector padding, section bottom padding. |
-| `SPACE_3_5` | `14 px` | Major vertical rhythm between inspector sections and status items. |
-
-## 4. Typeset Typography, Line Height, and OpenType Kerning
-
-Bundle `Inter` v4.1 (SIL OFL 1.1: Regular, Medium, SemiBold, and Bold static TTFs under `apps/desktop/assets/fonts/`) and register it as `UI_FONT_FAMILY` at startup so chrome typography stays identical across Linux, Windows, and macOS.
-Keep flowchart diagram template fonts (`Georgia`, `Calibri`, `Arial Narrow` in `crates/flow-core/src/style.rs`) separate from app chrome.
-Model typography through named `TypeStyle` tokens (`size`, `line_height`, `weight`, `color`, `tabular_nums`) rendered with `theme::typeset(...)`.
-Enable OpenType kerning and standard ligatures (`kern = 1`, `liga = 1`) on the root chrome container via `font_features_ui()`.
-Enable OpenType kerning and tabular lining numerals (`kern = 1`, `tnum = 1`) via `font_features_tabular()` on every numeric indicator (zoom percentage, page and item counts, and inch ruler ticks) so numbers align cleanly and never jitter.
-
-| Token | Size / Leading | Weight | OpenType | Role |
-| --- | --- | --- | --- | --- |
-| `TYPE_PANE_TITLE` | `15 px / 20 px` | Semibold | `kern, liga` | `Shapes` and `Properties` task pane titles. |
-| `TYPE_SECTION` | `11.5 px / 16 px` | Semibold | `kern, liga` | Stencil banner and inspector section headings. |
-| `TYPE_CONTROL` | `12 px / 16 px` | Normal / Medium | `kern, liga` | Export button, dropdown menu items, stencil items, header buttons. |
-| `TYPE_RIBBON_ITEM` | `11 px / 14 px` | Normal | `kern, liga` | Stencil labels, page tab, status text. |
-| `TYPE_LABEL` | `11 px / 15 px` | Normal | `kern, liga` | Inspector field labels. |
-| `TYPE_CAPTION` | `10 px / 13 px` | Normal | `kern, liga` | Ribbon group captions and pane footers. |
-| `TYPE_NUMERIC` | `11 px / 14 px` | Normal | `kern, tnum` | Zoom percentage, page number, and counts. |
-
-## 5. Control Heights, Icon Scale, and Elevation
-
-Keep interactive controls aligned to a compact desktop height scale (`CTRL_XS` = 20 px, `CTRL_SM` = 24 px, `TOOLBAR_BTN_SIZE` = 28 px, `CTRL_MD` = 34 px) and a closed icon scale (`ICON_SM` = 13 px, `ICON_MD` = 15 px, `ICON_APP` = 22 px, `ICON_STENCIL` = 22 px).
-
-Use one elevation tier for floating chrome overlays:
-- `shadow_popover()`: soft drop shadow on floating overlays such as the Export dropdown menu and the inline text editor.
-
-## 6. Workspace Shell Regions
-
-Keep the window structure fixed to five clear regions:
-
-1. **Unified Top Toolbar (`TOOLBAR_HEIGHT` = 44 px):** Simpul app icon (`apps/desktop/assets/icons/simpul-64.png`, rendered at `ICON_APP` = 22 px), icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Grid`, `Compact Grid`), `Properties` pane toggle, and a primary `Export` dropdown menu (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `PNG .png`).
+1. **Unified Top Toolbar (`TOOLBAR_HEIGHT`):** Simpul app icon, icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Draft Library`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Grid`, `Compact Grid`), `Command Palette` (`Ctrl+K`), `Properties` pane toggle, and the primary `Export` dropdown (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `PNG .png`).
    The native window titlebar displays `<Document Name> - Simpul`.
-2. **Collapsible `Shapes` Stencil Pane (`SHAPES_RAIL_WIDTH` = 48 px default / `SHAPES_PANE_WIDTH` = 216 px expanded):** Opens collapsed by default as a slim Visio-style icon rail with an expand chevron and directly draggable icons for the four flowchart shapes (`Process`, `Decision`, `Subprocess`, `Start/End`) plus `Swimlane`, and expands to a labeled 2-column stencil grid when needed.
-3. **Strict Grid Canvas Viewport:** Neutral pasteboard, drop-shadowed white diagram sheet with clean swimlanes, optional faint alignment guides when toggled, live spatial drop guides while dragging a shape (column insertion bars, same-lane top/bottom/between row insertion bars, and swap indicators), 2-row Top/Bottom `AutoConnect` menus for adjacent-lane or same-lane chaining, and floating Pan & Zoom minimap when enabled.
-4. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH` = 276 px):** Collapsed by default so the diagram opens at maximum width, showing read-only grid slot coordinates (`Col N · Row M`), `Change Shape` 4-icon strip, `Single` / `Multiple` document callout toggle, quick `Yes` / `No` connector labels, optional `Start Side` / `End Side` port overrides (`Auto`, `T`, `R`, `B`, `L`), and Swimlane reorder/delete/insert controls.
-5. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` = 26 px, `STATUS_BAR_HEIGHT` = 24 px):** Active `Flowchart` page tab, status notifications, tabular page and swimlane/shape/connector counts, Pan & Zoom toggle, Fit to Window button, and icon zoom controls with click-to-reset percentage.
+2. **Collapsible `Shapes` Stencil Pane (`SHAPES_RAIL_WIDTH` default / `SHAPES_PANE_WIDTH` expanded):** Opens collapsed as a slim icon rail with draggable `Process`, `Decision`, `Subprocess`, `Start/End`, and `Swimlane` items, and expands to a labeled 2-column stencil grid.
+3. **Strict Grid Canvas Viewport:** Neutral pasteboard, elevated diagram sheet with click-to-edit header `Title` and `Code` plus a clickable top-left `Logo` menu (`Replace Logo Image...`, `Reset to Default Logo`, `Hide Logo`), optional faint alignment guides, dashed vertical print page-break guides on multi-page diagrams, live spatial drop guides during drags, 2-row Top/Bottom `AutoConnect` menus, right-click context menus (shapes, connectors, swimlane headers, empty canvas), Off-Page Connector badges in single-page preview, and an optional Pan & Zoom minimap.
+4. **Collapsible `Properties` Task Pane (`PROPERTIES_PANE_WIDTH`):** Collapsed by default so the canvas opens at maximum width, showing selected shape/connector details (read-only grid coordinates `Col N · Row M`, `Change Shape` 4-icon strip, `Single` / `Multiple` document callout toggle, quick `Yes` / `No` connector labels, optional `Start Side` / `End Side` port overrides) and swimlane controls.
+5. **Bottom Page Strip and Status Bar (`PAGE_TAB_HEIGHT` and `STATUS_BAR_HEIGHT`):** Active `Flowchart` tab (or clickable `All`, `Page 1`, `Page 2`, ... tabs when a flowchart spans multiple print pages), status messages, tabular page and item counts, Pan & Zoom toggle, Fit to Window button, and zoom controls with click-to-reset percentage.
 
-### Canvas Pointer Cursors
+## Canvas Pointer Cursors
 
-The canvas cursor shows the action that a press starts at the pointer position.
-One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls the mouse-down action and the cursor.
-Thus, the cursor and the click result always agree.
+One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the mouse-down action and the hover cursor so they always agree.
 
 | Target or interaction | Cursor |
 | --- | --- |
 | Empty canvas, pasteboard, Pan & Zoom minimap, and area selection | Arrow |
 | Unselected or selected shape body, and swimlane header | Open hand (closed hand during slot move or lane reorder) |
-| Connection point, connector end handle, keyboard connect mode (`C`), and connector drawing or gluing | Crosshair |
-| `AutoConnect` arrow, `AutoConnect` mini-menu shape, and connector line | Pointing hand |
+| Connection point, connector end handle, connect mode (`C` / `Ctrl+3`), and connector drawing or gluing | Crosshair |
+| `AutoConnect` arrow, `AutoConnect` mini-menu shape, connector line, and header logo | Pointing hand |
+| Flowchart header title and code text | I-beam (click to edit inline) |
 | Space held, or pan in progress | Open hand, then closed hand |
 | Stencil shape or swimlane dragged over the page | Copy |
 | Stencil shape or swimlane dragged outside the page | Not allowed |
 
-During a drag, the cursor stays the same in all of the window until you release the button.
-Visio and draw.io use a four-headed move cursor on shapes.
-GPUI does not have this cursor, so Simpul uses the open and closed hand.
-On Windows, GPUI shows the open hand, closed hand, and copy cursors as the standard arrow.
+During a drag, the cursor stays locked across the window until button release.
+GPUI has no four-headed move cursor, so Simpul uses open and closed hand cursors.
+On Windows, GPUI renders open hand, closed hand, and copy cursors as the standard arrow.
 
-## 7. Copy and Audience Rules
+## Copy and Audience Rules
 
 Simpul is for non-technical business users.
 
 - Never surface `.json`, `JSON`, schema jargon, or internal element IDs in buttons, titles, dialogs, or status messages.
-- Use standard Microsoft Visio terminology across all controls and messages: `Process`, `Decision`, `Subprocess`, `Start/End`, `Connector`, `Swimlane`, `Change Shape`, `Number Shapes`, `Fit to Window`, `Pan & Zoom`, `Properties`, `Export`, and `draw.io`.
-- Prioritize crisp vector icons with hover tooltips over text abbreviations (never use text abbreviations such as `Up` or `Dn`, or text-only shape pickers).
+- Use standard Microsoft Visio terminology across controls and messages: `Process`, `Decision`, `Subprocess`, `Start/End`, `Connector`, `Swimlane`, `Change Shape`, `Number Shapes`, `Fit to Window`, `Pan & Zoom`, `Properties`, `Export`, and `draw.io`.
+- Prefer crisp vector icons with hover tooltips over text abbreviations.
 - Keep destructive controls calm (neutral ghost icons instead of bright red pills) unless confirming an irreversible action.
 
-## 8. Visual Verification
+## Visual Verification
 
 After any UI layout or styling edit, capture and inspect a live headless screenshot outside the git repository:
 

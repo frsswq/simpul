@@ -28,7 +28,7 @@ Follow these engineering rules for every change in this workspace.
 
 - Do not encode interaction, lifecycle, or async state in combinations of booleans, `Option` fields, or wall-clock `Instant` deadlines.
 - Model each stateful subsystem as an explicit `enum` whose variants carry only the data valid in that state.
-- Put pure transition and reconciliation functions in a UI-independent state module (such as `apps/desktop/src/editor/state.rs`) returning `simpul_kernel::Effects`.
+- Put pure transition and reconciliation functions in a UI-independent state module (such as `apps/desktop/src/editor/state/`) returning `simpul_kernel::Effects`.
 - Deliver timer expirations and async completions as explicit events guarded by monotonic `simpul_kernel::Token` values issued by `Seq` or generation numbers.
 - Store decoupled feature UI state in `simpul_kernel::StateSlots` rather than growing flat fields on `FlowchartEditor`.
 - Reconcile dependent state (`selection`, `EditorMode`, `HoverState`) through one central function on every document change.
@@ -39,7 +39,7 @@ Follow these engineering rules for every change in this workspace.
   - `specs/FlowDocument.tla` for `crates/flow-core/src/edits/` and `crates/flow-core/src/parse.rs`.
   - `specs/UndoHistory.tla` for `crates/flow-core/src/history.rs`.
   - `specs/StepPolicy.tla` for step kind, number, and document callout rules in `crates/flow-core/src/edits/mod.rs`.
-  - `specs/EditorStateMachine.tla` for `apps/desktop/src/editor/state.rs` and editor actions.
+  - `specs/EditorStateMachine.tla` for `apps/desktop/src/editor/state/` and editor actions.
   - `specs/DocumentIo.tla` for async open and save fencing in `apps/desktop/src/editor/io.rs`.
 - Update the matching TLA+ specification whenever you add or change a state transition or invariant.
 - Run `./scripts/guardrails.sh` before every commit.
