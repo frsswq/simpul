@@ -6,7 +6,7 @@ use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
     number_box_rect, shows_number,
 };
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled};
 use crate::hops::{line_hops, svg_path_with_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{
@@ -16,7 +16,6 @@ use crate::style::{
     ARROW_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, LANE_FONT,
     LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
 };
-use crate::template::template_for;
 
 /// White sheet margin around the flowchart frame (matches Visio `.vsdx` 0.25 in sheet margin).
 pub(super) const SHEET_MARGIN_PX: f64 = 24.0;
@@ -63,7 +62,6 @@ fn render_svg_internal(
             lane.rect.width = frame.width;
         }
     }
-    let template = template_for(&flow.template);
     let page_w = frame.width + SHEET_MARGIN_PX * 2.0;
     let page_h = frame.height + SHEET_MARGIN_PX * 2.0;
 
@@ -81,7 +79,7 @@ fn render_svg_internal(
         r#"<g transform="translate({SHEET_MARGIN_PX:.2},{SHEET_MARGIN_PX:.2})">"#
     );
 
-    render_frame(&mut out, flow, &frame, template, page_badge);
+    render_frame(&mut out, flow, &frame, page_badge);
     if left_gutter > 0.0 {
         let _ = writeln!(out, r#"<g transform="translate({left_gutter:.2},0)">"#);
     }
@@ -104,50 +102,31 @@ fn render_frame(
     out: &mut String,
     flow: &Flow,
     frame: &crate::geometry::Frame,
-    template: &crate::template::Template,
     page_badge: Option<(usize, usize)>,
 ) {
     // Title bar and logo box
     write_rect(out, frame.title, PAPER, FRAME_LINE, FRAME_STROKE);
     write_rect(out, frame.logo, "none", FRAME_LINE, FRAME_STROKE);
 
-    // Brand logo (default vector, custom embedded PNG, or hidden)
+    // Optional custom embedded PNG logo
     let logo_scale = flow.effective_logo_scale();
-    match &flow.logo {
-        None => {
-            if let Some(logo) = template.logo {
-                let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
-                let scale_x = mark.width / logo.width;
-                let scale_y = mark.height / logo.height;
-                let _ = writeln!(
-                    out,
-                    r#"<g transform="translate({:.2},{:.2}) scale({:.6},{:.6})">"#,
-                    mark.x, mark.y, scale_x, scale_y
-                );
-                for path in logo.paths {
-                    let _ = writeln!(out, r#"<path fill="{}" d="{}"/>"#, logo.color, path);
-                }
-                out.push_str("</g>\n");
-            }
-        }
-        Some(FlowLogo::Hidden) => {}
-        Some(FlowLogo::Png {
-            width,
-            height,
-            data_base64,
-        }) => {
-            let mark = logo_fit_rect_scaled(
-                frame.logo,
-                f64::from(*width),
-                f64::from(*height),
-                logo_scale,
-            );
-            let _ = writeln!(
-                out,
-                r#"<image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{data_base64}"/>"#,
-                mark.x, mark.y, mark.width, mark.height
-            );
-        }
+    if let Some(FlowLogo::Png {
+        width,
+        height,
+        data_base64,
+    }) = &flow.logo
+    {
+        let mark = logo_fit_rect_scaled(
+            frame.logo,
+            f64::from(*width),
+            f64::from(*height),
+            logo_scale,
+        );
+        let _ = writeln!(
+            out,
+            r#"<image x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{data_base64}"/>"#,
+            mark.x, mark.y, mark.width, mark.height
+        );
     }
 
     // Wrapped Title & Code text honoring editable fonts/sizes/weights

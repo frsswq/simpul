@@ -33,18 +33,13 @@ pub(super) struct RawCell {
 pub(super) struct ParsedDiagram {
     pub id: String,
     pub name: String,
-    pub page_count: usize,
     pub cells: Vec<RawCell>,
 }
 
 pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError> {
-    let all = parse_all_diagrams(xml)?;
-    let page_count = all.len().max(1);
-    let mut first = all.into_iter().next().ok_or_else(|| {
+    parse_all_diagrams(xml)?.into_iter().next().ok_or_else(|| {
         FlowError::Validation("draw.io file does not contain a diagram or mxGraphModel".to_owned())
-    })?;
-    first.page_count = page_count;
-    Ok(first)
+    })
 }
 
 pub(super) fn parse_all_diagrams(xml: &str) -> Result<Vec<ParsedDiagram>, FlowError> {
@@ -117,21 +112,14 @@ pub(super) fn parse_all_diagrams(xml: &str) -> Result<Vec<ParsedDiagram>, FlowEr
         return Ok(vec![ParsedDiagram {
             id: String::new(),
             name: String::new(),
-            page_count: 1,
             cells,
         }]);
     }
 
-    let page_count = raw_diagrams.len().max(1);
     let mut parsed = Vec::with_capacity(raw_diagrams.len());
     for (id, name, model_xml) in raw_diagrams {
         let cells = parse_cells(&model_xml)?;
-        parsed.push(ParsedDiagram {
-            id,
-            name,
-            page_count,
-            cells,
-        });
+        parsed.push(ParsedDiagram { id, name, cells });
     }
     if parsed.is_empty() {
         return Err(FlowError::Validation(

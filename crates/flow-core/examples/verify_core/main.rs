@@ -16,19 +16,18 @@ use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flow_core::svg_path::path_polygons;
 use flow_core::{
-    DocumentStyle, End, GridSlot, History, Lane, OccupiedSegment, Point, RawPlacedStep, Rect,
-    BRAND_LOGO, Side, StepKind, TextStyle, add_lane, add_line, chain_step, chain_step_same_lane,
-    compact_grid, connect_toward, delete_column, document_box_rect, insert_column, insert_lane_at,
-    layout_flow, line_hops, load_flow_bytes, load_flow_bytes_with_info, move_lane,
-    move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
-    new_flow, path_through, place_step, place_step_in_new_column, place_step_in_new_track,
-    quantize_steps_to_grid, reconnect_line, remove_items, remove_lane, renumber, reorder_lane,
-    reset_line_sides, route_orthogonal_avoiding, sample_flow, set_document, set_document_style,
-    set_line_sides, shows_number, simplify, step_at_slot, step_visual_bottom_rect,
-    svg_path_with_hops, toggle_step_number, update_step_kind, update_step_text, write_drawio,
-    write_pdf, write_png, write_svg, write_vsdx,
+    DocumentStyle, End, GridSlot, History, Lane, OccupiedSegment, Point, RawPlacedStep, Rect, Side,
+    StepKind, TextStyle, add_lane, add_line, chain_step, chain_step_same_lane, compact_grid,
+    connect_toward, delete_column, document_box_rect, insert_column, insert_lane_at, layout_flow,
+    line_hops, load_flow_bytes, load_workbook_bytes, move_lane, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, path_through,
+    place_step, place_step_in_new_column, place_step_in_new_track, quantize_steps_to_grid,
+    reconnect_line, remove_items, remove_lane, renumber, reorder_lane, reset_line_sides,
+    route_orthogonal_avoiding, sample_flow, set_document, set_document_style, set_line_sides,
+    shows_number, simplify, step_at_slot, step_visual_bottom_rect, svg_path_with_hops,
+    toggle_step_number, update_step_kind, update_step_text, write_drawio, write_pdf, write_png,
+    write_svg, write_vsdx,
 };
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> Result<(), String> {
@@ -608,20 +607,20 @@ fn verify_edits_and_history() -> Result<(), String> {
         "write_pdf did not fall back to raster PDF for non-WinAnsi Unicode",
     )?;
 
-    // Multi-page draw.io import must preserve page 1 and report source_pages > 1 with a warning.
+    // Multi-page draw.io import preserves all sheets via load_workbook_bytes and page 1 via load_flow_bytes.
     let multi_drawio = drawio_xml.replace(
         "</mxfile>",
         r#"<diagram id="page-2" name="Page-2"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>"#,
     );
-    let loaded_multi = load_flow_bytes_with_info(multi_drawio.as_bytes())
-        .map_err(|e| format!("load_flow_bytes_with_info(multi-page) failed: {e}"))?;
+    let loaded_first = load_flow_bytes(multi_drawio.as_bytes())
+        .map_err(|e| format!("load_flow_bytes(multi-page) failed: {e}"))?;
+    let loaded_wb = load_workbook_bytes(multi_drawio.as_bytes())
+        .map_err(|e| format!("load_workbook_bytes(multi-page) failed: {e}"))?;
     check(
-        loaded_multi.flow == sample
-            && loaded_multi.source_pages == 2
-            && !loaded_multi.warnings.is_empty(),
+        loaded_first == sample && loaded_wb.sheets.len() == 2 && loaded_wb.sheets[0].flow == sample,
         format!(
-            "multi-page draw.io import did not report warning: pages={} warnings={:?}",
-            loaded_multi.source_pages, loaded_multi.warnings
+            "multi-page draw.io import mismatch: sheets={}",
+            loaded_wb.sheets.len()
         ),
     )?;
 
@@ -692,15 +691,6 @@ fn verify_edits_and_history() -> Result<(), String> {
     }
     while hist.redo() {
         hist.check_invariants()?;
-    }
-
-    for (idx, path_data) in BRAND_LOGO.paths.iter().enumerate() {
-        let polys = path_polygons(path_data)
-            .map_err(|e| format!("BRAND_LOGO path[{idx}] parse failed: {e}"))?;
-        check(
-            !polys.is_empty(),
-            format!("BRAND_LOGO path[{idx}] yielded no polygons"),
-        )?;
     }
 
     Ok(())

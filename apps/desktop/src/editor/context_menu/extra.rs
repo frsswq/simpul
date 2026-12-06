@@ -2,7 +2,7 @@
 //! bottom Visio Sheet tabs, and shared context-menu row widgets.
 
 use flow_core::{
-    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, FlowLogo, LOGO_SCALE_STEP_PCT, MAX_LOGO_SCALE_PCT,
+    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, LOGO_SCALE_STEP_PCT, MAX_LOGO_SCALE_PCT,
     MIN_LOGO_SCALE_PCT, set_document, set_document_style,
 };
 use gpui::{
@@ -25,7 +25,7 @@ impl FlowchartEditor {
         mut panel: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let has_logo = matches!(self.flow().logo, Some(FlowLogo::Png { .. }));
+        let has_logo = self.flow().logo.is_some();
         let pct = self.flow().effective_logo_scale_pct();
         let can_shrink = pct > MIN_LOGO_SCALE_PCT;
         let can_grow = pct < MAX_LOGO_SCALE_PCT;

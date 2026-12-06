@@ -232,21 +232,6 @@ pub(super) fn estimate_text_width_pt(text: &str, font: PdfFont, size_pt: f64) ->
     units * size_pt * scale
 }
 
-pub(super) fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
-    Some((
-        f64::from(r) / 255.0,
-        f64::from(g) / 255.0,
-        f64::from(b) / 255.0,
-    ))
-}
-
 pub(super) fn signum_zero(v: f64) -> f64 {
     if v > 0.0 {
         1.0

@@ -12,9 +12,9 @@ use crate::model::{
     MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
-use crate::parse::{FlowError, LoadedFlow};
+use crate::parse::FlowError;
 use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 use crate::workbook::{Sheet, Workbook};
 
 use super::parse::{
@@ -26,15 +26,8 @@ use super::parse::{
 /// Supports both uncompressed `<mxGraphModel>` XML and diagrams.net's default
 /// base64 + raw-deflate + URL-encoded `<diagram>` payload.
 pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
-    read_drawio_with_info(xml).map(|loaded| loaded.flow)
-}
-
-/// Read any draw.io (`.drawio`) diagram along with source page count and import warnings.
-pub fn read_drawio_with_info(xml: &str) -> Result<LoadedFlow, FlowError> {
     let diagram = parse_first_diagram(xml)?;
-    let source_pages = diagram.page_count;
-    let flow = build_flow_from_diagram(diagram)?;
-    Ok(LoadedFlow::from_pages(flow, source_pages))
+    build_flow_from_diagram(diagram)
 }
 
 /// Read all `<diagram>` tabs of a `.drawio` file into a multi-sheet [`Workbook`].
@@ -393,7 +386,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         }
     }
 
-    let template = template_for(&template_id);
+    let template = &SOP_TEMPLATE;
     let top_y = template.frame.title_height + template.frame.gap;
     let body_min_x = template.frame.lane_header_width;
     let (dx, dy) = compute_frame_offset(&lane_cells, &step_cells, top_y, body_min_x);

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::{new_id, normalize_spans_for_lanes, reconcile_line_vias, remove_items};
 use crate::geometry::frame_of;
 use crate::model::{Flow, Lane, LayoutSpacing, Step, TextStyle};
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 
 /// Find the lane covering vertical page coordinate `y`, or the nearest lane.
 pub fn lane_at(flow: &Flow, y: f64) -> Option<&Lane> {
@@ -271,13 +271,12 @@ pub fn remove_lane(flow: &Flow, id: &str) -> Flow {
     set_lanes(&pruned, kept_lanes)
 }
 
-/// Create a new empty grid flow from a template.
-pub fn new_flow(template_id: &str) -> Flow {
-    let template = template_for(template_id);
+/// Create a new empty grid flow from the SOP template.
+pub fn new_flow(_template_id: &str) -> Flow {
+    let template = &SOP_TEMPLATE;
     let mut fields = BTreeMap::new();
-    for field in template.fields {
-        fields.insert(field.key.to_owned(), String::new());
-    }
+    fields.insert(template.title_field.to_owned(), String::new());
+    fields.insert(template.code_field.to_owned(), String::new());
     let lanes = template
         .default_lanes
         .iter()

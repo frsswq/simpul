@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 
 use flow_core::{
     End, GridSlot, LayoutSpacing, MAX_MARGIN_SPACING, MIN_MARGIN_SPACING, OffPageDirection,
-    StepKind, TextStylePatch, Workbook, add_lane, add_line, apply_text_style_to_code,
+    SOP_TEMPLATE, StepKind, TextStylePatch, Workbook, add_lane, add_line, apply_text_style_to_code,
     apply_text_style_to_title, compact_grid, compute_opc_layouts, delete_column, insert_column,
     layout_flow, load_workbook_bytes, move_step_to_new_column, move_step_to_new_track, new_flow,
     opc_gutters, place_step, place_step_in_new_track, remove_items, remove_lane, sample_flow,
     set_column_gap, set_layout_spacing, set_left_margin, set_logo_scale_pct, set_page_breaks,
-    set_right_margin, set_row_gap, split_flow_pages, template_for, update_step_text, write_svg,
+    set_right_margin, set_row_gap, split_flow_pages, update_step_text, write_svg,
     write_workbook_drawio, write_workbook_pdf, write_workbook_vsdx,
 };
 
@@ -45,7 +45,7 @@ fn verify_header_wrap_and_logo_scale() -> Result<(), String> {
     let flow = set_logo_scale_pct(&flow, Some(140));
     flow.check_invariants()?;
 
-    let tpl = template_for(&flow.template);
+    let tpl = &SOP_TEMPLATE;
     let layout = layout_flow(&flow);
     check(
         layout.frame.title.height > tpl.frame.title_height + 1.0,

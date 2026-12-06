@@ -64,7 +64,6 @@ pub(super) struct ParsedPage {
     pub page_name: String,
     pub page_path: String,
     pub page_height_in: f64,
-    pub page_count: usize,
     pub masters: HashMap<String, MasterDefaults>,
     pub shapes: Vec<RawShape>,
     pub connects: Vec<RawConnect>,
@@ -79,7 +78,6 @@ pub(super) fn parse_first_page(parts: &Parts) -> Result<ParsedPage, VsdxError> {
 
 pub(super) fn parse_all_pages(parts: &Parts) -> Result<Vec<ParsedPage>, VsdxError> {
     let page_entries = read_all_page_meta(parts)?;
-    let page_count = page_entries.len().max(1);
 
     let mut masters = HashMap::new();
     for info in read_master_list(parts)? {
@@ -115,7 +113,6 @@ pub(super) fn parse_all_pages(parts: &Parts) -> Result<Vec<ParsedPage>, VsdxErro
             page_name,
             page_path,
             page_height_in,
-            page_count,
             masters: masters.clone(),
             shapes,
             connects,

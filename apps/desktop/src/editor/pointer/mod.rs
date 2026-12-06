@@ -372,7 +372,7 @@ impl FlowchartEditor {
                 return;
             }
             CanvasHit::HeaderLogo => {
-                if matches!(self.flow().logo, Some(flow_core::FlowLogo::Png { .. })) {
+                if self.flow().logo.is_some() {
                     self.open_logo_menu(window, cx);
                 } else {
                     self.action_replace_logo(cx);

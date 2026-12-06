@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use flow_core::style::{FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE};
 use flow_core::{
     Flow, FlowLogo, Frame, Point, compute_header_metrics, decode_logo_png_base64,
-    logo_fit_rect_scaled, logo_place_scaled, logo_svg,
+    logo_fit_rect_scaled,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Image, ImageFormat, PathBuilder, Pixels,
@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::{
-    color_frame_line, color_ink, color_lane_divider, color_logo, color_paper, paint_wrapped_text,
+    color_frame_line, color_ink, color_lane_divider, color_paper, paint_wrapped_text,
     rect_to_screen, to_screen, xml_escape,
 };
 use crate::camera::Camera;
@@ -87,33 +87,10 @@ pub(super) fn paint_frame(
         BorderStyle::Solid,
     ));
 
-    // Brand logo (optional template vector, custom raster PNG, or subtle click-to-add placeholder)
+    // Optional custom raster PNG logo or subtle click-to-add placeholder
     let logo_scale = flow.effective_logo_scale();
     match &flow.logo {
         None => {
-            if let Some(logo) = template.logo {
-                let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
-                let mark_bounds = rect_to_screen(viewport, camera, mark);
-                let logo_xml = logo_svg(&logo);
-                let _ = window.paint_svg(
-                    mark_bounds,
-                    SharedString::from("template-logo"),
-                    Some(logo_xml.as_bytes()),
-                    TransformationMatrix::unit(),
-                    color_logo(),
-                    cx,
-                );
-            } else {
-                paint_empty_logo_placeholder(
-                    logo_box_bounds,
-                    camera.zoom,
-                    hovered_logo,
-                    window,
-                    cx,
-                );
-            }
-        }
-        Some(FlowLogo::Hidden) => {
             paint_empty_logo_placeholder(logo_box_bounds, camera.zoom, hovered_logo, window, cx);
         }
         Some(FlowLogo::Png {

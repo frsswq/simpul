@@ -10,8 +10,8 @@ mod shapes;
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, Flow, Frame, Hop, OffPageConnector, Point, Rect, Side, StepKind, step_by_id,
-    template_for,
+    ComputedLayout, Flow, Frame, Hop, OffPageConnector, Point, Rect, SOP_TEMPLATE, Side, StepKind,
+    step_by_id,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight, Hsla,
@@ -47,9 +47,6 @@ pub fn color_frame_line() -> Hsla {
 }
 pub fn color_lane_divider() -> Hsla {
     rgb(0x808080).into()
-}
-pub fn color_logo() -> Hsla {
-    rgb(theme::BRAND_NAVY).into()
 }
 pub fn color_accent() -> Hsla {
     rgb(theme::PRIMARY).into()
@@ -232,7 +229,7 @@ pub fn paint_canvas(
         }
     }
     let frame = &expanded_frame;
-    let template = template_for(&state.flow.template);
+    let template = &SOP_TEMPLATE;
     let mut content_camera = state.camera;
     content_camera.offset.x += left_gutter * content_camera.zoom;
 

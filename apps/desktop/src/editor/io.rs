@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use flow_core::{
-    Workbook, import_logo_bytes, load_workbook_bytes, set_logo, set_logo_scale_pct, template_for,
+    SOP_TEMPLATE, Workbook, import_logo_bytes, load_workbook_bytes, set_logo, set_logo_scale_pct,
     write_file_atomic, write_png, write_workbook_drawio, write_workbook_pdf, write_workbook_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
@@ -587,7 +587,7 @@ impl FlowchartEditor {
         {
             return stem.to_owned();
         }
-        let template = template_for(&self.flow().template);
+        let template = &SOP_TEMPLATE;
         let raw = self
             .flow()
             .fields

@@ -6,10 +6,8 @@ use std::io::{Cursor, Write as _};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, Event};
 
-use crate::logo::Logo;
 use crate::model::{Point, Rect};
 use crate::style::{FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, PAPER, PX_PER_INCH, STROKE};
-use crate::svg_path::path_polygons;
 
 use super::VsdxError;
 pub use super::geometry::{Align, Margins, ShapeStyle};
@@ -526,78 +524,6 @@ impl PageWriter {
                 write_properties(w, style.props)?;
                 write_box_geometry(w, width, height)?;
                 write_text_elem(w, style.text)?;
-                Ok(())
-            })?;
-        Ok(())
-    }
-
-    /// Emit the vector brand mark shape inside the header logo area.
-    pub fn logo(&mut self, id: usize, rect: Rect, logo: &Logo) -> Result<(), VsdxError> {
-        let width = rect.width / PX_PER_INCH;
-        let height = rect.height / PX_PER_INCH;
-        let sx = width / logo.width;
-        let sy = height / logo.height;
-        let pin_x = self.x(rect.x) + width / 2.0;
-        let pin_y = self.y(rect.y) - height / 2.0;
-        let id_s = id.to_string();
-
-        let mut all_polygons: Vec<Vec<Point>> = Vec::new();
-        for path in logo.paths {
-            all_polygons.extend(path_polygons(path)?);
-        }
-
-        self.shapes_writer
-            .create_element("Shape")
-            .with_attributes([
-                ("ID", id_s.as_str()),
-                ("NameU", "Logo"),
-                ("Name", "Logo"),
-                ("Type", "Shape"),
-                ("LineStyle", "3"),
-                ("FillStyle", "3"),
-                ("TextStyle", "3"),
-            ])
-            .write_inner_content(|w| {
-                write_cell_num(w, "PinX", pin_x, None)?;
-                write_cell_num(w, "PinY", pin_y, None)?;
-                write_cell_num(w, "Width", width, None)?;
-                write_cell_num(w, "Height", height, None)?;
-                write_cell_num(w, "LocPinX", width / 2.0, Some("Width*0.5"))?;
-                write_cell_num(w, "LocPinY", height / 2.0, Some("Height*0.5"))?;
-                write_cell_str(w, "LayerMember", "0", None)?;
-                write_cell_str(w, "FillForegnd", logo.color, None)?;
-                write_cell_num(w, "FillPattern", 1.0, None)?;
-                write_cell_num(w, "LinePattern", 0.0, None)?;
-                write_properties(w, &[("SimpulRole", "logo-image")])?;
-
-                for (section_idx, polygon) in all_polygons.iter().enumerate() {
-                    let Some(&first) = polygon.first() else {
-                        continue;
-                    };
-                    let ix_s = section_idx.to_string();
-                    w.create_element("Section")
-                        .with_attributes([("N", "Geometry"), ("IX", ix_s.as_str())])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "NoFill", 0.0, None)?;
-                            write_cell_num(w, "NoLine", 1.0, None)?;
-                            write_cell_num(w, "NoShow", 0.0, None)?;
-                            write_cell_num(w, "NoSnap", 0.0, None)?;
-                            for (index, pt) in
-                                polygon.iter().chain(std::iter::once(&first)).enumerate()
-                            {
-                                let row_t = if index == 0 { "MoveTo" } else { "LineTo" };
-                                let row_ix = (index + 1).to_string();
-                                w.create_element("Row")
-                                    .with_attributes([("T", row_t), ("IX", row_ix.as_str())])
-                                    .write_inner_content(|w| {
-                                        write_cell_num(w, "X", pt.x * sx, None)?;
-                                        write_cell_num(w, "Y", height - pt.y * sy, None)?;
-                                        Ok(())
-                                    })?;
-                            }
-                            Ok(())
-                        })?;
-                }
                 Ok(())
             })?;
         Ok(())

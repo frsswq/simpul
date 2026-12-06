@@ -1,9 +1,8 @@
 //! Shared header text wrapping, dynamic header height, and scaled logo placement used across
 //! the desktop canvas and every exporter (`.svg`, `.png`, `.pdf`, `.drawio`, `.vsdx`).
 
-use crate::logo::Logo;
 use crate::model::{Flow, Rect};
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 
 /// Deterministic header layout measurements for a flowchart's title bar, logo box, and code box.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,8 +112,8 @@ pub fn compute_header_metrics(
     frame_width: f64,
     page_badge: Option<(usize, usize)>,
 ) -> HeaderLayoutMetrics {
-    let spec = template_for(&flow.template).frame;
-    let template = template_for(&flow.template);
+    let template = &SOP_TEMPLATE;
+    let spec = template.frame;
     let logo_scale = flow.effective_logo_scale();
     let logo_width = (spec.logo_width * logo_scale.max(1.0)).round();
     let code_width = spec.code_width;
@@ -193,9 +192,4 @@ pub fn logo_fit_rect_scaled(box_rect: Rect, width: f64, height: f64, scale: f64)
         w,
         h,
     )
-}
-
-/// Logo bounding box centered inside `box_rect`, scaled by `scale`.
-pub fn logo_place_scaled(box_rect: Rect, logo: &Logo, scale: f64) -> Rect {
-    logo_fit_rect_scaled(box_rect, logo.width, logo.height, scale)
 }

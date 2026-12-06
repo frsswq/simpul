@@ -8,9 +8,9 @@ use crate::model::{
     MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
-use crate::parse::{FlowError, LoadedFlow};
+use crate::parse::FlowError;
 use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 use crate::workbook::{Sheet, Workbook};
 
 use super::media::extract_logo_from_vsdx;
@@ -28,20 +28,11 @@ use super::resolve::{
 /// Native Visio shapes, CFF swimlanes, master types, and `<Connects>` are always the
 /// source of truth so edits made in Microsoft Visio are preserved.
 pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
-    read_vsdx_with_info(bytes).map(|loaded| loaded.flow)
-}
-
-/// Read any Microsoft Visio `.vsdx` archive along with source page count and import warnings.
-pub fn read_vsdx_with_info(bytes: &[u8]) -> Result<LoadedFlow, FlowError> {
     let parts = unzip_parts(bytes)
         .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
-
     let parsed = parse_first_page(&parts)
         .map_err(|err| FlowError::Validation(format!("could not parse Visio page: {err}")))?;
-    let source_pages = parsed.page_count;
-
-    let flow = build_flow_from_page(parsed, &parts)?;
-    Ok(LoadedFlow::from_pages(flow, source_pages))
+    build_flow_from_page(parsed, &parts)
 }
 
 /// Read every foreground page of a Microsoft Visio `.vsdx` archive into a multi-sheet [`Workbook`].
@@ -289,7 +280,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         step_shapes.push(shape);
     }
 
-    let template = template_for(&template_id);
+    let template = &SOP_TEMPLATE;
     let top_y = template.frame.title_height + template.frame.gap;
     let body_min_x = template.frame.lane_header_width;
     let (dx, dy) = compute_frame_offset(&lane_sheets, &step_shapes, top_y, body_min_x);

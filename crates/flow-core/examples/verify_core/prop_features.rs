@@ -607,10 +607,7 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
         width,
         height,
         ref data_base64,
-    } = imported
-    else {
-        return Err("expected FlowLogo::Png from SVG import".to_owned());
-    };
+    } = imported;
     check(
         width > 0 && height > 0 && !data_base64.is_empty(),
         "imported logo had empty dimensions or data",
@@ -662,14 +659,6 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
             format!("{label}: invalid PNG output"),
         )?;
     }
-
-    // Hidden logos must export cleanly as empty.
-    let legacy_hidden = set_logo(&sample, Some(FlowLogo::Hidden));
-    let hidden_svg = write_svg(&legacy_hidden);
-    check(
-        !hidden_svg.contains("data:image/png;base64,") && !hidden_svg.contains("#1D3863"),
-        "legacy hidden logo SVG unexpectedly rendered a logo",
-    )?;
     Ok(())
 }
 

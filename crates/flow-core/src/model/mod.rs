@@ -492,12 +492,10 @@ impl Line {
     }
 }
 
-/// Optional replacement for the top-left flowchart brand mark (`None` uses the template default).
+/// Optional custom logo placed in the top-left header box (`None` leaves the logo box blank).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum FlowLogo {
-    /// Hide the logo inside the top-left header box.
-    Hidden,
     /// Custom logo normalized to PNG (`width x height` pixels), stored as standard base64.
     Png {
         width: u32,

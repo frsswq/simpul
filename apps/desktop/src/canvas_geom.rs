@@ -1,8 +1,8 @@
 //! Pure geometric hit-testing and spatial strict-grid drop target resolution for the canvas.
 
 use flow_core::{
-    CELL_HEIGHT, ComputedLayout, Flow, GridSlot, Point, Rect, Side, Step, StepKind,
-    document_box_rect, end_point_rect, template_for,
+    CELL_HEIGHT, ComputedLayout, Flow, GridSlot, Point, Rect, SOP_TEMPLATE, Side, Step, StepKind,
+    document_box_rect, end_point_rect,
 };
 
 /// Spatial target on the strict swimlane-column grid when dragging or dropping a shape.
@@ -240,7 +240,7 @@ pub fn hit_drop_target(
     layout: &ComputedLayout,
     world_pt: Point,
 ) -> Option<GridDropTarget> {
-    let spec = template_for(&flow.template).frame;
+    let spec = SOP_TEMPLATE.frame;
     let first_lane = layout.lanes.first()?;
     let last_lane = layout.lanes.last()?;
     if world_pt.x < spec.lane_header_width

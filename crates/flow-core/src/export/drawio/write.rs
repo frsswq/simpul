@@ -3,15 +3,12 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use quick_xml::Writer;
 
 use crate::geometry::{
     document_box_rect, document_stack_back_rect, layout_flow, shows_number, step_by_id,
 };
-use crate::header_layout::{logo_fit_rect_scaled, logo_place_scaled};
-use crate::logo::{Logo, logo_svg};
+use crate::header_layout::logo_fit_rect_scaled;
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind, TextStyle, Waypoint,
 };
@@ -20,7 +17,7 @@ use crate::style::{
     DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE, LANE_DIVIDER,
     NUMBER_FONT_SIZE, STROKE, TEXT_SPACING,
 };
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 use crate::workbook::Workbook;
 
 fn box_style() -> String {
@@ -262,7 +259,7 @@ pub fn write_workbook_drawio(workbook: &Workbook) -> String {
 /// Serialize `flow` as native draw.io XML with swimlane containers, child step badges,
 /// child document callouts, native shapes, and orthogonal connectors.
 pub fn write_drawio(flow: &Flow) -> String {
-    let template = template_for(&flow.template);
+    let template = &SOP_TEMPLATE;
     let title = flow
         .fields
         .get(template.title_field)
@@ -290,7 +287,7 @@ fn write_diagram_element(
 ) -> std::io::Result<()> {
     let layout = layout_flow(flow);
     let frame = &layout.frame;
-    let template = template_for(&flow.template);
+    let template = &SOP_TEMPLATE;
     let steps = step_by_id(flow);
     let paths = &layout.line_paths;
 
@@ -363,54 +360,32 @@ fn write_diagram_element(
                         )?;
 
                         let logo_scale = flow.effective_logo_scale();
-                        match &flow.logo {
-                            None => {
-                                if let Some(logo) = template.logo {
-                                    let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
-                                    let logo_img_style = format!(
-                                        "shape=image;imageAspect=1;aspect=fixed;image={};simpulRole=logo-image;",
-                                        logo_data_uri(&logo)
-                                    );
-                                    write_vertex(
-                                        w,
-                                        "logo-image",
-                                        "1",
-                                        "",
-                                        &logo_img_style,
-                                        mark.x,
-                                        mark.y,
-                                        mark.width,
-                                        mark.height,
-                                    )?;
-                                }
-                            }
-                            Some(FlowLogo::Hidden) => {}
-                            Some(FlowLogo::Png {
-                                width,
-                                height,
-                                data_base64,
-                            }) => {
-                                let mark = logo_fit_rect_scaled(
-                                    frame.logo,
-                                    f64::from(*width),
-                                    f64::from(*height),
-                                    logo_scale,
-                                );
-                                let logo_img_style = format!(
-                                    "shape=image;imageAspect=1;aspect=fixed;image=data:image/png,{data_base64};simpulRole=logo-image;"
-                                );
-                                write_vertex(
-                                    w,
-                                    "logo-image",
-                                    "1",
-                                    "",
-                                    &logo_img_style,
-                                    mark.x,
-                                    mark.y,
-                                    mark.width,
-                                    mark.height,
-                                )?;
-                            }
+                        if let Some(FlowLogo::Png {
+                            width,
+                            height,
+                            data_base64,
+                        }) = &flow.logo
+                        {
+                            let mark = logo_fit_rect_scaled(
+                                frame.logo,
+                                f64::from(*width),
+                                f64::from(*height),
+                                logo_scale,
+                            );
+                            let logo_img_style = format!(
+                                "shape=image;imageAspect=1;aspect=fixed;image=data:image/png,{data_base64};simpulRole=logo-image;"
+                            );
+                            write_vertex(
+                                w,
+                                "logo-image",
+                                "1",
+                                "",
+                                &logo_img_style,
+                                mark.x,
+                                mark.y,
+                                mark.width,
+                                mark.height,
+                            )?;
                         }
 
                         let code_font = flow.effective_code_font();
@@ -647,11 +622,6 @@ fn label_offset(path: &[Point]) -> f64 {
     let first = lengths.first().copied().unwrap_or(0.0);
     let along = 24.0_f64.min(first / 2.0);
     -1.0 + (2.0 * along) / total
-}
-
-fn logo_data_uri(logo: &Logo) -> String {
-    let svg = logo_svg(logo);
-    format!("data:image/svg+xml,{}", STANDARD.encode(svg.as_bytes()))
 }
 
 const fn fraction(side: Side, at: f64) -> (f64, f64) {

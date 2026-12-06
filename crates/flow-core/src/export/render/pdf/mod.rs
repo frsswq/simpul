@@ -1,7 +1,7 @@
 //! Pure-Rust vector PDF 1.4 page generator for `FlowPage` diagrams.
 //!
 //! Emits crisp vector shapes, connectors, semicircular crossing jump arcs, arrowheads,
-//! vector logo polygons (or RGB image `XObject` streams for custom PNG logos), and selectable
+//! RGB image `XObject` streams for custom PNG logos, and selectable
 //! `WinAnsiEncoding` text. Pages containing characters outside `WinAnsiEncoding` return
 //! `None` so the caller falls back seamlessly to high-DPI `resvg` raster PDF rendering.
 
@@ -13,7 +13,7 @@ use crate::geometry::{
     ComputedLayout, Frame, document_box_rect, document_stack_back_rect, layout_flow,
     line_label_point, number_box_rect, shows_number,
 };
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
+use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled};
 use crate::hops::{HOP_RADIUS, Hop, line_hops};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters};
@@ -21,15 +21,13 @@ use crate::style::{
     ARROW_SIZE, DOCUMENT_FONT_SIZE, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE,
     NUMBER_FONT_SIZE, PX_PER_INCH, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
 };
-use crate::svg_path::path_polygons;
-use crate::template::{Template, template_for};
 
 use super::RenderError;
 use super::svg::SHEET_MARGIN_PX;
 pub(in crate::export::render) use encoding::PdfImageXObject;
 use encoding::{
     PdfFont, decode_logo_pdf_image, encode_winansi_literal, estimate_text_width_pt,
-    page_is_winansi, parse_hex_rgb, signum_zero,
+    page_is_winansi, signum_zero,
 };
 
 const PDF_POINTS_PER_INCH: f64 = 72.0;
@@ -52,7 +50,7 @@ pub(in crate::export::render) fn try_render_vector_page(
     page: &FlowPage,
 ) -> Result<Option<VectorPdfPage>, RenderError> {
     let flow = &page.flow;
-    let template = template_for(&flow.template);
+    let template = &crate::template::SOP_TEMPLATE;
     let page_badge = (page.total_pages > 1).then_some((page.page_number, page.total_pages));
 
     if !page_is_winansi(flow, template, &page.off_page_connectors, page_badge) {
@@ -87,7 +85,7 @@ pub(in crate::export::render) fn try_render_vector_page(
         page_h_px * PX_TO_PT
     );
 
-    let logo_image = render_frame(&mut writer, flow, &frame, template, page_badge)?;
+    let logo_image = render_frame(&mut writer, flow, &frame, page_badge)?;
 
     writer.x_offset_px = left_gutter;
     render_connectors(&mut writer, flow, &layout);
@@ -249,7 +247,6 @@ fn render_frame(
     canvas: &mut PdfCanvas,
     flow: &Flow,
     frame: &Frame,
-    template: &Template,
     page_badge: Option<(usize, usize)>,
 ) -> Result<Option<PdfImageXObject>, RenderError> {
     let frame_grey = (217.0 / 255.0, 217.0 / 255.0, 217.0 / 255.0);
@@ -265,59 +262,28 @@ fn render_frame(
 
     let mut logo_image = None;
     let logo_scale = flow.effective_logo_scale();
-    match &flow.logo {
-        None => {
-            if let Some(logo) = template.logo {
-                let mark = logo_place_scaled(frame.logo, &logo, logo_scale);
-                let scale_x = mark.width / logo.width;
-                let scale_y = mark.height / logo.height;
-                let (r, g, b) = parse_hex_rgb(logo.color).unwrap_or((0.0, 0.23, 0.45));
-                canvas.set_fill_rgb(r, g, b);
-                for path_data in logo.paths {
-                    if let Ok(polys) = path_polygons(path_data) {
-                        for poly in polys {
-                            if poly.len() < 3 {
-                                continue;
-                            }
-                            for (idx, pt) in poly.iter().enumerate() {
-                                let world =
-                                    Point::new(mark.x + pt.x * scale_x, mark.y + pt.y * scale_y);
-                                if idx == 0 {
-                                    canvas.move_to(world);
-                                } else {
-                                    canvas.line_to(world);
-                                }
-                            }
-                            canvas.stream.push_str("h f\n");
-                        }
-                    }
-                }
-            }
-        }
-        Some(FlowLogo::Hidden) => {}
-        Some(FlowLogo::Png {
-            width,
-            height,
-            data_base64,
-        }) => {
-            if let Some(img_obj) = decode_logo_pdf_image(data_base64)? {
-                let mark = logo_fit_rect_scaled(
-                    frame.logo,
-                    f64::from(*width),
-                    f64::from(*height),
-                    logo_scale,
-                );
-                let lx = canvas.px_x(mark.x);
-                let ly = canvas.px_y(mark.bottom());
-                let lw = mark.width * PX_TO_PT;
-                let lh = mark.height * PX_TO_PT;
-                let _ = writeln!(
-                    canvas.stream,
-                    "q {lw:.2} 0 0 {lh:.2} {lx:.2} {ly:.2} cm /Logo0 Do Q"
-                );
-                logo_image = Some(img_obj);
-            }
-        }
+    if let Some(FlowLogo::Png {
+        width,
+        height,
+        data_base64,
+    }) = &flow.logo
+        && let Some(img_obj) = decode_logo_pdf_image(data_base64)?
+    {
+        let mark = logo_fit_rect_scaled(
+            frame.logo,
+            f64::from(*width),
+            f64::from(*height),
+            logo_scale,
+        );
+        let lx = canvas.px_x(mark.x);
+        let ly = canvas.px_y(mark.bottom());
+        let lw = mark.width * PX_TO_PT;
+        let lh = mark.height * PX_TO_PT;
+        let _ = writeln!(
+            canvas.stream,
+            "q {lw:.2} 0 0 {lh:.2} {lx:.2} {ly:.2} cm /Logo0 Do Q"
+        );
+        logo_image = Some(img_obj);
     }
 
     let header_metrics = compute_header_metrics(flow, frame.width, page_badge);

@@ -79,9 +79,6 @@ pub const RING: u32 = 0x2B579A;
 /// Destructive / error accent (`--destructive`).
 pub const DESTRUCTIVE: u32 = 0xC42B1C;
 
-/// brand brand mark navy (`logo.svg`).
-pub const BRAND_NAVY: u32 = 0x1D3863;
-
 /// Canvas pasteboard, elevated page sheet, and grid slot outlines.
 pub const PASTEBOARD: u32 = 0xE6E6E6;
 pub const PAGE_BORDER: u32 = 0xC8C6C4;

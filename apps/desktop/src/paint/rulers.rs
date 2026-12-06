@@ -2,7 +2,7 @@
 //! insertion guides (`Cell`, `InsertColumn`, `InsertTrack`) shown only during active drags.
 
 use flow_core::{
-    CELL_HEIGHT, CELL_WIDTH, ComputedLayout, Flow, Frame, Point, Rect, StepKind, template_for,
+    CELL_HEIGHT, CELL_WIDTH, ComputedLayout, Flow, Frame, Point, Rect, SOP_TEMPLATE, StepKind,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Pixels, TextAlign, Window, fill, point,
@@ -163,7 +163,7 @@ pub(super) fn paint_drop_target_preview(
             let Some(last_lane) = layout.lanes.last() else {
                 return;
             };
-            let spec = template_for(&flow.template).frame;
+            let spec = SOP_TEMPLATE.frame;
 
             let is_append = *col >= layout.col_count();
             let seam_x = if is_append {

@@ -4,15 +4,14 @@
 use std::collections::HashMap;
 
 use crate::edits::resolve_all_line_sides_with_geometry;
-use crate::header_layout::{compute_header_metrics, logo_fit_rect_scaled, logo_place_scaled};
-use crate::logo::Logo;
+use crate::header_layout::compute_header_metrics;
 use crate::metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
     AstarScratch, BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, orthogonal_path, path_through,
     route_orthogonal_avoiding_with_scratch, segment_hits_any_obstacle,
 };
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 
 /// Canonical grid cell width matching Process/Decision/Subprocess shapes.
 pub const CELL_WIDTH: f64 = 120.0;
@@ -119,7 +118,7 @@ impl ComputedLayout {
         if let Some(band) = self.columns.get(usize::from(col)) {
             return band.x;
         }
-        let spec = template_for(&flow.template).frame;
+        let spec = SOP_TEMPLATE.frame;
         let col_gap = flow.spacing.col_gap(false);
         let pad_left = flow.spacing.pad_left();
         if let Some(last) = self.columns.last() {
@@ -151,7 +150,7 @@ impl ComputedLayout {
         world_pt: Point,
         max_visible_cols: u16,
     ) -> Option<GridSlot> {
-        let spec = template_for(&flow.template).frame;
+        let spec = SOP_TEMPLATE.frame;
         let first_lane = self.lanes.first()?;
         let last_lane = self.lanes.last()?;
         if world_pt.x < spec.lane_header_width
@@ -286,16 +285,6 @@ pub fn line_label_point(points: &[Point]) -> Option<Point> {
     ))
 }
 
-/// Fit any aspect-ratio logo centered inside `box_rect` with a 12 px margin.
-pub fn logo_fit_rect(box_rect: Rect, width: f64, height: f64) -> Rect {
-    logo_fit_rect_scaled(box_rect, width, height, 1.0)
-}
-
-/// Logo bounding box centered inside `box_rect` with a 12 px margin.
-pub fn logo_place(box_rect: Rect, logo: &Logo) -> Rect {
-    logo_place_scaled(box_rect, logo, 1.0)
-}
-
 /// Return the side of `rect` closest to `point`.
 pub fn nearest_side_rect(rect: Rect, point: Point) -> Side {
     let distances = [
@@ -328,7 +317,7 @@ pub(crate) struct GridGeometry {
 /// Compute column bands, lane heights, step bounding boxes, and obstacle rectangles (steps +
 /// document callouts) without routing connectors.
 pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
-    let spec = template_for(&flow.template).frame;
+    let spec = SOP_TEMPLATE.frame;
 
     // 1. Determine occupied columns and whether each column holds a document callout.
     let col_count = flow
@@ -595,7 +584,7 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
 /// `metrics.hops` is left default until the caller computes crossing hops via
 /// [`crate::line_hops_with_metrics`].
 pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) {
-    let spec = template_for(&flow.template).frame;
+    let spec = SOP_TEMPLATE.frame;
     let spacing = &flow.spacing;
     let GridGeometry {
         columns,

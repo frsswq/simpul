@@ -14,14 +14,13 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::geometry::{end_point_rect, layout_flow, shows_number};
-use crate::header_layout::{logo_fit_rect_scaled, logo_place_scaled};
+use crate::header_layout::logo_fit_rect_scaled;
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::encode_page_breaks;
 use crate::style::{FRAME_LINE, FRAME_STROKE, INK, PAPER, PX_PER_INCH, STROKE, TEXT_SPACING};
-use crate::svg_path::PathError;
-use crate::template::template_for;
+use crate::template::SOP_TEMPLATE;
 use crate::workbook::Workbook;
 
 use package::{
@@ -75,12 +74,10 @@ pub enum VsdxError {
     MissingMaster(String),
     #[error("Visio archive exceeds safety limits: {0}")]
     ArchiveLimitExceeded(String),
-    #[error("SVG path error: {0}")]
-    SvgPath(#[from] PathError),
 }
 
 pub use geometry::padded_path;
-pub use read::{read_vsdx, read_vsdx_with_info, read_workbook_vsdx};
+pub use read::{read_vsdx, read_workbook_vsdx};
 
 /// Export a single flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
 pub fn write_vsdx(flow: &Flow) -> Result<Vec<u8>, VsdxError> {
@@ -214,7 +211,7 @@ pub fn write_workbook_vsdx_with_starter(
 
     let doc_title = workbook
         .active_flow()
-        .and_then(|f| f.fields.get(template_for(&f.template).title_field))
+        .and_then(|f| f.fields.get(SOP_TEMPLATE.title_field))
         .map_or("", String::as_str);
     let clean = clean_package(parts, doc_title)?;
     zip_parts(&clean)
@@ -237,7 +234,7 @@ fn build_vsdx_page_xml(
     let page_width = (frame.width + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
     let page_height = (frame.height + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
     let mut page = PageWriter::new(page_height, PAGE_MARGIN_PX);
-    let template = template_for(&flow.template);
+    let template = &SOP_TEMPLATE;
     let title = flow
         .fields
         .get(template.title_field)
@@ -524,32 +521,20 @@ fn build_vsdx_page_xml(
         },
     )?;
     let logo_scale = flow.effective_logo_scale();
-    match &flow.logo {
-        None => {
-            if let Some(logo) = template.logo {
-                page.logo(
-                    logo_id,
-                    logo_place_scaled(frame.logo, &logo, logo_scale),
-                    &logo,
-                )?;
-            }
-        }
-        Some(FlowLogo::Hidden) => {}
-        Some(FlowLogo::Png {
-            width,
-            height,
-            data_base64,
-        }) => {
-            if media::embed_logo_png_for_page(parts, page_num, data_base64)? {
-                let mark = logo_fit_rect_scaled(
-                    frame.logo,
-                    f64::from(*width),
-                    f64::from(*height),
-                    logo_scale,
-                );
-                page.foreign_logo(logo_id, mark)?;
-            }
-        }
+    if let Some(FlowLogo::Png {
+        width,
+        height,
+        data_base64,
+    }) = &flow.logo
+        && media::embed_logo_png_for_page(parts, page_num, data_base64)?
+    {
+        let mark = logo_fit_rect_scaled(
+            frame.logo,
+            f64::from(*width),
+            f64::from(*height),
+            logo_scale,
+        );
+        page.foreign_logo(logo_id, mark)?;
     }
     let code_size_s = flow.code_style.size.map(|s| s.to_string());
     let mut code_props: Vec<(&str, &str)> = vec![("SimpulRole", "code")];
