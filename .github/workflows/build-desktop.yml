@@ -138,7 +138,7 @@ jobs:
             target/aarch64-apple-darwin/release-thin/simpul \
             target/x86_64-apple-darwin/release-thin/simpul \
             -output target/universal-apple-darwin/release-thin/simpul
-          lipo -verify_arch arm64 x86_64 target/universal-apple-darwin/release-thin/simpul
+          lipo target/universal-apple-darwin/release-thin/simpul -verify_arch arm64 x86_64
           lipo -info target/universal-apple-darwin/release-thin/simpul
 
       # Secrets are exposed only to the signing steps, not to the cargo build.

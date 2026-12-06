@@ -61,7 +61,7 @@ if [[ -f "$ROOT/apps/desktop/assets/fonts/LICENSE.txt" ]]; then
 fi
 
 if [[ "$ARCH" == "universal" ]]; then
-    lipo -verify_arch arm64 x86_64 "$APP_DIR/Contents/MacOS/simpul"
+    lipo "$APP_DIR/Contents/MacOS/simpul" -verify_arch arm64 x86_64
 fi
 
 cat <<PLIST > "$APP_DIR/Contents/Info.plist"
