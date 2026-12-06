@@ -133,7 +133,7 @@ pub(super) fn line_style() -> String {
 
 /// Escape an XML attribute value including newlines (`&#xa;`) so XML 1.0 attribute-value
 /// normalization and draw.io preserve multi-line text (e.g. bulleted document callouts).
-fn escape_xml_attr_multiline(value: &str) -> String {
+pub(super) fn escape_xml_attr_multiline(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -541,7 +541,9 @@ fn write_diagram_element(
                                     let cell_id = format!("line-{}", line.id);
                                     let src_id = format!("step-{}", from.id);
                                     let tgt_id = format!("step-{}", to.id);
-                                    let label_val = line.label.as_deref().unwrap_or("");
+                                    let label_val = escape_xml_attr_multiline(
+                                        line.label.as_deref().unwrap_or(""),
+                                    );
                                     let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
                                     let waypoints: &[Point] = if path.len() > 2 {
                                         &path[1..path.len() - 1]
@@ -550,9 +552,12 @@ fn write_diagram_element(
                                     };
 
                                     w.create_element("mxCell")
+                                        .with_attribute(("id", cell_id.as_str()))
+                                        .with_attribute(Attribute {
+                                            key: QName(b"value"),
+                                            value: Cow::Borrowed(label_val.as_bytes()),
+                                        })
                                         .with_attributes([
-                                            ("id", cell_id.as_str()),
-                                            ("value", label_val),
                                             ("style", edge_style.as_str()),
                                             ("edge", "1"),
                                             ("parent", "1"),

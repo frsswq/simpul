@@ -6,12 +6,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use flow_core::{
-    DocumentStyle, FlowLogo, GridSlot, History, Sheet, Side, StepKind, Workbook, add_lane,
-    add_line, chain_step, compact_grid, document_box_rect, import_logo_bytes, layout_flow,
-    line_hops, load_flow_bytes, load_workbook_bytes, move_step_to_slot, renumber, reorder_lane,
-    sample_flow, set_document, set_document_style, set_logo, set_page_breaks,
-    step_visual_bottom_rect, step_visual_right_rect, update_step_text, write_drawio, write_pdf,
-    write_svg, write_vsdx, write_workbook_drawio, write_workbook_vsdx,
+    DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, FlowLogo, GridSlot, History, Sheet, Side, StepKind,
+    Workbook, add_lane, add_line, chain_step, compact_grid, document_box_rect, import_logo_bytes,
+    layout_flow, line_hops, load_flow_bytes, load_workbook_bytes, move_step_to_slot, renumber,
+    reorder_lane, sample_flow, set_document, set_document_style, set_logo, set_page_breaks,
+    split_flow_pages, step_visual_bottom_rect, step_visual_right_rect, update_step_text,
+    worst_case_workbook, write_drawio, write_pdf, write_png, write_svg, write_vsdx,
+    write_workbook_drawio, write_workbook_pdf, write_workbook_vsdx,
 };
 use zip::ZipArchive;
 
@@ -220,8 +221,227 @@ pub(crate) fn verify_edit_undo_layout_export_soak(out_dir: Option<&Path>) -> Res
     verify_multiline_document_callouts()?;
     verify_drawio_importer_edge_cases()?;
     verify_split_pages_export_and_roundtrip(out_dir)?;
+    verify_worst_case_workbook(out_dir)?;
 
     Ok(())
+}
+
+/// Verify the realistic 12-sheet `worst_case_workbook` fixture through invariants, layout,
+/// crossing hops, split pagination, `.drawio`/`.vsdx` lossless round-trips, PDF, and PNG export.
+fn verify_worst_case_workbook(out_dir: Option<&Path>) -> Result<(), String> {
+    let wb = worst_case_workbook();
+    wb.check_invariants()?;
+    check(
+        wb.sheets.len() == 12,
+        format!(
+            "worst_case_workbook expected 12 sheets, got {}",
+            wb.sheets.len()
+        ),
+    )?;
+    check(
+        wb.sheets[0].flow.steps.is_empty() && wb.sheets[0].flow.lanes.len() == 1,
+        "worst_case sheet 1 must be empty with 1 lane",
+    )?;
+    check(
+        wb.sheets[1].flow.steps.len() == 1 && wb.sheets[1].name == "A",
+        "worst_case sheet 2 must have 1 step and 1-char sheet name 'A'",
+    )?;
+    check(
+        matches!(
+            wb.sheets[1].flow.logo,
+            Some(FlowLogo::Png { width, height, .. }) if width >= height * 4
+        ),
+        "worst_case sheet 2 must carry a panoramic custom PNG logo",
+    )?;
+    check(
+        wb.sheets[4].name.len() == 50,
+        format!(
+            "worst_case sheet 5 name expected 50 chars, got {}",
+            wb.sheets[4].name.len()
+        ),
+    )?;
+
+    // Exercise layout, hops, pagination, SVG, PDF, and PNG on every sheet.
+    let mut multipage_pages = 0usize;
+    let mut multipage_opcs = 0usize;
+    for (idx, sheet) in wb.sheets.iter().enumerate() {
+        let layout = layout_flow(&sheet.flow);
+        check(
+            layout.frame.width.is_finite()
+                && layout.frame.height.is_finite()
+                && layout.frame.width > 0.0
+                && layout.frame.height > 0.0,
+            format!("worst_case sheet[{idx}] invalid frame bounds"),
+        )?;
+        let _hops = line_hops(&layout.line_paths);
+        let pages = split_flow_pages(&sheet.flow, DEFAULT_MAX_COLS_PER_PAGE);
+        check(
+            !pages.is_empty(),
+            format!("worst_case sheet[{idx}] split_flow_pages returned empty"),
+        )?;
+        if idx == 3 {
+            multipage_pages = pages.len();
+            multipage_opcs = pages.iter().map(|p| p.off_page_connectors.len()).sum();
+        }
+        // Rasterize SVG/PDF/PNG on the 4 core stress sheets (empty, single, typography, multipage)
+        // plus one overflow tab sheet so guardrails stay fast while exercising every shape class.
+        if idx <= 4 {
+            let svg = write_svg(&sheet.flow);
+            check(
+                svg.starts_with("<svg") && svg.contains("</svg>"),
+                format!("worst_case sheet[{idx}] write_svg produced invalid SVG"),
+            )?;
+            let pdf = write_pdf(&sheet.flow)
+                .map_err(|e| format!("worst_case sheet[{idx}] write_pdf failed: {e}"))?;
+            check(
+                pdf.starts_with(b"%PDF"),
+                format!("worst_case sheet[{idx}] write_pdf missing %PDF header"),
+            )?;
+            let png = write_png(&sheet.flow)
+                .map_err(|e| format!("worst_case sheet[{idx}] write_png failed: {e}"))?;
+            check(
+                png.starts_with(b"\x89PNG\r\n\x1a\n"),
+                format!("worst_case sheet[{idx}] write_png missing PNG signature"),
+            )?;
+        }
+    }
+    check(
+        multipage_pages >= 5 && multipage_opcs >= 16,
+        format!(
+            "worst_case multipage sheet expected >=5 pages and >=16 OPCs, got {multipage_pages} pages / {multipage_opcs} OPCs"
+        ),
+    )?;
+
+    let mut expected_reloaded = wb.clone();
+    expected_reloaded.active_sheet = 0;
+
+    // 1. Full workbook .drawio round-trip (must preserve XML escaping, non-ASCII, and filter split pages).
+    let drawio_xml = write_workbook_drawio(&wb);
+    check(
+        drawio_xml.contains("Wiśniewska") && drawio_xml.contains("shape=offPageConnector"),
+        "worst_case draw.io missing non-ASCII text or split-page offPageConnector",
+    )?;
+    let reloaded_drawio = load_workbook_bytes(drawio_xml.as_bytes())
+        .map_err(|e| format!("worst_case load_workbook_bytes(drawio) failed: {e}"))?;
+    reloaded_drawio.check_invariants()?;
+    check_workbook_eq("worst_case .drawio", &reloaded_drawio, &expected_reloaded)?;
+
+    // 2. Full workbook .vsdx round-trip (must preserve logos, special chars, multi-line docs, and filter split pages).
+    let vsdx_bytes = write_workbook_vsdx(&wb)
+        .map_err(|e| format!("worst_case write_workbook_vsdx failed: {e}"))?;
+    let reloaded_vsdx = load_workbook_bytes(&vsdx_bytes)
+        .map_err(|e| format!("worst_case load_workbook_bytes(vsdx) failed: {e}"))?;
+    reloaded_vsdx.check_invariants()?;
+    check_workbook_eq("worst_case .vsdx", &reloaded_vsdx, &expected_reloaded)?;
+
+    // 3. Full multi-sheet workbook PDF export.
+    let wb_pdf = write_workbook_pdf(&wb)
+        .map_err(|e| format!("worst_case write_workbook_pdf failed: {e}"))?;
+    check(
+        wb_pdf.starts_with(b"%PDF"),
+        "worst_case write_workbook_pdf missing %PDF header",
+    )?;
+
+    if let Some(dir) = out_dir {
+        std::fs::write(dir.join("worst_case.vsdx"), &vsdx_bytes)
+            .map_err(|e| format!("write worst_case.vsdx fixture failed: {e}"))?;
+        std::fs::write(dir.join("worst_case.drawio"), drawio_xml.as_bytes())
+            .map_err(|e| format!("write worst_case.drawio fixture failed: {e}"))?;
+    }
+    Ok(())
+}
+
+fn check_workbook_eq(label: &str, actual: &Workbook, expected: &Workbook) -> Result<(), String> {
+    if actual == expected {
+        return Ok(());
+    }
+    if actual.sheets.len() != expected.sheets.len() {
+        return Err(format!(
+            "{label} sheet count mismatch: actual={} expected={}",
+            actual.sheets.len(),
+            expected.sheets.len()
+        ));
+    }
+    for (idx, (a, e)) in actual.sheets.iter().zip(expected.sheets.iter()).enumerate() {
+        if a == e {
+            continue;
+        }
+        let mut diffs = Vec::new();
+        if a.id != e.id {
+            diffs.push(format!("id: {:?} != {:?}", a.id, e.id));
+        }
+        if a.name != e.name {
+            diffs.push(format!("name: {:?} != {:?}", a.name, e.name));
+        }
+        if a.flow.fields != e.flow.fields {
+            diffs.push(format!(
+                "fields: {:?} != {:?}",
+                a.flow.fields, e.flow.fields
+            ));
+        }
+        if a.flow.logo != e.flow.logo {
+            diffs.push("logo differs".to_owned());
+        }
+        if a.flow.logo_scale_pct != e.flow.logo_scale_pct {
+            diffs.push(format!(
+                "logo_scale_pct: {:?} != {:?}",
+                a.flow.logo_scale_pct, e.flow.logo_scale_pct
+            ));
+        }
+        if a.flow.title_style != e.flow.title_style {
+            diffs.push(format!(
+                "title_style: {:?} != {:?}",
+                a.flow.title_style, e.flow.title_style
+            ));
+        }
+        if a.flow.code_style != e.flow.code_style {
+            diffs.push(format!(
+                "code_style: {:?} != {:?}",
+                a.flow.code_style, e.flow.code_style
+            ));
+        }
+        if a.flow.spacing != e.flow.spacing {
+            diffs.push(format!(
+                "spacing: {:?} != {:?}",
+                a.flow.spacing, e.flow.spacing
+            ));
+        }
+        if a.flow.lanes != e.flow.lanes {
+            diffs.push(format!("lanes: {:?} != {:?}", a.flow.lanes, e.flow.lanes));
+        }
+        if a.flow.steps != e.flow.steps {
+            diffs.push(format!(
+                "steps differ (actual {} vs expected {})",
+                a.flow.steps.len(),
+                e.flow.steps.len()
+            ));
+            for (si, (as_, es_)) in a.flow.steps.iter().zip(e.flow.steps.iter()).enumerate() {
+                if as_ != es_ {
+                    diffs.push(format!("  step[{si}] {as_:?} != {es_:?}"));
+                    break;
+                }
+            }
+        }
+        if a.flow.lines != e.flow.lines {
+            diffs.push(format!(
+                "lines differ (actual {} vs expected {})",
+                a.flow.lines.len(),
+                e.flow.lines.len()
+            ));
+            for (li, (al, el)) in a.flow.lines.iter().zip(e.flow.lines.iter()).enumerate() {
+                if al != el {
+                    diffs.push(format!("  line[{li}] {al:?} != {el:?}"));
+                    break;
+                }
+            }
+        }
+        return Err(format!(
+            "{label} sheet[{idx}] ({}) mismatch: {}",
+            e.name,
+            diffs.join("; ")
+        ));
+    }
+    Err(format!("{label} active_sheet mismatch"))
 }
 
 /// Verify split-pages export to `.drawio` and `.vsdx` emits both the full sheet and split pages

@@ -39,15 +39,23 @@ use crate::editor::{
     CancelAction, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, NewFlow, OpenCommandPalette,
     OpenFlow, PasteClipboard, PerfConfig, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs,
-    SelectAll, StartConnectMode, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut, emit_launch_mark,
+    SelectAll, StartConnectMode, StartupInspectOptions, TogglePerfHud, Undo, ZoomFit, ZoomIn,
+    ZoomOut, emit_launch_mark,
 };
-pub use crate::editor::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
+pub use crate::editor::{
+    StartupDocument, StartupOverlay, verify_desktop_state_machines,
+    verify_desktop_state_machines_with_traces,
+};
 
 /// Startup configuration passed from the thin binary entrypoint to [`run_native_with_launch_options`].
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
-    pub initial_file: Option<PathBuf>,
-    pub force_sample: bool,
+    pub startup_document: StartupDocument,
+    pub initial_sheet: Option<usize>,
+    pub window_size: Option<(f32, f32)>,
+    pub select_all_on_launch: bool,
+    pub select_first_step_on_launch: bool,
+    pub startup_overlay: Option<StartupOverlay>,
     pub launch_marks: bool,
     pub show_perf_hud: bool,
     pub launch_origin: Instant,
@@ -56,8 +64,12 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            initial_file: None,
-            force_sample: false,
+            startup_document: StartupDocument::RestoreDraftOrSample,
+            initial_sheet: None,
+            window_size: None,
+            select_all_on_launch: false,
+            select_first_step_on_launch: false,
+            startup_overlay: None,
             launch_marks: false,
             show_perf_hud: false,
             launch_origin: Instant::now(),
@@ -240,9 +252,13 @@ pub fn run_native_with_path(initial_file: Option<PathBuf>) {
 
 /// Launch the native Simpul desktop window with explicit startup options.
 pub fn run_native_with_options(initial_file: Option<PathBuf>, force_sample: bool) {
+    let startup_document = match initial_file {
+        Some(path) => StartupDocument::File(path),
+        None if force_sample => StartupDocument::Sample,
+        None => StartupDocument::RestoreDraftOrSample,
+    };
     run_native_with_launch_options(LaunchOptions {
-        initial_file,
-        force_sample,
+        startup_document,
         ..LaunchOptions::default()
     });
 }
@@ -257,11 +273,19 @@ pub fn run_native_with_launch_options(launch: LaunchOptions) {
         launch_marks: launch.launch_marks,
         launch_origin: launch.launch_origin,
     };
-    let force_sample = launch.force_sample;
+    let startup_inspect = StartupInspectOptions {
+        initial_sheet: launch.initial_sheet,
+        select_all: launch.select_all_on_launch,
+        select_first_step: launch.select_first_step_on_launch,
+        open_overlay: launch.startup_overlay,
+    };
+    let window_size = launch.window_size;
+    let (initial_file, fallback_doc) = match launch.startup_document {
+        StartupDocument::File(path) => (Some(path), StartupDocument::RestoreDraftOrSample),
+        other => (None, other),
+    };
     let drafts_dir = startup_drafts_dir();
-    let open_slot = Rc::new(RefCell::new(OpenUrlTarget::BeforeLaunch(
-        launch.initial_file,
-    )));
+    let open_slot = Rc::new(RefCell::new(OpenUrlTarget::BeforeLaunch(initial_file)));
     let open_slot_urls = Rc::clone(&open_slot);
 
     let app = gpui_platform::application().with_assets(Assets);
@@ -303,12 +327,15 @@ pub fn run_native_with_launch_options(launch: LaunchOptions) {
         bind_shortcuts(cx);
         register_app_menus(cx);
 
-        let initial_file = match &mut *open_slot.borrow_mut() {
-            OpenUrlTarget::BeforeLaunch(path) => path.take(),
-            OpenUrlTarget::Attached { .. } => None,
+        let startup_document = match &mut *open_slot.borrow_mut() {
+            OpenUrlTarget::BeforeLaunch(path) => path
+                .take()
+                .map_or_else(|| fallback_doc.clone(), StartupDocument::File),
+            OpenUrlTarget::Attached { .. } => fallback_doc.clone(),
         };
 
-        let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);
+        let (win_w, win_h) = window_size.unwrap_or((1360.0, 840.0));
+        let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
         #[cfg(target_os = "linux")]
         let window_icon = linux_window_icon();
         #[cfg(not(target_os = "linux"))]
@@ -331,8 +358,8 @@ pub fn run_native_with_launch_options(launch: LaunchOptions) {
             let view = cx.new(|cx| {
                 FlowchartEditor::new(
                     drafts_dir,
-                    initial_file,
-                    force_sample,
+                    startup_document,
+                    startup_inspect,
                     perf_config,
                     wall_clock_unix_secs,
                     window,

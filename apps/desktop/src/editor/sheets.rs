@@ -5,14 +5,131 @@
 
 use std::path::PathBuf;
 
-use flow_core::{Flow, History, Sheet, Workbook, new_flow};
+use flow_core::{
+    DraftMeta, DraftStore, Flow, History, Sheet, Workbook, load_workbook_bytes, new_flow,
+    sample_flow, worst_case_workbook,
+};
 use gpui::{Context, Window};
 
 use super::FlowchartEditor;
 use super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget, PageViewMode,
-    ToolbarMenu,
+    CHROME_SLOT, CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget,
+    PageViewMode, StatusMessage, ToolbarMenu,
 };
+
+/// Which document source to load on desktop startup.
+#[derive(Debug, Clone, Default)]
+pub enum StartupDocument {
+    #[default]
+    RestoreDraftOrSample,
+    Sample,
+    WorstCase,
+    File(PathBuf),
+}
+
+/// Optional dev-only overlay to open on startup for headless UI verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupOverlay {
+    Export,
+    FontFamily,
+    CommandPalette,
+    DocumentCallout,
+}
+
+/// Optional dev-only startup inspection flags (never exposed in production UI menus).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StartupInspectOptions {
+    pub initial_sheet: Option<usize>,
+    pub select_all: bool,
+    pub select_first_step: bool,
+    pub open_overlay: Option<StartupOverlay>,
+}
+
+pub(super) fn resolve_startup_workbook(
+    doc: StartupDocument,
+    draft_store: Option<&DraftStore>,
+    initial_drafts: &[DraftMeta],
+) -> (
+    Workbook,
+    Option<PathBuf>,
+    Option<String>,
+    Option<StatusMessage>,
+) {
+    match doc {
+        StartupDocument::File(path) => match std::fs::read(&path) {
+            Ok(bytes) => match load_workbook_bytes(&bytes) {
+                Ok(workbook) => {
+                    let count = workbook.sheets.len();
+                    let text = if count > 1 {
+                        format!("Opened {} ({count} sheets)", path.display())
+                    } else {
+                        format!("Opened {}", path.display())
+                    };
+                    (
+                        workbook,
+                        Some(path),
+                        None,
+                        Some(StatusMessage {
+                            text,
+                            is_error: false,
+                        }),
+                    )
+                }
+                Err(err) => (
+                    Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                    None,
+                    None,
+                    Some(StatusMessage {
+                        text: format!("Could not open {}: {err}", path.display()),
+                        is_error: true,
+                    }),
+                ),
+            },
+            Err(err) => (
+                Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                None,
+                None,
+                Some(StatusMessage {
+                    text: format!("Failed to read {}: {err}", path.display()),
+                    is_error: true,
+                }),
+            ),
+        },
+        StartupDocument::RestoreDraftOrSample => {
+            if let Some(store) = draft_store
+                && let Some(latest) = initial_drafts.first()
+                && let Ok(record) = store.load_draft(&latest.id)
+            {
+                let title = record.meta.title.clone();
+                let draft_id = record.meta.id.clone();
+                let path = record.meta.file_path.clone().map(PathBuf::from);
+                (
+                    record.into_workbook(),
+                    path,
+                    Some(draft_id),
+                    Some(StatusMessage {
+                        text: format!("Restored last session (\"{title}\")."),
+                        is_error: false,
+                    }),
+                )
+            } else {
+                (
+                    Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                    None,
+                    None,
+                    None,
+                )
+            }
+        }
+        StartupDocument::Sample => (
+            Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+            None,
+            None,
+            None,
+        ),
+        StartupDocument::WorstCase => (worst_case_workbook(), None, None, None),
+    }
+}
 
 /// One live sheet tab in the desktop editor.
 pub(super) struct SheetState {
@@ -263,6 +380,68 @@ impl FlowchartEditor {
             self.doc_gen = self.doc_gen.wrapping_add(1);
             self.schedule_draft_autosave(cx);
             self.set_status(format!("Renamed sheet to \"{trimmed}\"."), false, cx);
+        }
+    }
+
+    pub(super) fn apply_startup_inspect_options(
+        &mut self,
+        opts: &StartupInspectOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(idx) = opts.initial_sheet
+            && idx < self.sheets.len()
+        {
+            self.active_sheet = idx;
+        }
+        if opts.select_all {
+            self.selection = self.flow().steps.iter().map(|s| s.id.clone()).collect();
+        } else if opts.select_first_step
+            && let Some(step) = self
+                .flow()
+                .steps
+                .iter()
+                .find(|s| s.document.is_some())
+                .or_else(|| self.flow().steps.first())
+        {
+            self.selection.insert(step.id.clone());
+        }
+        self.sync_inspector_inputs(window, cx);
+        if let Some(overlay) = opts.open_overlay {
+            match overlay {
+                StartupOverlay::Export => {
+                    if let Some(chrome) = self.slots.get_mut(&CHROME_SLOT) {
+                        chrome.toolbar_menu = ToolbarMenu::Export;
+                    }
+                }
+                StartupOverlay::FontFamily => {
+                    if self.selection.is_empty()
+                        && let Some(step) = self.flow().steps.first()
+                    {
+                        self.selection.insert(step.id.clone());
+                        self.sync_inspector_inputs(window, cx);
+                    }
+                    self.toggle_font_family_menu(window, cx);
+                }
+                StartupOverlay::DocumentCallout => {
+                    if self.selection.is_empty()
+                        && let Some(step) = self.flow().steps.iter().find(|s| s.document.is_some())
+                    {
+                        self.selection.insert(step.id.clone());
+                        self.sync_inspector_inputs(window, cx);
+                    }
+                    if let Some(chrome) = self.slots.get_mut(&CHROME_SLOT) {
+                        chrome.toolbar_menu = ToolbarMenu::DocumentCallout;
+                    }
+                }
+                StartupOverlay::CommandPalette => {
+                    self.action_toggle_command_palette(
+                        &super::actions::OpenCommandPalette,
+                        window,
+                        cx,
+                    );
+                }
+            }
         }
     }
 }

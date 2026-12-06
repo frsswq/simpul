@@ -74,7 +74,7 @@ pub use quantize::{RawPlacedStep, quantize_steps_to_grid};
 pub use route::{
     OccupiedSegment, orthogonal_path, path_through, route_orthogonal_avoiding, simplify,
 };
-pub use sample::{large_sample_flow, large_sample_workbook, sample_flow};
+pub use sample::{large_sample_flow, large_sample_workbook, sample_flow, worst_case_workbook};
 pub use style::{
     ARROW_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE,
     NUMBER_FONT_SIZE, STROKE, SUBPROCESS_BAR, TEXT_SPACING,

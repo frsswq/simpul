@@ -1,16 +1,19 @@
 //! Split-page draw.io helpers: page-header title formatting and native `shape=offPageConnector`
 //! pentagons, `"p. N"` target-page labels, and glued orthogonal connectors.
 
+use std::borrow::Cow;
 use std::io::Cursor;
 
 use quick_xml::Writer;
+use quick_xml::events::attributes::Attribute;
+use quick_xml::name::QName;
 
 use crate::geometry::ComputedLayout;
 use crate::model::{Flow, Point, Side};
 use crate::pagination::{OffPageConnector, OffPageDirection, compute_opc_layouts, is_opc_on_right};
 use crate::style::{FONT, INK, PAPER, STROKE};
 
-use super::write::{fraction, line_style, num, write_vertex};
+use super::write::{escape_xml_attr_multiline, fraction, line_style, num, write_vertex};
 
 pub(super) struct SplitPageContext<'a> {
     pub(super) page_number: usize,
@@ -110,7 +113,7 @@ pub(super) fn write_drawio_off_page_connectors(
             num(entry_x),
             num(entry_y),
         );
-        let label_val = badge.line_label.as_deref().unwrap_or("");
+        let label_val = escape_xml_attr_multiline(badge.line_label.as_deref().unwrap_or(""));
         let waypoints: &[Point] = if badge.connector_path.len() > 2 {
             &badge.connector_path[1..badge.connector_path.len() - 1]
         } else {
@@ -118,9 +121,12 @@ pub(super) fn write_drawio_off_page_connectors(
         };
 
         w.create_element("mxCell")
+            .with_attribute(("id", edge_id.as_str()))
+            .with_attribute(Attribute {
+                key: QName(b"value"),
+                value: Cow::Borrowed(label_val.as_bytes()),
+            })
             .with_attributes([
-                ("id", edge_id.as_str()),
-                ("value", label_val),
                 ("style", edge_style.as_str()),
                 ("edge", "1"),
                 ("parent", "1"),

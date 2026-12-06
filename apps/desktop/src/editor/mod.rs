@@ -23,9 +23,9 @@ use std::time::Instant;
 
 use flow_core::{
     DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, Workbook, load_workbook_bytes,
-    page_break_columns, sample_flow, set_column_gap, set_document, set_layout_spacing, set_row_gap,
-    split_flow_pages, update_step_number,
+    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, Workbook, page_break_columns,
+    set_column_gap, set_document, set_layout_spacing, set_row_gap, split_flow_pages,
+    update_step_number,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -46,7 +46,9 @@ use self::commands::default_command_registry;
 use self::layout_cache::LayoutCache;
 use self::perf::{PERF_SLOT, PerfMonitorHandle};
 pub(crate) use self::perf::{PerfConfig, emit_launch_mark};
-use self::sheets::SheetState;
+pub(crate) use self::sheets::StartupInspectOptions;
+use self::sheets::{SheetState, resolve_startup_workbook};
+pub use self::sheets::{StartupDocument, StartupOverlay};
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftAutosaveState,
@@ -115,8 +117,8 @@ impl Focusable for FlowchartEditor {
 impl FlowchartEditor {
     pub(crate) fn new(
         drafts_dir: Option<PathBuf>,
-        initial_file: Option<PathBuf>,
-        force_sample: bool,
+        startup_document: StartupDocument,
+        startup_inspect: StartupInspectOptions,
         perf_config: PerfConfig,
         wall_clock_secs: fn() -> u64,
         window: &mut Window,
@@ -127,79 +129,8 @@ impl FlowchartEditor {
             .as_ref()
             .and_then(|store| store.list_drafts().ok())
             .unwrap_or_default();
-        let (initial_workbook, current_file, active_draft_id, startup_status) = match initial_file {
-            Some(path) => match std::fs::read(&path) {
-                Ok(bytes) => match load_workbook_bytes(&bytes) {
-                    Ok(workbook) => {
-                        let count = workbook.sheets.len();
-                        let text = if count > 1 {
-                            format!("Opened {} ({count} sheets)", path.display())
-                        } else {
-                            format!("Opened {}", path.display())
-                        };
-                        (
-                            workbook,
-                            Some(path),
-                            None,
-                            Some(StatusMessage {
-                                text,
-                                is_error: false,
-                            }),
-                        )
-                    }
-                    Err(err) => (
-                        Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
-                        None,
-                        None,
-                        Some(StatusMessage {
-                            text: format!("Could not open {}: {err}", path.display()),
-                            is_error: true,
-                        }),
-                    ),
-                },
-                Err(err) => (
-                    Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
-                    None,
-                    None,
-                    Some(StatusMessage {
-                        text: format!("Failed to read {}: {err}", path.display()),
-                        is_error: true,
-                    }),
-                ),
-            },
-            None if !force_sample => {
-                if let Some(store) = draft_store.as_ref()
-                    && let Some(latest) = initial_drafts.first()
-                    && let Ok(record) = store.load_draft(&latest.id)
-                {
-                    let title = record.meta.title.clone();
-                    let draft_id = record.meta.id.clone();
-                    let path = record.meta.file_path.clone().map(PathBuf::from);
-                    (
-                        record.into_workbook(),
-                        path,
-                        Some(draft_id),
-                        Some(StatusMessage {
-                            text: format!("Restored last session (\"{title}\")."),
-                            is_error: false,
-                        }),
-                    )
-                } else {
-                    (
-                        Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
-                        None,
-                        None,
-                        None,
-                    )
-                }
-            }
-            None => (
-                Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
-                None,
-                None,
-                None,
-            ),
-        };
+        let (initial_workbook, current_file, active_draft_id, startup_status) =
+            resolve_startup_workbook(startup_document, draft_store.as_ref(), &initial_drafts);
         let clean_workbook = initial_workbook.clone();
         let active_sheet = initial_workbook
             .active_sheet
@@ -466,7 +397,7 @@ impl FlowchartEditor {
         };
 
         editor.init_font_picker(window, cx);
-        editor.sync_inspector_inputs(window, cx);
+        editor.apply_startup_inspect_options(&startup_inspect, window, cx);
         editor
     }
 

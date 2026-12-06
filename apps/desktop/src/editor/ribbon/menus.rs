@@ -142,7 +142,11 @@ impl FlowchartEditor {
         );
     }
 
-    pub(super) fn toggle_font_family_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::editor) fn toggle_font_family_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let opening = self.toolbar_menu() != ToolbarMenu::FontFamily;
         if opening {
             let _ = cached_installed_fonts(cx);

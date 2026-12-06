@@ -1,10 +1,12 @@
 //! Non-confidential sample flowcharts using the strict swimlane-column grid model.
 
 mod large;
+mod worst_case;
 
 use std::collections::BTreeMap;
 
 pub use self::large::{large_sample_flow, large_sample_workbook};
+pub use self::worst_case::worst_case_workbook;
 use crate::model::{
     DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step, StepKind, TextStyle,
 };
