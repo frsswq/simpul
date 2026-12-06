@@ -12,6 +12,7 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, canvas, div, px, rgb,
 };
 use gpui_component::input::Textarea;
+use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
 use super::super::pointer::mode_cursor;
@@ -19,17 +20,21 @@ use super::super::state::{
     EditorMode, HeaderSelection, HorizontalGap, HoveredGap, InlineEditTarget, PageViewMode,
 };
 use crate::canvas_geom::GridDropTarget;
-use crate::paint::{CanvasPaintState, GapIndicator, SlotDropPreview, paint_canvas};
+use crate::paint::{CanvasPaintState, GapIndicator, LogoImageCache, SlotDropPreview, paint_canvas};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, CARD, RADIUS_SM, RING, SPACE_1, SPACE_2, TYPE_LABEL,
     shadow_popover,
 };
 
+/// Per-window bounded GPU texture cache slot stored in `FlowchartEditor::slots`.
+static LOGO_CACHE_SLOT: Slot<LogoImageCache> = Slot::new();
+
 impl FlowchartEditor {
     pub(in crate::editor) fn render_canvas_viewport(
-        &self,
+        &mut self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let logo_cache = self.slots.update(&LOGO_CACHE_SLOT, |cache| cache.clone());
         let (mut live, off_page_connectors, mut page_break_cols, page_banner) =
             self.active_page_info();
         if let EditorMode::DraggingPageBreak {
@@ -449,6 +454,7 @@ impl FlowchartEditor {
                             flow: &live,
                             layout: &cached.layout,
                             hops: &cached.hops,
+                            logo_cache: &logo_cache,
                             camera,
                             selection: &selection,
                             selected_lane: selected_lane.as_deref(),

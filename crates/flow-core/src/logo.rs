@@ -2,6 +2,7 @@
 //! and all exporters (`.svg`, `.png`, `.pdf`, `.drawio`, `.vsdx`).
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -51,7 +52,7 @@ pub fn import_logo_bytes(bytes: &[u8]) -> Result<FlowLogo, LogoError> {
     Ok(FlowLogo::Png {
         width,
         height,
-        data_base64: STANDARD.encode(&png_bytes),
+        data_base64: Arc::from(STANDARD.encode(&png_bytes)),
     })
 }
 
@@ -106,6 +107,6 @@ fn import_svg_logo(bytes: &[u8]) -> Result<FlowLogo, LogoError> {
     Ok(FlowLogo::Png {
         width,
         height,
-        data_base64: STANDARD.encode(&png_bytes),
+        data_base64: Arc::from(STANDARD.encode(&png_bytes)),
     })
 }

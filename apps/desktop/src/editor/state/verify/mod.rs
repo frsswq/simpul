@@ -529,6 +529,93 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
+/// Verify vertical lane header SVG atlas keys stay invariant across arbitrary zoom ticks,
+/// quantize lane height drags to coarse buckets, and bound custom logo GPU cache evictions.
+fn prop_paint_atlas_and_logo_cache() -> Result<(), String> {
+    let baseline =
+        crate::paint::lane_header_svg_spec("Approver", "Calibri", 11.0, true, 44.0, 180.0);
+    // Zooming does not participate in `lane_header_svg_spec` (zoom is applied via GPU matrix);
+    // repeated calls with identical logical inputs always yield the exact same cache key & size.
+    for _ in 0..200 {
+        let again =
+            crate::paint::lane_header_svg_spec("Approver", "Calibri", 11.0, true, 44.0, 180.0);
+        check(
+            again == baseline,
+            format!("lane_header_svg_spec drifted: {again:?} != {baseline:?}"),
+        )?;
+    }
+
+    // Continuous world lane-height drag across 100..=400 must quantize into coarse 32px buckets.
+    let mut keys = HashSet::new();
+    for h in 100..=400 {
+        let spec = crate::paint::lane_header_svg_spec(
+            "Approver",
+            "Calibri",
+            11.0,
+            true,
+            44.0,
+            f64::from(h),
+        );
+        keys.insert(spec.cache_key.to_string());
+    }
+    check(
+        keys.len() <= 12,
+        format!(
+            "lane_header_svg_spec minted too many keys across 301 height steps: {}",
+            keys.len()
+        ),
+    )?;
+
+    // Non-finite dimensions clamp safely without panicking or producing NaN sizes.
+    check(
+        crate::paint::quantize_lane_header_extent(f64::NAN, 32.0, 32.0, 2048.0) == 32.0
+            && crate::paint::quantize_lane_header_extent(f64::INFINITY, 32.0, 32.0, 2048.0) == 32.0,
+        "quantize_lane_header_extent did not clamp non-finite values safely",
+    )?;
+
+    // Bounded LRU cache holds at most MAX_LOGO_CACHE_ENTRIES, promotes hits, and returns evicted
+    // values so callers can call `window.drop_image(evicted)`.
+    let cap = crate::paint::MAX_LOGO_CACHE_ENTRIES;
+    let mut lru: crate::paint::BoundedLru<usize, usize> = crate::paint::BoundedLru::new(cap);
+    for i in 0..cap {
+        let evicted = lru.insert(i, i * 10);
+        check(
+            evicted.is_none(),
+            format!("unexpected early eviction at insert {i}: {evicted:?}"),
+        )?;
+    }
+    check(
+        lru.len() == cap,
+        format!("LRU len mismatch after fill: {}", lru.len()),
+    )?;
+    // Touch key 0 (sheet switch back to first logo) so key 1 becomes the LRU victim.
+    check(
+        lru.get_cloned(|k| *k == 0) == Some(0),
+        "LRU did not hit key 0",
+    )?;
+    let evicted = lru.insert(cap, cap * 10);
+    check(
+        evicted == Some(10) && lru.len() == cap,
+        format!("LRU evicted wrong entry after touching 0: {evicted:?}"),
+    )?;
+
+    let mut total_evicted = 0usize;
+    for i in (cap + 1)..40 {
+        if lru.insert(i, i * 10).is_some() {
+            total_evicted += 1;
+        }
+        check(
+            lru.len() <= cap,
+            format!("LRU exceeded capacity {cap}: {}", lru.len()),
+        )?;
+    }
+    check(
+        total_evicted == 40 - (cap + 1),
+        format!("expected {} evictions, got {total_evicted}", 40 - (cap + 1)),
+    )?;
+    Ok(())
+}
+
 /// Run all pure desktop state-machine and camera property checks.
 pub fn verify_desktop_state_machines() -> Result<(), String> {
     verify_desktop_state_machines_with_traces(None)
@@ -546,6 +633,7 @@ pub fn verify_desktop_state_machines_with_traces(traces_dir: Option<&Path>) -> R
     prop_reconcile_editor_invariants(&mut rng)?;
     prop_camera_invariants(&mut rng)?;
     prop_popovers_pages_and_commands(&mut rng)?;
+    prop_paint_atlas_and_logo_cache()?;
     if let Some(dir) = traces_dir {
         conformance::write_desktop_traces(dir)?;
     }

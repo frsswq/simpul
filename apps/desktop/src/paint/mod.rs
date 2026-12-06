@@ -20,6 +20,10 @@ use gpui::{
 };
 
 use self::connectors::{paint_connector, paint_preview_line};
+pub use self::frame::LogoImageCache;
+pub(crate) use self::frame::{
+    BoundedLru, MAX_LOGO_CACHE_ENTRIES, lane_header_svg_spec, quantize_lane_header_extent,
+};
 use self::frame::{paint_frame, paint_swimlane_overlays};
 use self::pagination::{opc_gutters, paint_off_page_connectors, paint_page_breaks};
 pub use self::rulers::GapIndicator;
@@ -74,6 +78,7 @@ pub struct CanvasPaintState<'a> {
     pub flow: &'a Flow,
     pub layout: &'a ComputedLayout,
     pub hops: &'a [Vec<Hop>],
+    pub logo_cache: &'a LogoImageCache,
     pub camera: Camera,
     pub selection: &'a HashSet<String>,
     pub selected_lane: Option<&'a str>,
@@ -244,6 +249,7 @@ pub fn paint_canvas(
         state.flow,
         frame,
         template,
+        state.logo_cache,
         state.editing_lane,
         state.editing_field,
         state.selected_header_field,

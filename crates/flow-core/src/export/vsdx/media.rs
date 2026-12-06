@@ -1,6 +1,7 @@
 //! Native Microsoft Visio `.vsdx` PNG media packaging and `<ForeignData>` logo shape emitter/reader.
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -127,7 +128,7 @@ pub(super) fn extract_logo_from_vsdx(
             return Some(FlowLogo::Png {
                 width,
                 height,
-                data_base64: STANDARD.encode(png_bytes),
+                data_base64: Arc::from(STANDARD.encode(png_bytes)),
             });
         }
     }

@@ -5,6 +5,7 @@
 //! diagrams) are quantized onto the strict grid automatically.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::logo::decode_logo_png_base64;
 use crate::model::{
@@ -185,7 +186,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                     custom_logo = Some(FlowLogo::Png {
                         width,
                         height,
-                        data_base64: b64.trim().to_owned(),
+                        data_base64: Arc::from(b64.trim()),
                     });
                 }
             }

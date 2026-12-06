@@ -2,6 +2,7 @@ mod invariants;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -492,15 +493,36 @@ impl Line {
     }
 }
 
+mod arc_str_serde {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Arc<str>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<str>, D::Error> {
+        String::deserialize(deserializer).map(Arc::<str>::from)
+    }
+}
+
 /// Optional custom logo placed in the top-left header box (`None` leaves the logo box blank).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum FlowLogo {
-    /// Custom logo normalized to PNG (`width x height` pixels), stored as standard base64.
+    /// Custom logo normalized to PNG (`width x height` pixels), stored as standard base64
+    /// behind an `Arc<str>` so cloning `Flow` into undo history shares the payload in O(1).
     Png {
         width: u32,
         height: u32,
-        data_base64: String,
+        #[serde(with = "arc_str_serde")]
+        data_base64: Arc<str>,
     },
 }
 

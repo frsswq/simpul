@@ -3,17 +3,17 @@
 use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
 use std::hash::{Hash as _, Hasher as _};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use flow_core::style::{FRAME_STROKE, LANE_FONT, LANE_FONT_SIZE};
 use flow_core::{
-    Flow, FlowLogo, Frame, Point, compute_header_metrics, decode_logo_png_base64,
+    Flow, FlowLogo, Frame, Point, Rect, compute_header_metrics, decode_logo_png_base64,
     logo_fit_rect_scaled,
 };
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, FontWeight, Image, ImageFormat, PathBuilder, Pixels,
-    RenderImage, SharedString, TextAlign, TransformationMatrix, Window, fill, point, px, quad,
-    radians, rgb, rgba, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Image, ImageFormat,
+    PathBuilder, Pixels, RenderImage, SharedString, TextAlign, TransformationMatrix, Window, fill,
+    point, px, quad, radians, rgb, rgba, size,
 };
 
 use super::{
@@ -26,27 +26,154 @@ use crate::theme::{
     LANE_INSERT, LANE_SELECTED, PRIMARY, RADIUS_SM, SLIDER_TRACK, UI_FONT_FAMILY,
 };
 
-fn cached_custom_logo(data_base64: &str, cx: &App) -> Option<Arc<RenderImage>> {
-    static CACHE: OnceLock<Mutex<Option<(u64, Arc<RenderImage>)>>> = OnceLock::new();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    data_base64.hash(&mut hasher);
-    let key = hasher.finish();
+/// Maximum cached GPU `RenderImage` textures kept per window for custom logos.
+pub(crate) const MAX_LOGO_CACHE_ENTRIES: usize = 8;
 
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock()
-        && let Some((cached_key, img)) = guard.as_ref()
-        && *cached_key == key
+/// Small bounded LRU cache that returns evicted values so callers can release GPU resources.
+#[derive(Debug)]
+pub(crate) struct BoundedLru<K, V> {
+    capacity: usize,
+    entries: Vec<(K, V)>,
+}
+
+impl<K, V> BoundedLru<K, V> {
+    pub(crate) fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            entries: Vec::with_capacity(cap),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Look up by predicate; on hit, promote the entry to most-recently-used and return a clone.
+    pub(crate) fn get_cloned(&mut self, mut matches: impl FnMut(&K) -> bool) -> Option<V>
+    where
+        V: Clone,
     {
-        return Some(Arc::clone(img));
+        let idx = self.entries.iter().position(|(k, _)| matches(k))?;
+        let last = self.entries.len() - 1;
+        if idx != last {
+            let entry = self.entries.remove(idx);
+            self.entries.push(entry);
+        }
+        self.entries.last().map(|(_, v)| v.clone())
     }
 
-    let (png_bytes, _, _) = decode_logo_png_base64(data_base64)?;
-    let image = Image::from_bytes(ImageFormat::Png, png_bytes);
-    let rendered = image.to_image_data(cx.svg_renderer()).ok()?;
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some((key, Arc::clone(&rendered)));
+    /// Insert `(key, value)` as most-recently-used, returning any evicted least-recently-used value.
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let evicted = if self.entries.len() >= self.capacity {
+            Some(self.entries.remove(0).1)
+        } else {
+            None
+        };
+        self.entries.push((key, value));
+        evicted
     }
-    Some(rendered)
+}
+
+/// Per-window bounded GPU texture cache for custom PNG logos.
+///
+/// Stored in `FlowchartEditor::slots` so switching between sheets with different logos reuses warm
+/// GPU textures without re-uploading, and evicted textures are explicitly released from the window's
+/// GPU sprite atlas via `window.drop_image`.
+#[derive(Clone)]
+pub struct LogoImageCache {
+    inner: Arc<Mutex<BoundedLru<Arc<str>, Arc<RenderImage>>>>,
+}
+
+impl Default for LogoImageCache {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(BoundedLru::new(MAX_LOGO_CACHE_ENTRIES))),
+        }
+    }
+}
+
+impl LogoImageCache {
+    fn get_or_insert(
+        &self,
+        data_base64: &Arc<str>,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<Arc<RenderImage>> {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(hit) = guard.get_cloned(|k| Arc::ptr_eq(k, data_base64) || k == data_base64)
+        {
+            return Some(hit);
+        }
+
+        let (png_bytes, _, _) = decode_logo_png_base64(data_base64)?;
+        let image = Image::from_bytes(ImageFormat::Png, png_bytes);
+        let rendered = image.to_image_data(cx.svg_renderer()).ok()?;
+
+        let mut evicted = None;
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(hit) = guard.get_cloned(|k| Arc::ptr_eq(k, data_base64) || k == data_base64)
+            {
+                return Some(hit);
+            }
+            evicted = guard.insert(Arc::clone(data_base64), Arc::clone(&rendered));
+        }
+        if let Some(old_img) = evicted {
+            let _ = window.drop_image(old_img);
+        }
+        Some(rendered)
+    }
+}
+
+/// Quantize a world-space lane header extent to coarse buckets so continuous lane-height drags
+/// touch only a small finite set of SVG atlas entries and zooming mints zero new keys.
+pub(crate) fn quantize_lane_header_extent(raw: f64, step: f64, min_val: f64, max_val: f64) -> f32 {
+    if !raw.is_finite() {
+        return min_val as f32;
+    }
+    let clamped = raw.clamp(min_val, max_val);
+    let snapped = (clamped / step).ceil() * step;
+    snapped.clamp(min_val, max_val) as f32
+}
+
+/// Canonical zoom-independent specification for a vertical lane header SVG sprite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaneHeaderSvgSpec {
+    pub width: u32,
+    pub height: u32,
+    pub font_size_centipt: u32,
+    pub cache_key: SharedString,
+}
+
+pub(crate) fn lane_header_svg_spec(
+    name: &str,
+    font: &str,
+    base_font_size: f64,
+    bold: bool,
+    header_world_w: f64,
+    header_world_h: f64,
+) -> LaneHeaderSvgSpec {
+    let canon_w = quantize_lane_header_extent(header_world_h - 12.0, 32.0, 32.0, 2048.0) as u32;
+    let canon_h = quantize_lane_header_extent(header_world_w - 8.0, 8.0, 16.0, 256.0) as u32;
+    let clamped_font = if base_font_size.is_finite() {
+        base_font_size.clamp(6.0, 96.0)
+    } else {
+        LANE_FONT_SIZE
+    };
+    let font_size_centipt = (clamped_font * 100.0).round() as u32;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    font.hash(&mut hasher);
+    font_size_centipt.hash(&mut hasher);
+    bold.hash(&mut hasher);
+    canon_w.hash(&mut hasher);
+    canon_h.hash(&mut hasher);
+    LaneHeaderSvgSpec {
+        width: canon_w,
+        height: canon_h,
+        font_size_centipt,
+        cache_key: SharedString::from(format!("lane-hdr-{:x}", hasher.finish())),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -56,6 +183,7 @@ pub(super) fn paint_frame(
     flow: &Flow,
     frame: &Frame,
     template: &flow_core::Template,
+    logo_cache: &LogoImageCache,
     editing_lane: Option<&str>,
     editing_field: Option<&str>,
     selected_header_field: Option<&str>,
@@ -98,7 +226,7 @@ pub(super) fn paint_frame(
             height,
             data_base64,
         }) => {
-            if let Some(render_img) = cached_custom_logo(data_base64, cx) {
+            if let Some(render_img) = logo_cache.get_or_insert(data_base64, window, cx) {
                 let mark = logo_fit_rect_scaled(
                     frame.logo,
                     f64::from(*width),
@@ -286,6 +414,7 @@ pub(super) fn paint_frame(
                     });
             paint_vertical_lane_header(
                 header_bounds,
+                lane.header,
                 &lane.name,
                 font,
                 size,
@@ -399,10 +528,12 @@ pub(super) fn paint_swimlane_overlays(
     }
 }
 
-/// Render a lane name reading bottom-to-top using an inline SVG rotated -90 degrees.
+/// Render a lane name reading bottom-to-top using a zoom-invariant canonical inline SVG rotated
+/// -90 degrees and scaled via `TransformationMatrix` so zooming never leaks new GPU atlas tiles.
 #[allow(clippy::too_many_arguments)]
 fn paint_vertical_lane_header(
     header_bounds: Bounds<Pixels>,
+    header_world: Rect,
     name: &str,
     font: &str,
     base_font_size: f64,
@@ -413,45 +544,58 @@ fn paint_vertical_lane_header(
 ) {
     let w_screen = f32::from(header_bounds.size.width);
     let h_screen = f32::from(header_bounds.size.height);
-    if w_screen < 6.0 || h_screen < 6.0 {
+    if w_screen < 6.0 || h_screen < 6.0 || !zoom.is_finite() || zoom <= 0.0 {
         return;
     }
 
-    let svg_w = (h_screen - (12.0 * zoom as f32)).max(12.0);
-    let svg_h = (w_screen - (8.0 * zoom as f32)).max(12.0);
-    let font_size = (base_font_size * zoom).clamp(6.0, 96.0);
+    let spec = lane_header_svg_spec(
+        name,
+        font,
+        base_font_size,
+        bold,
+        header_world.width,
+        header_world.height,
+    );
+    let canon_w = spec.width as f32;
+    let canon_h = spec.height as f32;
+    let font_size = f64::from(spec.font_size_centipt) / 100.0;
     let weight = if bold { "700" } else { "400" };
 
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w:.1}" height="{svg_h:.1}" viewBox="0 0 {svg_w:.1} {svg_h:.1}"><text x="{cx:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{text}</text></svg>"#,
-        cx = svg_w / 2.0,
-        cy = svg_h / 2.0,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{canon_w:.0}" height="{canon_h:.0}" viewBox="0 0 {canon_w:.0} {canon_h:.0}"><text x="{cx:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{text}</text></svg>"#,
+        cx = canon_w / 2.0,
+        cy = canon_h / 2.0,
         font_esc = xml_escape(font),
         text = xml_escape(name),
     );
 
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    svg.hash(&mut hasher);
-    let cache_key = SharedString::from(format!("lane-hdr-{:x}", hasher.finish()));
-
+    // Anchor the canonical SVG at (0, 0) with exact quantized integer dimensions so GPUI's
+    // `snap_bounds` computes an invariant device-pixel atlas size across every pan/zoom frame.
+    let svg_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(canon_w), px(canon_h)));
     let center = header_bounds.center();
-    let svg_bounds = Bounds::new(
-        point(center.x - px(svg_w / 2.0), center.y - px(svg_h / 2.0)),
-        size(px(svg_w), px(svg_h)),
-    );
     let sf = window.scale_factor();
+    let zoom_f = zoom as f32;
+    let svg_center = point(px(canon_w / 2.0), px(canon_h / 2.0));
     let transform = TransformationMatrix::unit()
         .translate(center.scale(sf))
         .rotate(radians(-FRAC_PI_2))
-        .translate(point(-center.x, -center.y).scale(sf));
+        .scale(size(zoom_f, zoom_f))
+        .translate(point(-svg_center.x, -svg_center.y).scale(sf));
 
-    let _ = window.paint_svg(
-        svg_bounds,
-        cache_key,
-        Some(svg.as_bytes()),
-        transform,
-        color_ink(),
-        cx,
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: header_bounds,
+        }),
+        |window| {
+            let _ = window.paint_svg(
+                svg_bounds,
+                spec.cache_key,
+                Some(svg.as_bytes()),
+                transform,
+                color_ink(),
+                cx,
+            );
+        },
     );
 }
 
