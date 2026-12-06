@@ -1,6 +1,6 @@
 //! Low-level draw.io XML parser supporting uncompressed and deflate-compressed `<diagram>` blocks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read as _;
 
 use base64::Engine as _;
@@ -372,4 +372,53 @@ fn attr_f64(e: &BytesStart<'_>, name: &[u8]) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite())
+}
+
+pub(super) fn find_owning_lane(
+    cell: &RawCell,
+    by_id: &HashMap<&str, &RawCell>,
+    lane_cell_to_id: &HashMap<&str, String>,
+    lane_bands: &[(String, f64, f64)],
+    center_y: f64,
+) -> String {
+    let mut cursor = cell.parent.as_str();
+    let mut depth = 0usize;
+    while !cursor.is_empty() && cursor != "0" && cursor != "1" && depth < 16 {
+        if let Some(lane_id) = lane_cell_to_id.get(cursor) {
+            return lane_id.clone();
+        }
+        let Some(parent) = by_id.get(cursor) else {
+            break;
+        };
+        cursor = parent.parent.as_str();
+        depth += 1;
+    }
+
+    for (lane_id, top, bottom) in lane_bands {
+        if center_y >= *top && center_y <= *bottom {
+            return lane_id.clone();
+        }
+    }
+    lane_bands
+        .iter()
+        .min_by(|a, b| {
+            let da = (center_y - f64::midpoint(a.1, a.2)).abs();
+            let db = (center_y - f64::midpoint(b.1, b.2)).abs();
+            da.total_cmp(&db)
+        })
+        .map_or_else(|| "l0".to_owned(), |entry| entry.0.clone())
+}
+
+pub(super) fn unique_id(base: String, used: &mut HashSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}_{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
 }

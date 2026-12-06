@@ -6,10 +6,11 @@ mod extra;
 use std::collections::HashSet;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, frame_of, has_side_override, insert_lane_at,
-    page_break_columns, place_step, place_step_in_new_column, place_step_in_new_track,
-    remove_items, remove_lane, reset_line_routing, reset_line_sides, reset_line_via,
-    reset_page_breaks, step_at_slot, toggle_page_break, update_step_kind,
+    DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, expand_step_lane_span, frame_of, has_side_override,
+    insert_lane_at, page_break_columns, place_step, place_step_in_new_column,
+    place_step_in_new_track, remove_items, remove_lane, reset_line_routing, reset_line_sides,
+    reset_line_via, reset_page_breaks, set_step_end_lane, step_at_slot, toggle_page_break,
+    update_step_kind,
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -265,12 +266,15 @@ impl FlowchartEditor {
 
         match target {
             ContextMenuTarget::Step(step_id) => {
-                let current_kind = self
-                    .flow()
-                    .steps
-                    .iter()
-                    .find(|s| s.id == step_id)
-                    .map(|s| s.kind);
+                let flow = self.flow();
+                let step_ref = flow.steps.iter().find(|s| s.id == step_id);
+                let current_kind = step_ref.map(|s| s.kind);
+                let can_expand_span = step_ref.is_some_and(|s| {
+                    s.kind.allows_document()
+                        && s.spanned_lane_range(&flow.lanes)
+                            .is_some_and(|(_, e)| e + 1 < flow.lanes.len())
+                });
+                let is_multi_lane = step_ref.is_some_and(flow_core::Step::is_multi_lane);
                 let id_edit = step_id.clone();
                 let id_del = step_id.clone();
                 panel = panel
@@ -316,7 +320,73 @@ impl FlowchartEditor {
                             }),
                         )
                     }))
-                    .child(ctx_divider())
+                    .child(ctx_divider());
+                if can_expand_span || is_multi_lane {
+                    panel = panel.child(ctx_section_label("Swimlane Span"));
+                    if can_expand_span {
+                        let id_exp = step_id.clone();
+                        panel = panel.child(ctx_item(
+                            "ctx-step-span-expand",
+                            "Extend to Next Lane",
+                            None,
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                this.slots
+                                    .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                                let before = this.flow().clone();
+                                this.apply_edit_and_sync(
+                                    |flow| expand_step_lane_span(flow, &id_exp, 1),
+                                    window,
+                                    cx,
+                                );
+                                if this.flow() == &before {
+                                    this.set_status(
+                                        "Cannot extend span: another shape occupies the next lane in this column.",
+                                        false,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        ));
+                    }
+                    if is_multi_lane {
+                        let id_shk = step_id.clone();
+                        let id_rst = step_id.clone();
+                        panel = panel
+                            .child(ctx_item(
+                                "ctx-step-span-shrink",
+                                "Shrink Lane Span",
+                                None,
+                                false,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.slots
+                                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                                    this.apply_edit_and_sync(
+                                        |flow| expand_step_lane_span(flow, &id_shk, -1),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(ctx_item(
+                                "ctx-step-span-reset",
+                                "Reset to Single Lane",
+                                None,
+                                false,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.slots
+                                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                                    this.apply_edit_and_sync(
+                                        |flow| set_step_end_lane(flow, &id_rst, None),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ));
+                    }
+                    panel = panel.child(ctx_divider());
+                }
+                panel = panel
                     .child(ctx_item(
                         "ctx-step-copy",
                         "Copy",

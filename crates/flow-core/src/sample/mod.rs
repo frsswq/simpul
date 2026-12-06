@@ -25,6 +25,7 @@ pub(super) fn make_step(
         kind,
         text: text.to_owned(),
         lane: format!("l{lane}"),
+        end_lane: None,
         track,
         col,
         document: document.map(ToOwned::to_owned),

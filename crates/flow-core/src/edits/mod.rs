@@ -4,6 +4,7 @@ mod clipboard;
 mod grid;
 mod lanes;
 mod ports;
+mod span;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -17,12 +18,15 @@ pub use self::lanes::{
     add_lane, compact_lane_tracks, insert_lane_at, lane_at, move_lane, new_flow, remove_lane,
     rename_lane, reorder_lane, set_lanes,
 };
+pub(crate) use self::lanes::{compact_lane_tracks_with_spacing, prune_spacing_for_flow};
 pub use self::ports::{
     best_sides_between, drag_path_segment, has_manual_routing, has_side_override,
     reset_line_routing, reset_line_sides, reset_line_via, resolve_all_line_sides, set_line_sides,
     set_line_via,
 };
 pub(crate) use self::ports::{reconcile_line_vias, resolve_all_line_sides_with_geometry};
+pub use self::span::{expand_step_lane_span, set_step_end_lane, set_step_lane_span};
+pub(crate) use self::span::{normalize_spans_for_lanes, span_conflicts, step_vertical_interval};
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line,
     MAX_FONT_SIZE, MAX_LOGO_SCALE_PCT, MIN_FONT_SIZE, MIN_LOGO_SCALE_PCT, Step, StepKind,
@@ -100,17 +104,22 @@ pub(super) fn has_step(flow: &Flow, step_id: &str) -> bool {
     flow.steps.iter().any(|step| step.id == step_id)
 }
 
-/// Find the step currently occupying `slot`, if any.
+/// Find the step currently occupying `slot` (including any multi-lane step spanning `slot`).
 pub fn step_at_slot<'a>(flow: &'a Flow, slot: &GridSlot) -> Option<&'a Step> {
-    flow.steps
+    let target_lo = flow
+        .lanes
         .iter()
-        .find(|s| s.lane == slot.lane && s.track == slot.track && s.col == slot.col)
+        .position(|l| l.id == slot.lane)
+        .map(|i| (i, slot.track))?;
+    flow.steps.iter().find(|s| {
+        s.col == slot.col
+            && step_vertical_interval(&flow.lanes, &s.lane, s.end_lane.as_deref(), s.track)
+                .is_some_and(|(lo, hi)| target_lo >= lo && target_lo <= hi)
+    })
 }
 
 pub(super) fn is_slot_occupied(flow: &Flow, lane: &str, track: u16, col: u16) -> bool {
-    flow.steps
-        .iter()
-        .any(|s| s.lane == lane && s.track == track && s.col == col)
+    span_conflicts(&flow.lanes, &flow.steps, lane, None, track, col, None)
 }
 
 pub(super) fn first_free_track(flow: &Flow, lane: &str, col: u16) -> Option<u16> {
@@ -221,6 +230,7 @@ pub fn place_step(flow: &Flow, kind: StepKind, slot: GridSlot) -> (Flow, Option<
         kind,
         text: kind.default_text().to_owned(),
         lane: slot.lane,
+        end_lane: None,
         track: slot.track,
         col: slot.col,
         document: None,
@@ -229,7 +239,7 @@ pub fn place_step(flow: &Flow, kind: StepKind, slot: GridSlot) -> (Flow, Option<
     };
     let mut out = flow.clone();
     out.steps.push(step);
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     (out, Some(id))
 }
@@ -288,6 +298,7 @@ pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
                 step.document = None;
                 step.document_style = DocumentStyle::Single;
                 step.number.clear();
+                step.end_lane = None;
             }
             break;
         }
@@ -507,6 +518,7 @@ pub fn update_steps_kind<S: std::hash::BuildHasher>(
                 step.document = None;
                 step.document_style = DocumentStyle::Single;
                 step.number.clear();
+                step.end_lane = None;
             }
         }
     }
@@ -525,7 +537,7 @@ pub fn remove_items<S: std::hash::BuildHasher>(flow: &Flow, ids: &HashSet<String
             && kept.contains(line.from.step.as_str())
             && kept.contains(line.to.step.as_str())
     });
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -608,7 +620,9 @@ pub fn reset_page_breaks(flow: &Flow) -> Flow {
 /// Update diagram-level horizontal and vertical margin/spacing overrides.
 pub fn set_layout_spacing(flow: &Flow, spacing: LayoutSpacing) -> Flow {
     let mut out = flow.clone();
-    out.spacing = spacing.sanitized();
+    let mut cleaned = spacing.sanitized();
+    prune_spacing_for_flow(&out.lanes, &out.steps, &mut cleaned);
+    out.spacing = cleaned;
     reconcile_line_vias(flow, &mut out);
     out
 }

@@ -17,7 +17,7 @@ use flow_core::{
     delete_column, insert_column, move_step_to_new_track, move_step_to_slot, new_flow,
     parse_flow_json, place_step, place_step_in_new_track, reconnect_line, remove_items,
     remove_lane, renumber, reset_line_via, set_document, set_document_style, set_line_via,
-    toggle_step_number, update_step_kind, update_step_number,
+    set_step_end_lane, toggle_step_number, update_step_kind, update_step_number,
 };
 use serde_json::{Map, Value, json};
 
@@ -100,12 +100,14 @@ fn abstract_step_policy(flow: &Flow, step_id: &str) -> Result<Value, String> {
         "hasDoc": step.document.is_some(),
         "docMulti": step.document_style == DocumentStyle::Multiple,
         "hasNum": !step.number.trim().is_empty(),
+        "isMultiLane": step.is_multi_lane(),
     }))
 }
 
 fn record_step_policy(path: &Path) -> Result<(), String> {
     let base = new_flow("sop");
     let lane0 = base.lanes[0].id.clone();
+    let lane1 = base.lanes[1].id.clone();
     let (mut flow, Some(sid)) = place_step(&base, StepKind::Process, GridSlot::new(&lane0, 0, 0))
     else {
         return Err("StepPolicy trace failed to place initial process step".to_owned());
@@ -190,11 +192,24 @@ fn record_step_policy(path: &Path) -> Result<(), String> {
     flow = renumber(&flow);
     trace.step("Renumber", None, abstract_step_policy(&flow, &sid)?)?;
 
-    // Switch to Start (clears doc, docMulti, hasNum) and verify terminal guards on every action.
+    flow = set_step_end_lane(&flow, &sid, Some(&lane1));
+    trace.step(
+        "SetMultiLane",
+        Some(vec![json!(true)]),
+        abstract_step_policy(&flow, &sid)?,
+    )?;
+
+    // Switch to Start (clears doc, docMulti, hasNum, isMultiLane) and verify terminal guards.
     flow = update_step_kind(&flow, &sid, StepKind::Start);
     trace.step(
         "UpdateKind",
         Some(vec![json!("start")]),
+        abstract_step_policy(&flow, &sid)?,
+    )?;
+    flow = set_step_end_lane(&flow, &sid, Some(&lane1));
+    trace.step(
+        "SetMultiLane",
+        Some(vec![json!(true)]),
         abstract_step_policy(&flow, &sid)?,
     )?;
     flow = set_document(&flow, &sid, Some("Rejected".to_owned()));
@@ -443,6 +458,10 @@ impl FlowIdMap {
             .into_iter()
             .map(|id| (id.to_owned(), json!("none")))
             .collect();
+        let mut step_end_lane: Map<String, Value> = ["s1", "s2", "x1"]
+            .into_iter()
+            .map(|id| (id.to_owned(), json!("none")))
+            .collect();
         let mut step_track: Map<String, Value> = ["s1", "s2", "x1"]
             .into_iter()
             .map(|id| (id.to_owned(), json!(99)))
@@ -455,6 +474,9 @@ impl FlowIdMap {
             let abs = self.entity(&s.id)?;
             steps.push(abs.to_owned());
             step_lane.insert(abs.to_owned(), json!(self.lane(&s.lane)?));
+            if let Some(ref end_l) = s.end_lane {
+                step_end_lane.insert(abs.to_owned(), json!(self.lane(end_l)?));
+            }
             step_track.insert(abs.to_owned(), json!(s.track));
             step_col.insert(abs.to_owned(), json!(s.col));
         }
@@ -486,6 +508,7 @@ impl FlowIdMap {
             "lanes": lanes,
             "steps": steps,
             "stepLane": step_lane,
+            "stepEndLane": step_end_lane,
             "stepTrack": step_track,
             "stepCol": step_col,
             "lines": lines,
@@ -652,6 +675,14 @@ fn record_flow_document(path: &Path) -> Result<(), String> {
     trace.step(
         "PlaceStepInNewTrack",
         Some(vec![json!("s2"), json!("l1"), json!(0), json!(0)]),
+        ids.abstract_flow(&flow)?,
+    )?;
+
+    // 8b. Expand s1 across l1..=l2, then RemoveLane("l2") shrinks s1 back to l1 (instead of deleting), then AddLane("l2").
+    flow = set_step_end_lane(&flow, "s1", Some("l2"));
+    trace.step(
+        "SetStepEndLane",
+        Some(vec![json!("s1"), json!("l2")]),
         ids.abstract_flow(&flow)?,
     )?;
 

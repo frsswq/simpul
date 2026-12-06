@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use flow_core::{
     Rect, StepKind, document_box_rect, line_label_point, set_column_gap, set_line_via, set_row_gap,
-    step_at_slot, step_toward,
+    set_step_lane_span, step_at_slot, step_toward,
 };
 use gpui::{
     Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
@@ -68,6 +68,17 @@ impl FlowchartEditor {
         } = self.mode
         {
             live = set_row_gap(&live, lane_id, track, Some(current_gap));
+            is_live_preview = true;
+        }
+        if let EditorMode::ResizingStepSpan {
+            ref step_id,
+            ref start_lane,
+            ref end_lane,
+            moved: true,
+            ..
+        } = self.mode
+        {
+            live = set_step_lane_span(&live, step_id, start_lane, end_lane.as_deref());
             is_live_preview = true;
         }
         let cached = self.cached_displayed_layout(&live, is_live_preview);

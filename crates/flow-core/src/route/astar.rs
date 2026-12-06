@@ -25,16 +25,23 @@ const PORT_JUNCTION_OVERLAP_PER_PX: f64 = 4.0;
 const FRAME_MARGIN_PENALTY: f64 = 500.0;
 const OBSTACLE_PENALTY: f64 = 100_000.0;
 
-pub(super) fn build_channel_grid(
+pub(super) fn build_channel_grid_into(
     start: Point,
     stub_a: Point,
     end: Point,
     stub_b: Point,
     obstacles: &[Rect],
     occupied: &[OccupiedSegment],
-) -> (Vec<f64>, Vec<f64>) {
-    let mut raw_x = vec![start.x, stub_a.x, end.x, stub_b.x];
-    let mut raw_y = vec![start.y, stub_a.y, end.y, stub_b.y];
+    scratch: &mut AstarScratch,
+) {
+    scratch.raw_x.clear();
+    scratch.raw_y.clear();
+    scratch
+        .raw_x
+        .extend_from_slice(&[start.x, stub_a.x, end.x, stub_b.x]);
+    scratch
+        .raw_y
+        .extend_from_slice(&[start.y, stub_a.y, end.y, stub_b.y]);
 
     let mut min_x = start.x.min(end.x);
     let mut max_x = start.x.max(end.x);
@@ -46,10 +53,10 @@ pub(super) fn build_channel_grid(
         let right = rect.right() + OBSTACLE_CLEARANCE;
         let top = rect.y - OBSTACLE_CLEARANCE;
         let bottom = rect.bottom() + OBSTACLE_CLEARANCE;
-        raw_x.push(left);
-        raw_x.push(right);
-        raw_y.push(top);
-        raw_y.push(bottom);
+        scratch.raw_x.push(left);
+        scratch.raw_x.push(right);
+        scratch.raw_y.push(top);
+        scratch.raw_y.push(bottom);
         min_x = min_x.min(left);
         max_x = max_x.max(right);
         min_y = min_y.min(top);
@@ -59,44 +66,49 @@ pub(super) fn build_channel_grid(
     // Add parallel offset tracks around already-occupied segments so later lines can separate.
     for seg in occupied {
         if seg.horizontal {
-            raw_y.push(seg.a.y - TRACK_STEP);
-            raw_y.push(seg.a.y + TRACK_STEP);
+            scratch.raw_y.push(seg.a.y - TRACK_STEP);
+            scratch.raw_y.push(seg.a.y + TRACK_STEP);
         } else {
-            raw_x.push(seg.a.x - TRACK_STEP);
-            raw_x.push(seg.a.x + TRACK_STEP);
+            scratch.raw_x.push(seg.a.x - TRACK_STEP);
+            scratch.raw_x.push(seg.a.x + TRACK_STEP);
         }
     }
 
     // Outer escape borders around the entire diagram.
-    raw_x.push((min_x - OBSTACLE_CLEARANCE).max(BODY_MIN_X + 8.0));
-    raw_x.push(max_x + OBSTACLE_CLEARANCE);
-    raw_y.push((min_y - OBSTACLE_CLEARANCE).max(BODY_MIN_Y + 8.0));
-    raw_y.push(max_y + OBSTACLE_CLEARANCE);
+    scratch
+        .raw_x
+        .push((min_x - OBSTACLE_CLEARANCE).max(BODY_MIN_X + 8.0));
+    scratch.raw_x.push(max_x + OBSTACLE_CLEARANCE);
+    scratch
+        .raw_y
+        .push((min_y - OBSTACLE_CLEARANCE).max(BODY_MIN_Y + 8.0));
+    scratch.raw_y.push(max_y + OBSTACLE_CLEARANCE);
 
-    let mut xs = dedup_coords(raw_x);
-    let mut ys = dedup_coords(raw_y);
+    dedup_coords_in_place(&mut scratch.raw_x);
+    dedup_coords_in_place(&mut scratch.raw_y);
 
     // Add midpoints across wide corridors for natural centered routing.
-    xs = add_corridor_midpoints(xs);
-    ys = add_corridor_midpoints(ys);
-
-    (xs, ys)
+    add_corridor_midpoints_into(&scratch.raw_x, &mut scratch.xs);
+    add_corridor_midpoints_into(&scratch.raw_y, &mut scratch.ys);
 }
 
-fn dedup_coords(mut values: Vec<f64>) -> Vec<f64> {
+fn dedup_coords_in_place(values: &mut Vec<f64>) {
     values.retain(|v| v.is_finite());
     values.sort_by(f64::total_cmp);
-    let mut out: Vec<f64> = Vec::with_capacity(values.len());
-    for v in values {
-        if out.last().is_none_or(|&prev| (v - prev).abs() >= 1.0) {
-            out.push(v);
+    let mut write = 0usize;
+    for read in 0..values.len() {
+        let v = values[read];
+        if write == 0 || (v - values[write - 1]).abs() >= 1.0 {
+            values[write] = v;
+            write += 1;
         }
     }
-    out
+    values.truncate(write);
 }
 
-fn add_corridor_midpoints(coords: Vec<f64>) -> Vec<f64> {
-    let mut out = Vec::with_capacity(coords.len() * 2);
+fn add_corridor_midpoints_into(coords: &[f64], out: &mut Vec<f64>) {
+    out.clear();
+    out.reserve(coords.len().saturating_mul(2));
     for pair in coords.windows(2) {
         out.push(pair[0]);
         if pair[1] - pair[0] >= 24.0 {
@@ -106,15 +118,22 @@ fn add_corridor_midpoints(coords: Vec<f64>) -> Vec<f64> {
     if let Some(&last) = coords.last() {
         out.push(last);
     }
-    out
 }
 
 pub(super) fn nearest_index(coords: &[f64], target: f64) -> Option<usize> {
-    coords
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (*a - target).abs().total_cmp(&(*b - target).abs()))
-        .map(|(idx, _)| idx)
+    if coords.is_empty() {
+        return None;
+    }
+    let pos = coords.partition_point(|&v| v < target);
+    if pos == 0 {
+        Some(0)
+    } else if pos >= coords.len() {
+        Some(coords.len() - 1)
+    } else {
+        let dl = (coords[pos - 1] - target).abs();
+        let dr = (coords[pos] - target).abs();
+        if dl <= dr { Some(pos - 1) } else { Some(pos) }
+    }
 }
 
 pub(super) const fn side_to_dir(side: Side) -> usize {
@@ -173,77 +192,157 @@ struct IndexedSeg {
     hi: f64,
 }
 
-struct SpatialGrid<'a> {
-    obstacles: &'a [Rect],
-    occ_h: Vec<IndexedSeg>,
-    occ_v: Vec<IndexedSeg>,
-    row_obs: Vec<Option<Vec<(f64, f64)>>>,
-    col_obs: Vec<Option<Vec<(f64, f64)>>>,
-    horiz_penalty: Vec<(f64, f64)>,
-    vert_penalty: Vec<(f64, f64)>,
-    nx: usize,
-    cache_hits: usize,
-    cache_misses: usize,
+#[derive(Clone, Copy)]
+struct StampedDist {
+    dist: f64,
+    parent: u32,
+    stamp: u32,
 }
 
-impl<'a> SpatialGrid<'a> {
-    fn new(nx: usize, ny: usize, obstacles: &'a [Rect], occupied: &[OccupiedSegment]) -> Self {
-        let mut occ_h = Vec::new();
-        let mut occ_v = Vec::new();
+impl Default for StampedDist {
+    fn default() -> Self {
+        Self {
+            dist: f64::INFINITY,
+            parent: u32::MAX,
+            stamp: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct StampedPenalty {
+    base: f64,
+    overlap: f64,
+    stamp: u32,
+}
+
+/// Reusable generation-stamped scratch buffers for A* orthogonal routing.
+///
+/// Packs `(dist, parent, stamp)` into a single 16-byte entry and `(base, overlap, stamp)`
+/// into a single contiguous entry so A* relaxations touch one cache line per state/edge
+/// while eliminating per-line allocations and `O(nx * ny)` initialization passes.
+#[derive(Default)]
+pub(crate) struct AstarScratch {
+    raw_x: Vec<f64>,
+    raw_y: Vec<f64>,
+    pub(super) xs: Vec<f64>,
+    pub(super) ys: Vec<f64>,
+    occ_h: Vec<IndexedSeg>,
+    occ_v: Vec<IndexedSeg>,
+    row_obs: Vec<Vec<(f64, f64)>>,
+    row_obs_stamp: Vec<u32>,
+    col_obs: Vec<Vec<(f64, f64)>>,
+    col_obs_stamp: Vec<u32>,
+    horiz_penalty: Vec<StampedPenalty>,
+    vert_penalty: Vec<StampedPenalty>,
+    states: Vec<StampedDist>,
+    heap: BinaryHeap<HeapEntry>,
+    stamp: u32,
+}
+
+impl AstarScratch {
+    fn next_stamp(&mut self, nx: usize, ny: usize, total_states: usize) -> u32 {
+        if self.stamp == u32::MAX {
+            self.row_obs_stamp.fill(0);
+            self.col_obs_stamp.fill(0);
+            for p in &mut self.horiz_penalty {
+                p.stamp = 0;
+            }
+            for p in &mut self.vert_penalty {
+                p.stamp = 0;
+            }
+            for s in &mut self.states {
+                s.stamp = 0;
+            }
+            self.stamp = 1;
+        } else {
+            self.stamp += 1;
+        }
+        if self.row_obs.len() < ny {
+            self.row_obs.resize_with(ny, Vec::new);
+            self.row_obs_stamp.resize(ny, 0);
+        }
+        if self.col_obs.len() < nx {
+            self.col_obs.resize_with(nx, Vec::new);
+            self.col_obs_stamp.resize(nx, 0);
+        }
+        let h_len = nx.saturating_sub(1) * ny;
+        if self.horiz_penalty.len() < h_len {
+            self.horiz_penalty.resize(h_len, StampedPenalty::default());
+        }
+        let v_len = nx * ny.saturating_sub(1);
+        if self.vert_penalty.len() < v_len {
+            self.vert_penalty.resize(v_len, StampedPenalty::default());
+        }
+        if self.states.len() < total_states {
+            self.states.resize(total_states, StampedDist::default());
+        }
+        self.heap.clear();
+        self.stamp
+    }
+
+    fn prepare_occupied(&mut self, occupied: &[OccupiedSegment]) {
+        self.occ_h.clear();
+        self.occ_v.clear();
         for seg in occupied {
             if seg.horizontal {
-                occ_h.push(IndexedSeg {
+                self.occ_h.push(IndexedSeg {
                     coord: seg.a.y,
                     lo: seg.a.x.min(seg.b.x),
                     hi: seg.a.x.max(seg.b.x),
                 });
             } else {
-                occ_v.push(IndexedSeg {
+                self.occ_v.push(IndexedSeg {
                     coord: seg.a.x,
                     lo: seg.a.y.min(seg.b.y),
                     hi: seg.a.y.max(seg.b.y),
                 });
             }
         }
-        occ_h.sort_by(|a, b| a.coord.total_cmp(&b.coord));
-        occ_v.sort_by(|a, b| a.coord.total_cmp(&b.coord));
-
-        Self {
-            obstacles,
-            occ_h,
-            occ_v,
-            row_obs: vec![None; ny],
-            col_obs: vec![None; nx],
-            horiz_penalty: vec![(f64::NAN, 0.0); nx.saturating_sub(1) * ny],
-            vert_penalty: vec![(f64::NAN, 0.0); nx * ny.saturating_sub(1)],
-            nx,
-            cache_hits: 0,
-            cache_misses: 0,
-        }
+        self.occ_h.sort_by(|a, b| a.coord.total_cmp(&b.coord));
+        self.occ_v.sort_by(|a, b| a.coord.total_cmp(&b.coord));
     }
 
     /// Return `(base_penalty_without_overlap, overlap_px)` for a horizontal grid edge.
-    fn horiz_edge_info(&mut self, ix_lo: usize, iy: usize, x0: f64, x1: f64, y: f64) -> (f64, f64) {
-        let idx = iy * (self.nx - 1) + ix_lo;
+    #[allow(clippy::too_many_arguments)]
+    fn horiz_edge_info(
+        &mut self,
+        stamp: u32,
+        nx: usize,
+        obstacles: &[Rect],
+        ix_lo: usize,
+        iy: usize,
+        x0: f64,
+        x1: f64,
+        y: f64,
+        cache_hits: &mut usize,
+        cache_misses: &mut usize,
+    ) -> (f64, f64) {
+        let idx = iy * (nx - 1) + ix_lo;
         let cached = self.horiz_penalty[idx];
-        if !cached.0.is_nan() {
-            self.cache_hits += 1;
-            return cached;
+        if cached.stamp == stamp {
+            *cache_hits += 1;
+            return (cached.base, cached.overlap);
         }
-        self.cache_misses += 1;
-        let spans = self.row_obs[iy].get_or_insert_with(|| {
-            self.obstacles
-                .iter()
-                .filter_map(|r| {
-                    let ry0 = r.y - OBSTACLE_PAD;
-                    let ry1 = r.bottom() + OBSTACLE_PAD;
-                    (y > ry0 && y < ry1).then_some((r.x - OBSTACLE_PAD, r.right() + OBSTACLE_PAD))
-                })
-                .collect()
-        });
+        *cache_misses += 1;
+        if self.row_obs_stamp[iy] != stamp {
+            let spans = &mut self.row_obs[iy];
+            spans.clear();
+            for r in obstacles {
+                let ry0 = r.y - OBSTACLE_PAD;
+                let ry1 = r.bottom() + OBSTACLE_PAD;
+                if y > ry0 && y < ry1 {
+                    spans.push((r.x - OBSTACLE_PAD, r.right() + OBSTACLE_PAD));
+                }
+            }
+            self.row_obs_stamp[iy] = stamp;
+        }
 
         let mut penalty = 0.0;
-        if spans.iter().any(|&(rx0, rx1)| x1 > rx0 && x0 < rx1) {
+        if self.row_obs[iy]
+            .iter()
+            .any(|&(rx0, rx1)| x1 > rx0 && x0 < rx1)
+        {
             penalty += OBSTACLE_PENALTY;
         }
 
@@ -276,32 +375,54 @@ impl<'a> SpatialGrid<'a> {
             penalty += f64::from(crossings) * CROSSING_PENALTY;
         }
 
-        self.horiz_penalty[idx] = (penalty, overlap);
+        self.horiz_penalty[idx] = StampedPenalty {
+            base: penalty,
+            overlap,
+            stamp,
+        };
         (penalty, overlap)
     }
 
     /// Return `(base_penalty_without_overlap, overlap_px)` for a vertical grid edge.
-    fn vert_edge_info(&mut self, ix: usize, iy_lo: usize, x: f64, y0: f64, y1: f64) -> (f64, f64) {
-        let idx = iy_lo * self.nx + ix;
+    #[allow(clippy::too_many_arguments)]
+    fn vert_edge_info(
+        &mut self,
+        stamp: u32,
+        nx: usize,
+        obstacles: &[Rect],
+        ix: usize,
+        iy_lo: usize,
+        x: f64,
+        y0: f64,
+        y1: f64,
+        cache_hits: &mut usize,
+        cache_misses: &mut usize,
+    ) -> (f64, f64) {
+        let idx = iy_lo * nx + ix;
         let cached = self.vert_penalty[idx];
-        if !cached.0.is_nan() {
-            self.cache_hits += 1;
-            return cached;
+        if cached.stamp == stamp {
+            *cache_hits += 1;
+            return (cached.base, cached.overlap);
         }
-        self.cache_misses += 1;
-        let spans = self.col_obs[ix].get_or_insert_with(|| {
-            self.obstacles
-                .iter()
-                .filter_map(|r| {
-                    let rx0 = r.x - OBSTACLE_PAD;
-                    let rx1 = r.right() + OBSTACLE_PAD;
-                    (x > rx0 && x < rx1).then_some((r.y - OBSTACLE_PAD, r.bottom() + OBSTACLE_PAD))
-                })
-                .collect()
-        });
+        *cache_misses += 1;
+        if self.col_obs_stamp[ix] != stamp {
+            let spans = &mut self.col_obs[ix];
+            spans.clear();
+            for r in obstacles {
+                let rx0 = r.x - OBSTACLE_PAD;
+                let rx1 = r.right() + OBSTACLE_PAD;
+                if x > rx0 && x < rx1 {
+                    spans.push((r.y - OBSTACLE_PAD, r.bottom() + OBSTACLE_PAD));
+                }
+            }
+            self.col_obs_stamp[ix] = stamp;
+        }
 
         let mut penalty = 0.0;
-        if spans.iter().any(|&(ry0, ry1)| y1 > ry0 && y0 < ry1) {
+        if self.col_obs[ix]
+            .iter()
+            .any(|&(ry0, ry1)| y1 > ry0 && y0 < ry1)
+        {
             penalty += OBSTACLE_PENALTY;
         }
 
@@ -334,7 +455,11 @@ impl<'a> SpatialGrid<'a> {
             penalty += f64::from(crossings) * CROSSING_PENALTY;
         }
 
-        self.vert_penalty[idx] = (penalty, overlap);
+        self.vert_penalty[idx] = StampedPenalty {
+            base: penalty,
+            overlap,
+            stamp,
+        };
         (penalty, overlap)
     }
 }
@@ -359,8 +484,7 @@ fn segments_properly_cross(a1: Point, a2: Point, b1: Point, b2: Point) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn astar_channel_search(
-    xs: &[f64],
-    ys: &[f64],
+    scratch: &mut AstarScratch,
     start_anchor: Point,
     end_anchor: Point,
     start: (usize, usize),
@@ -371,8 +495,8 @@ pub(super) fn astar_channel_search(
     occupied: &[OccupiedSegment],
     metrics: Option<&mut RouteMetrics>,
 ) -> Option<Vec<Point>> {
-    let nx = xs.len();
-    let ny = ys.len();
+    let nx = scratch.xs.len();
+    let ny = scratch.ys.len();
     let total_states = nx * ny * 4;
     let encode = |ix: usize, iy: usize, dir: usize| -> usize { (iy * nx + ix) * 4 + dir };
     let decode = |s: usize| -> (usize, usize, usize) {
@@ -381,23 +505,27 @@ pub(super) fn astar_channel_search(
         (cell % nx, cell / nx, dir)
     };
 
-    let mut spatial = SpatialGrid::new(nx, ny, obstacles, occupied);
-    let start_stub = Point::new(xs[start.0], ys[start.1]);
-    let goal_pt = Point::new(xs[goal.0], ys[goal.1]);
-    let mut dist = vec![f64::INFINITY; total_states];
-    let mut parent = vec![usize::MAX; total_states];
-    let mut heap = BinaryHeap::new();
+    let stamp = scratch.next_stamp(nx, ny, total_states);
+    scratch.prepare_occupied(occupied);
+    let start_stub = Point::new(scratch.xs[start.0], scratch.ys[start.1]);
+    let goal_pt = Point::new(scratch.xs[goal.0], scratch.ys[goal.1]);
 
     let start_state = encode(start.0, start.1, start_dir);
-    let h0 = (xs[start.0] - goal_pt.x).abs() + (ys[start.1] - goal_pt.y).abs();
-    dist[start_state] = 0.0;
-    heap.push(HeapEntry {
+    let h0 = (scratch.xs[start.0] - goal_pt.x).abs() + (scratch.ys[start.1] - goal_pt.y).abs();
+    scratch.states[start_state] = StampedDist {
+        dist: 0.0,
+        parent: u32::MAX,
+        stamp,
+    };
+    scratch.heap.push(HeapEntry {
         f_score: h0,
         g_score: 0.0,
         state: start_state,
     });
     let mut states_pushed = 1usize;
     let mut states_popped = 0usize;
+    let mut cache_hits = 0usize;
+    let mut cache_misses = 0usize;
 
     let mut best_goal_state: Option<(usize, f64)> = None;
 
@@ -405,10 +533,11 @@ pub(super) fn astar_channel_search(
         g_score,
         state,
         f_score,
-    }) = heap.pop()
+    }) = scratch.heap.pop()
     {
         states_popped += 1;
-        if g_score > dist[state] {
+        let cur_entry = scratch.states[state];
+        if cur_entry.stamp == stamp && g_score > cur_entry.dist {
             continue;
         }
         if let Some((_, best_cost)) = best_goal_state
@@ -433,8 +562,8 @@ pub(super) fn astar_channel_search(
             continue;
         }
 
-        let x1 = xs[ix];
-        let y1 = ys[iy];
+        let x1 = scratch.xs[ix];
+        let y1 = scratch.ys[iy];
         let neighbors: [(Option<usize>, Option<usize>, usize); 4] = [
             ((ix + 1 < nx).then_some(ix + 1), Some(iy), 0), // Right
             (ix.checked_sub(1), Some(iy), 1),               // Left
@@ -450,8 +579,8 @@ pub(super) fn astar_channel_search(
             if next_dir == opposite_dir(dir) {
                 continue;
             }
-            let x2 = xs[nix];
-            let y2 = ys[niy];
+            let x2 = scratch.xs[nix];
+            let y2 = scratch.ys[niy];
             let step_len = (x2 - x1).abs() + (y2 - y1).abs();
             let mut edge_cost = step_len;
 
@@ -460,10 +589,32 @@ pub(super) fn astar_channel_search(
             }
             let (base_penalty, overlap) = if niy == iy {
                 let ix_lo = ix.min(nix);
-                spatial.horiz_edge_info(ix_lo, iy, x1.min(x2), x1.max(x2), y1)
+                scratch.horiz_edge_info(
+                    stamp,
+                    nx,
+                    obstacles,
+                    ix_lo,
+                    iy,
+                    x1.min(x2),
+                    x1.max(x2),
+                    y1,
+                    &mut cache_hits,
+                    &mut cache_misses,
+                )
             } else {
                 let iy_lo = iy.min(niy);
-                spatial.vert_edge_info(ix, iy_lo, x1, y1.min(y2), y1.max(y2))
+                scratch.vert_edge_info(
+                    stamp,
+                    nx,
+                    obstacles,
+                    ix,
+                    iy_lo,
+                    x1,
+                    y1.min(y2),
+                    y1.max(y2),
+                    &mut cache_hits,
+                    &mut cache_misses,
+                )
             };
             edge_cost += base_penalty;
             if overlap > 0.5 {
@@ -490,11 +641,15 @@ pub(super) fn astar_channel_search(
 
             let next_g = g_score + edge_cost;
             let next_state = encode(nix, niy, next_dir);
-            if next_g < dist[next_state] {
-                dist[next_state] = next_g;
-                parent[next_state] = state;
+            let slot = &mut scratch.states[next_state];
+            if slot.stamp != stamp || next_g < slot.dist {
+                *slot = StampedDist {
+                    dist: next_g,
+                    parent: u32::try_from(state).unwrap_or(u32::MAX),
+                    stamp,
+                };
                 let h = (x2 - goal_pt.x).abs() + (y2 - goal_pt.y).abs();
-                heap.push(HeapEntry {
+                scratch.heap.push(HeapEntry {
                     f_score: next_g + h,
                     g_score: next_g,
                     state: next_state,
@@ -509,19 +664,23 @@ pub(super) fn astar_channel_search(
         m.astar_states_popped += states_popped;
         m.astar_states_pushed += states_pushed;
         m.astar_grid_cells_total += nx * ny;
-        m.edge_penalty_cache_hits += spatial.cache_hits;
-        m.edge_penalty_cache_misses += spatial.cache_misses;
+        m.edge_penalty_cache_hits += cache_hits;
+        m.edge_penalty_cache_misses += cache_misses;
     }
 
     let (mut cur, _) = best_goal_state?;
     let mut rev_points = Vec::new();
     while cur != usize::MAX {
         let (ix, iy, _) = decode(cur);
-        rev_points.push(Point::new(xs[ix], ys[iy]));
+        rev_points.push(Point::new(scratch.xs[ix], scratch.ys[iy]));
         if cur == start_state {
             break;
         }
-        cur = parent[cur];
+        let p = scratch.states[cur].parent;
+        if p == u32::MAX {
+            break;
+        }
+        cur = p as usize;
     }
     rev_points.reverse();
     Some(rev_points)

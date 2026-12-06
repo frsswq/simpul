@@ -13,11 +13,13 @@ use crate::model::{
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, LoadedFlow};
-use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
+use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
 use crate::template::template_for;
 use crate::workbook::{Sheet, Workbook};
 
-use super::parse::{ParsedDiagram, RawCell, parse_all_diagrams, parse_first_diagram};
+use super::parse::{
+    ParsedDiagram, RawCell, find_owning_lane, parse_all_diagrams, parse_first_diagram, unique_id,
+};
 
 /// Read any draw.io (`.drawio`) diagram natively into a validated strict-grid `Flow`.
 ///
@@ -455,13 +457,27 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         );
         let x = rect.x + dx;
         let y = rect.y + dy;
-        let lane = find_owning_lane(
-            cell,
-            &cells_by_id,
-            &lane_cell_to_id,
-            &lane_bands,
-            y + rect.height / 2.0,
-        );
+        let (lane, end_lane) = if let Some(el) = cell.style.get("simpulEndLane") {
+            let start = cell.style.get("simpulLane").cloned().unwrap_or_else(|| {
+                find_owning_lane(cell, &cells_by_id, &lane_cell_to_id, &lane_bands, y + 10.0)
+            });
+            (start, Some(el.clone()))
+        } else if kind.allows_document()
+            && let Some(spanned) = detect_spanned_lanes(&lane_bands, y, y + rect.height)
+        {
+            spanned
+        } else {
+            (
+                find_owning_lane(
+                    cell,
+                    &cells_by_id,
+                    &lane_cell_to_id,
+                    &lane_bands,
+                    y + rect.height / 2.0,
+                ),
+                None,
+            )
+        };
         let number = if matches!(kind, StepKind::Start | StepKind::End) {
             String::new()
         } else {
@@ -512,6 +528,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             kind,
             text: cell.value.clone(),
             lane,
+            end_lane,
             center_x: x + rect.width / 2.0,
             center_y: y + rect.height / 2.0,
             document,
@@ -582,6 +599,8 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
 
     let logo = custom_logo;
 
+    let mut spacing = spacing.sanitized();
+    crate::edits::prune_spacing_for_flow(&lanes, &steps, &mut spacing);
     let flow = Flow {
         id: if diagram.id.is_empty() {
             "imported".to_owned()
@@ -595,7 +614,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         title_style,
         code_style,
         page_breaks,
-        spacing: spacing.sanitized(),
+        spacing,
         lanes,
         steps,
         lines,
@@ -737,53 +756,4 @@ fn infer_step_kind(cell: &RawCell, in_deg: usize, out_deg: usize) -> StepKind {
         };
     }
     StepKind::Process
-}
-
-fn find_owning_lane(
-    cell: &RawCell,
-    by_id: &HashMap<&str, &RawCell>,
-    lane_cell_to_id: &HashMap<&str, String>,
-    lane_bands: &[(String, f64, f64)],
-    center_y: f64,
-) -> String {
-    let mut cursor = cell.parent.as_str();
-    let mut depth = 0usize;
-    while !cursor.is_empty() && cursor != "0" && cursor != "1" && depth < 16 {
-        if let Some(lane_id) = lane_cell_to_id.get(cursor) {
-            return lane_id.clone();
-        }
-        let Some(parent) = by_id.get(cursor) else {
-            break;
-        };
-        cursor = parent.parent.as_str();
-        depth += 1;
-    }
-
-    for (lane_id, top, bottom) in lane_bands {
-        if center_y >= *top && center_y <= *bottom {
-            return lane_id.clone();
-        }
-    }
-    lane_bands
-        .iter()
-        .min_by(|a, b| {
-            let da = (center_y - f64::midpoint(a.1, a.2)).abs();
-            let db = (center_y - f64::midpoint(b.1, b.2)).abs();
-            da.total_cmp(&db)
-        })
-        .map_or_else(|| "l0".to_owned(), |entry| entry.0.clone())
-}
-
-fn unique_id(base: String, used: &mut HashSet<String>) -> String {
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let mut n = 2usize;
-    loop {
-        let candidate = format!("{base}_{n}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        n += 1;
-    }
 }

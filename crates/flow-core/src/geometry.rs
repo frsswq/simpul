@@ -9,8 +9,8 @@ use crate::logo::Logo;
 use crate::metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 use crate::model::{DocumentStyle, Flow, GridSlot, Line, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
-    BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, orthogonal_path, path_through,
-    route_orthogonal_avoiding_with_metrics, segment_hits_any_obstacle,
+    AstarScratch, BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, orthogonal_path, path_through,
+    route_orthogonal_avoiding_with_scratch, segment_hits_any_obstacle,
 };
 use crate::template::template_for;
 
@@ -377,12 +377,23 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     // 2. Determine track counts and document presence per (lane, track).
     let mut lane_track_counts: HashMap<&str, usize> =
         flow.lanes.iter().map(|l| (l.id.as_str(), 1usize)).collect();
-    let mut track_has_doc: HashMap<(&str, usize), bool> = HashMap::new();
     for step in &flow.steps {
         let count = lane_track_counts.entry(step.lane.as_str()).or_insert(1);
         *count = (*count).max(usize::from(step.track) + 1);
+    }
+    let mut track_has_doc: HashMap<(&str, usize), bool> = HashMap::new();
+    for step in &flow.steps {
         if step.kind.allows_document() && step.document.is_some() {
-            track_has_doc.insert((step.lane.as_str(), usize::from(step.track)), true);
+            if let Some(ref end_lane) = step.end_lane {
+                let last_t = lane_track_counts
+                    .get(end_lane.as_str())
+                    .copied()
+                    .unwrap_or(1)
+                    .saturating_sub(1);
+                track_has_doc.insert((end_lane.as_str(), last_t), true);
+            } else {
+                track_has_doc.insert((step.lane.as_str(), usize::from(step.track)), true);
+            }
         }
     }
 
@@ -429,7 +440,8 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         cur_y += lane_height;
     }
 
-    // 3. Place each step centered inside its `(lane, track, col)` cell.
+    // 3. Place each step centered inside its `(lane, track, col)` cell, or stretched vertically
+    // across its contiguous `[lane ..= end_lane]` span for multi-lane steps.
     let mut step_rects = HashMap::with_capacity(flow.steps.len());
     for step in &flow.steps {
         let Some(&l_idx) = lane_index_map.get(step.lane.as_str()) else {
@@ -441,10 +453,25 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         let Some(&track_y) = lanes_layout[l_idx].track_ys.get(usize::from(step.track)) else {
             continue;
         };
-        let (w, h) = step.kind.default_size();
-        let x = col_band.x + (CELL_WIDTH - w) / 2.0;
-        let y = track_y + (CELL_HEIGHT - h) / 2.0;
-        step_rects.insert(step.id.clone(), Rect::new(x, y, w, h));
+        let rect = if let Some(ref end_lane_id) = step.end_lane
+            && let Some(&end_idx) = lane_index_map.get(end_lane_id.as_str())
+            && end_idx > l_idx
+            && let Some(&end_track_y) = lanes_layout[end_idx].track_ys.last()
+        {
+            let bottom = end_track_y + CELL_HEIGHT;
+            Rect::new(
+                col_band.x,
+                track_y,
+                CELL_WIDTH,
+                (bottom - track_y).max(CELL_HEIGHT),
+            )
+        } else {
+            let (w, h) = step.kind.default_size();
+            let x = col_band.x + (CELL_WIDTH - w) / 2.0;
+            let y = track_y + (CELL_HEIGHT - h) / 2.0;
+            Rect::new(x, y, w, h)
+        };
+        step_rects.insert(step.id.clone(), rect);
     }
 
     // Include attached document callouts as obstacles so connectors route cleanly around them.
@@ -589,6 +616,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
     let mut occupied: Vec<OccupiedSegment> = Vec::new();
     let mut line_paths: Vec<Vec<Point>> = vec![Vec::new(); flow.lines.len()];
     let mut route_metrics = RouteMetrics::default();
+    let mut astar_scratch = AstarScratch::default();
 
     for idx in routing_order {
         let line = &flow.lines[idx];
@@ -604,7 +632,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
             let a = end_point_rect(from_rect, from_side);
             let b = end_point_rect(to_rect, to_side);
             if line.via.is_empty() {
-                route_orthogonal_avoiding_with_metrics(
+                route_orthogonal_avoiding_with_scratch(
                     a,
                     from_side,
                     b,
@@ -612,6 +640,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
                     &obstacles,
                     &occupied,
                     Some(&mut route_metrics),
+                    &mut astar_scratch,
                 )
             } else {
                 route_metrics.manual_via_lines += 1;

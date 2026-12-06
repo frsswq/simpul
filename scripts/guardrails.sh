@@ -381,9 +381,12 @@ if (( SKIP_CARGO == 0 )); then
             if [[ -n "$png_dir" ]]; then
                 mkdir -p "$png_dir"
             fi
-            for fixture in sample stress large large_workbook; do
+            for fixture in sample stress large large_workbook multilane; do
                 win_vsdx="$(wslpath -w "$tmp_out/${fixture}.vsdx")"
                 ps_args=(-VsdxPath "$win_vsdx" -MinShapes 12 -MinConnects 12)
+                if [[ "$fixture" == "multilane" ]]; then
+                    ps_args=(-VsdxPath "$win_vsdx" -MinShapes 12 -MinConnects 8)
+                fi
                 if [[ "$fixture" == "large" || "$fixture" == "large_workbook" ]]; then
                     ps_args=(-VsdxPath "$win_vsdx" -MinShapes 60 -MinConnects 60)
                 fi

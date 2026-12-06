@@ -2,13 +2,16 @@
 //! - `specs/DraftAutosave.tla`
 //! - `specs/DocumentIo.tla`
 //! - `specs/EditorStateMachine.tla`
+//! - `specs/WorkbookSheets.tla`
 //!
 //! Each recorder executes real desktop state machines (`DraftAutosaveState`, `OpenFileState`,
-//! `SaveFileState`, `DiscardPromptState`, `EditorMode`, `HoverState`, `reconcile_editor_state`)
-//! and writes JSON Lines observations validated by `everystate conform`.
+//! `SaveFileState`, `DiscardPromptState`, `EditorMode`, `HoverState`, `reconcile_editor_state`,
+//! and `Workbook` sheet transitions) and writes JSON Lines observations validated by
+//! `everystate conform`.
 
 mod doc_io;
 mod editor;
+mod sheets;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -26,6 +29,7 @@ pub(super) fn write_desktop_traces(traces_dir: &Path) -> Result<(), String> {
     record_draft_autosave(&traces_dir.join("DraftAutosave.jsonl"))?;
     doc_io::record_document_io(&traces_dir.join("DocumentIo.jsonl"))?;
     editor::record_editor_state_machine(&traces_dir.join("EditorStateMachine.jsonl"))?;
+    sheets::record_workbook_sheets(&traces_dir.join("WorkbookSheets.jsonl"))?;
     Ok(())
 }
 

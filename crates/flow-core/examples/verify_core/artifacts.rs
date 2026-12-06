@@ -36,6 +36,7 @@ fn stress_flow() -> Flow {
         kind,
         text: text.to_owned(),
         lane: lane.to_owned(),
+        end_lane: None,
         track: 0,
         col,
         document: None,

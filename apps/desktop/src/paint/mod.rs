@@ -191,6 +191,27 @@ pub(super) fn rect_to_screen(
     )
 }
 
+fn rect_intersects(a: Rect, b: Rect) -> bool {
+    a.x <= b.right() && a.right() >= b.x && a.y <= b.bottom() && a.bottom() >= b.y
+}
+
+fn polyline_intersects(points: &[Point], bounds: Rect) -> bool {
+    let Some(&first) = points.first() else {
+        return false;
+    };
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
+    for &p in &points[1..] {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    rect_intersects(
+        Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
+        bounds,
+    )
+}
+
 /// Paint the entire strict-grid flowchart canvas, including elevated page sheet, template frame,
 /// cell slot outlines, column headers, swimlane highlights, connectors, shapes, overlays, and minimap.
 pub fn paint_canvas(
@@ -265,11 +286,29 @@ pub fn paint_canvas(
     );
 
     // 5. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, and labels
+    // Cull off-screen connectors and steps using the visible world rectangle (+ margin for
+    // document callouts, arrowheads, badges, and line labels).
+    let cull_margin = 160.0;
+    let vis_tl = content_camera.local_to_world(Point::ZERO);
+    let vis_br = content_camera.local_to_world(Point::new(
+        f64::from(viewport.size.width),
+        f64::from(viewport.size.height),
+    ));
+    let visible_world = Rect::new(
+        vis_tl.x - cull_margin,
+        vis_tl.y - cull_margin,
+        (vis_br.x - vis_tl.x).max(0.0) + cull_margin * 2.0,
+        (vis_br.y - vis_tl.y).max(0.0) + cull_margin * 2.0,
+    );
+
     let steps_map = step_by_id(state.flow);
     let paths = &layout.line_paths;
     let hops = state.hops;
 
     for (index, line) in state.flow.lines.iter().enumerate() {
+        if !polyline_intersects(&paths[index], visible_world) {
+            continue;
+        }
         let selected = state.selection.contains(&line.id);
         paint_connector(
             viewport,
@@ -291,6 +330,9 @@ pub fn paint_canvas(
         let Some(rect) = layout.step_rect(&step.id) else {
             continue;
         };
+        if !rect_intersects(rect, visible_world) {
+            continue;
+        }
         let selected = state.selection.contains(&step.id);
         let editing = state.editing_step == Some(step.id.as_str());
         let editing_document = state.editing_document == Some(step.id.as_str());
@@ -306,6 +348,11 @@ pub fn paint_canvas(
             || state.connection_preview.is_some()
             || state.connect_source_step.is_some();
 
+        let show_span_handles = selected
+            && state.selection.len() == 1
+            && step.kind.allows_document()
+            && state.flow.lanes.len() >= 2;
+
         paint_step(
             viewport,
             content_camera,
@@ -317,6 +364,7 @@ pub fn paint_canvas(
                 editing_document,
                 is_target,
                 show_ports,
+                show_span_handles,
             },
             window,
             cx,

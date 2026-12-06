@@ -70,8 +70,11 @@ fn step_style(step: &Step) -> String {
         ""
     };
     let custom_text = simpul_text_style_attrs(&step.style);
+    let span_part = step.end_lane.as_deref().map_or_else(String::new, |el| {
+        format!("simpulLane={};simpulEndLane={el};", step.lane)
+    });
     format!(
-        "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={};{shape_part}fontSize={};{bold_part}simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}{custom_text}",
+        "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={};{shape_part}fontSize={};{bold_part}simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}{span_part}{custom_text}",
         step.effective_font(),
         num(step.effective_font_size()),
         step.col,
@@ -551,9 +554,13 @@ fn write_diagram_element(
                                     let Some(rect) = layout.step_rect(&step.id) else {
                                         continue;
                                     };
-                                    let (parent, dy) = match lane_top.get(step.lane.as_str()) {
-                                        Some(&top) => (format!("lane-{}", step.lane), top),
-                                        None => ("1".to_owned(), 0.0),
+                                    let (parent, dy) = if step.is_multi_lane() {
+                                        ("1".to_owned(), 0.0)
+                                    } else {
+                                        match lane_top.get(step.lane.as_str()) {
+                                            Some(&top) => (format!("lane-{}", step.lane), top),
+                                            None => ("1".to_owned(), 0.0),
+                                        }
                                     };
                                     let step_cell_id = format!("step-{}", step.id);
                                     write_vertex(

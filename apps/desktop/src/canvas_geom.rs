@@ -56,14 +56,50 @@ pub fn has_adjacent_lane(flow: &Flow, step_id: &str, side: Side) -> bool {
     let Some(step) = flow.steps.iter().find(|s| s.id == step_id) else {
         return false;
     };
-    let Some(lane_idx) = flow.lanes.iter().position(|l| l.id == step.lane) else {
+    let Some((start_idx, end_idx)) = step.spanned_lane_range(&flow.lanes) else {
         return false;
     };
     match side {
-        Side::Bottom => lane_idx + 1 < flow.lanes.len(),
-        Side::Top => lane_idx > 0,
+        Side::Bottom => end_idx + 1 < flow.lanes.len(),
+        Side::Top => start_idx > 0,
         Side::Left | Side::Right => false,
     }
+}
+
+/// World rectangle of the top (`bottom == false`) or bottom (`bottom == true`) vertical lane-span
+/// resize grip on a selected non-terminal step.
+///
+/// Positioned off-center (`x = 0.75 * w` on top, `0.25 * w` on bottom) so it never overlaps the
+/// top-left number badge, center connection port dots, or bottom-right document callout.
+pub fn step_span_handle_rect(rect: Rect, bottom: bool, zoom: f64) -> Rect {
+    let inv = (1.0 / zoom).clamp(0.5, 2.5);
+    let w = 18.0 * inv;
+    let h = 7.0 * inv;
+    let cx = if bottom {
+        rect.x + rect.width * 0.25
+    } else {
+        rect.x + rect.width * 0.75
+    };
+    let cy = if bottom { rect.bottom() } else { rect.y };
+    Rect::new(cx - w * 0.5, cy - h * 0.5, w, h)
+}
+
+/// Hit-test the top (`Some(false)`) or bottom (`Some(true)`) vertical lane-span handle of `rect`.
+pub fn hit_step_span_handle(rect: Rect, world_pt: Point, zoom: f64) -> Option<bool> {
+    let pad = (4.0 / zoom).clamp(2.0, 10.0);
+    for bottom in [true, false] {
+        let r = step_span_handle_rect(rect, bottom, zoom);
+        let hit = Rect::new(
+            r.x - pad,
+            r.y - pad,
+            r.width + pad * 2.0,
+            r.height + pad * 2.0,
+        );
+        if hit.contains(world_pt) {
+            return Some(bottom);
+        }
+    }
+    None
 }
 
 pub fn autoconnect_geometry(

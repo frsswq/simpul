@@ -58,6 +58,35 @@ impl FlowchartEditor {
         }
     }
 
+    /// Commit any active inline edit and reset transient per-sheet selection, hover, and chrome
+    /// state before switching or mutating the sheet list.
+    fn reset_view_for_sheet_change(
+        &mut self,
+        commit_inline: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if commit_inline
+            && self.mode.is_editing()
+            && let Some(win) = window
+        {
+            let value = self.inline_editor.read(cx).value().to_string();
+            self.commit_inline_edit(Some(value), win, cx);
+        }
+        self.selection.clear();
+        self.selected_lane = None;
+        self.mode = EditorMode::Idle;
+        self.dispatch_hover(HoverEvent::Clear, cx);
+        self.update_chrome(|chrome| {
+            chrome.page_view = PageViewMode::All;
+            chrome.toolbar_menu = ToolbarMenu::Closed;
+            chrome.selected_header = None;
+            chrome.hovered_gap = None;
+        });
+        self.slots
+            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+    }
+
     /// Replace all sheets with `workbook` (used on Open, New, and startup restore).
     pub(super) fn replace_workbook(
         &mut self,
@@ -76,18 +105,7 @@ impl FlowchartEditor {
             .map(SheetState::from_sheet)
             .collect();
         self.current_file = current_file;
-        self.selection.clear();
-        self.selected_lane = None;
-        self.mode = EditorMode::Idle;
-        self.dispatch_hover(HoverEvent::Clear, cx);
-        self.update_chrome(|chrome| {
-            chrome.page_view = PageViewMode::All;
-            chrome.toolbar_menu = ToolbarMenu::Closed;
-            chrome.selected_header = None;
-            chrome.hovered_gap = None;
-        });
-        self.slots
-            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+        self.reset_view_for_sheet_change(false, None, cx);
         self.reconcile_after_flow_change(window, cx);
         self.fit_view();
     }
@@ -102,23 +120,8 @@ impl FlowchartEditor {
         if index >= self.sheets.len() || index == self.active_sheet {
             return;
         }
-        if self.mode.is_editing() {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), window, cx);
-        }
+        self.reset_view_for_sheet_change(true, Some(window), cx);
         self.active_sheet = index;
-        self.selection.clear();
-        self.selected_lane = None;
-        self.mode = EditorMode::Idle;
-        self.dispatch_hover(HoverEvent::Clear, cx);
-        self.update_chrome(|chrome| {
-            chrome.page_view = PageViewMode::All;
-            chrome.toolbar_menu = ToolbarMenu::Closed;
-            chrome.selected_header = None;
-            chrome.hovered_gap = None;
-        });
-        self.slots
-            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
         self.sync_inspector_inputs(window, cx);
         self.fit_view();
         cx.notify();
@@ -126,10 +129,7 @@ impl FlowchartEditor {
 
     /// Append a fresh blank SOP sheet and activate it (Visio `+` sheet button).
     pub(super) fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode.is_editing() {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), window, cx);
-        }
+        self.reset_view_for_sheet_change(true, Some(window), cx);
         let wb = self.workbook();
         let id = wb.next_sheet_id();
         let name = wb.next_sheet_name();
@@ -141,15 +141,6 @@ impl FlowchartEditor {
             history: History::new(flow),
         });
         self.active_sheet = self.sheets.len() - 1;
-        self.selection.clear();
-        self.selected_lane = None;
-        self.mode = EditorMode::Idle;
-        self.dispatch_hover(HoverEvent::Clear, cx);
-        self.update_chrome(|chrome| {
-            chrome.page_view = PageViewMode::All;
-            chrome.toolbar_menu = ToolbarMenu::Closed;
-            chrome.selected_header = None;
-        });
         self.reconcile_after_flow_change(Some(window), cx);
         self.sync_inspector_inputs(window, cx);
         self.fit_view();
@@ -166,6 +157,7 @@ impl FlowchartEditor {
         if index >= self.sheets.len() {
             return;
         }
+        self.reset_view_for_sheet_change(true, Some(window), cx);
         let next_wb = self.workbook().with_duplicated_sheet(index);
         let new_idx = next_wb.active_sheet;
         let new_sheet = next_wb.sheets[new_idx].clone();
@@ -173,13 +165,6 @@ impl FlowchartEditor {
         self.sheets
             .insert(new_idx, SheetState::from_sheet(new_sheet));
         self.active_sheet = new_idx;
-        self.selection.clear();
-        self.selected_lane = None;
-        self.mode = EditorMode::Idle;
-        self.update_chrome(|chrome| {
-            chrome.page_view = PageViewMode::All;
-            chrome.selected_header = None;
-        });
         self.reconcile_after_flow_change(Some(window), cx);
         self.sync_inspector_inputs(window, cx);
         self.fit_view();
@@ -197,6 +182,7 @@ impl FlowchartEditor {
             self.set_status("A workbook must have at least one sheet.", false, cx);
             return;
         }
+        self.reset_view_for_sheet_change(true, Some(window), cx);
         let removed_name = self.sheets[index].name.clone();
         self.sheets.remove(index);
         if self.active_sheet >= self.sheets.len() {
@@ -204,13 +190,6 @@ impl FlowchartEditor {
         } else if index < self.active_sheet {
             self.active_sheet = self.active_sheet.saturating_sub(1);
         }
-        self.selection.clear();
-        self.selected_lane = None;
-        self.mode = EditorMode::Idle;
-        self.update_chrome(|chrome| {
-            chrome.page_view = PageViewMode::All;
-            chrome.selected_header = None;
-        });
         self.reconcile_after_flow_change(Some(window), cx);
         self.sync_inspector_inputs(window, cx);
         self.fit_view();
@@ -225,6 +204,16 @@ impl FlowchartEditor {
         if index >= self.sheets.len() || target >= self.sheets.len() || index == target {
             return;
         }
+        if matches!(
+            self.mode,
+            EditorMode::InlineEditing {
+                target: InlineEditTarget::SheetTab(_)
+            }
+        ) {
+            self.mode = EditorMode::Idle;
+        }
+        self.slots
+            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
         let active_id = self.sheets[self.active_sheet].id.clone();
         let sheet = self.sheets.remove(index);
         self.sheets.insert(target, sheet);

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{compact_lane_tracks, new_id, reconcile_line_vias};
+use super::{compact_lane_tracks_with_spacing, new_id, reconcile_line_vias, span_conflicts};
 use crate::model::{DocumentStyle, End, Flow, Line, Step};
 
 /// Serializable selection snapshot holding copied steps and their internal connectors.
@@ -98,6 +98,38 @@ pub fn paste_clipboard(
         else {
             continue;
         };
+        let candidate_end_lane = if src.kind.allows_document() {
+            src.end_lane
+                .as_deref()
+                .filter(|eid| {
+                    valid_lanes.contains(eid)
+                        && !span_conflicts(
+                            &out.lanes,
+                            &out.steps,
+                            &lane,
+                            Some(eid),
+                            placed_track,
+                            placed_col,
+                            None,
+                        )
+                })
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        if candidate_end_lane.is_none()
+            && span_conflicts(
+                &out.lanes,
+                &out.steps,
+                &lane,
+                None,
+                placed_track,
+                placed_col,
+                None,
+            )
+        {
+            continue;
+        }
 
         let new_step_id = {
             let borrowed: Vec<&str> = used_ids.iter().map(String::as_str).collect();
@@ -131,6 +163,7 @@ pub fn paste_clipboard(
             kind: src.kind,
             text: src.text.clone(),
             lane,
+            end_lane: candidate_end_lane,
             track: placed_track,
             col: placed_col,
             document,
@@ -176,7 +209,7 @@ pub fn paste_clipboard(
         });
     }
 
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     (out, new_step_ids)
 }

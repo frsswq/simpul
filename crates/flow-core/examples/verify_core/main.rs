@@ -7,6 +7,7 @@ mod perf_budget;
 mod prop_export;
 mod prop_features;
 mod prop_layout;
+mod prop_span;
 mod properties;
 mod workbook;
 
@@ -676,6 +677,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     perf_budget::verify_work_budgets()?;
     verify_edits_and_history()?;
     workbook::verify_workbook_header_and_spacing()?;
+    prop_span::verify_multi_lane_support(out_dir.as_deref())?;
     properties::run_all_properties()?;
     if let Some(dir) = traces_dir.as_deref() {
         conformance::write_core_traces(dir)?;

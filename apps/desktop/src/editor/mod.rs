@@ -50,8 +50,8 @@ use self::sheets::SheetState;
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftAutosaveState,
-    DraftLibraryState, EditorMode, HeaderSelection, HoverState, HoveredGap, OpenFileState,
-    PageViewMode, SaveFileState, StatusMessage, ToolbarMenu, reconcile_editor_state,
+    DraftLibraryState, EditorMode, HeaderSelection, HoverState, HoveredGap, InlineEditTarget,
+    OpenFileState, PageViewMode, SaveFileState, StatusMessage, ToolbarMenu, reconcile_editor_state,
 };
 pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
@@ -593,6 +593,16 @@ impl FlowchartEditor {
             &mut self.mode,
             &mut self.hover,
         );
+        let sheet_edit_cancelled = if let EditorMode::InlineEditing {
+            target: InlineEditTarget::SheetTab(idx),
+        } = self.mode
+            && idx >= self.sheets.len()
+        {
+            self.mode = EditorMode::Idle;
+            true
+        } else {
+            false
+        };
         let valid_lanes: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
         let valid_steps: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();
         let valid_lines: HashSet<&str> = flow.lines.iter().map(|l| l.id.as_str()).collect();
@@ -601,7 +611,9 @@ impl FlowchartEditor {
         });
         let page_count = split_flow_pages(&flow, DEFAULT_MAX_COLS_PER_PAGE).len();
         self.update_chrome(|chrome| chrome.page_view.reconcile(page_count));
-        if inline_cancelled && let Some(win) = window {
+        if (inline_cancelled || sheet_edit_cancelled)
+            && let Some(win) = window
+        {
             self.focus_handle.focus(win, cx);
         }
         self.schedule_draft_autosave(cx);

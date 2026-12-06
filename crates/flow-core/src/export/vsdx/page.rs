@@ -352,7 +352,7 @@ impl PageWriter {
         id: usize,
         master: &MasterInfo,
         rect: Rect,
-        style: ShapeStyle<'_>,
+        style: &ShapeStyle<'_>,
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
@@ -370,14 +370,14 @@ impl PageWriter {
         shape_elem
             .with_attributes([("Type", "Shape"), ("Master", master.id.as_str())])
             .write_inner_content(|w| {
-                write_cell_num(w, "PinX", pin_x, None)?;
-                write_cell_num(w, "PinY", pin_y, None)?;
+                write_cell_num(w, "PinX", pin_x, style.pin_x_formula)?;
+                write_cell_num(w, "PinY", pin_y, style.pin_y_formula)?;
                 write_cell_num(w, "Width", width, None)?;
-                write_cell_num(w, "Height", height, None)?;
+                write_cell_num(w, "Height", height, style.height_formula)?;
                 write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
                 write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
                 write_cell_str(w, "LayerMember", "0", None)?;
-                write_common_style(w, &style)?;
+                write_common_style(w, style)?;
                 if let Some(rel) = style.relationships {
                     write_cell_str(w, "Relationships", "0", Some(rel))?;
                 }
@@ -391,9 +391,16 @@ impl PageWriter {
     }
 
     /// Emit a dashed horizontal grey divider line across the top of a swimlane body.
+    ///
+    /// Bound via `GUARD(...)` `ShapeSheet` formulas to the owning `Swimlane` (`lane_sheet_id`) and
+    /// `Swimlane List` (`list_sheet_id`) so resizing or moving a swimlane in Visio keeps its
+    /// dashed top border aligned automatically.
+    #[allow(clippy::too_many_arguments)]
     pub fn lane_divider(
         &mut self,
         id: usize,
+        lane_sheet_id: usize,
+        list_sheet_id: usize,
         x_start_px: f64,
         x_end_px: f64,
         y_px: f64,
@@ -404,6 +411,15 @@ impl PageWriter {
         let py = self.y(y_px);
         let width = (ex - bx).max(0.0);
         let id_s = id.to_string();
+        let begin_x_f = format!(
+            "GUARD(Sheet.{lane_sheet_id}!PinX-Sheet.{lane_sheet_id}!LocPinX+Sheet.{list_sheet_id}!User.visHeadingHeight)"
+        );
+        let end_x_f = format!(
+            "GUARD(Sheet.{lane_sheet_id}!PinX-Sheet.{lane_sheet_id}!LocPinX+Sheet.{lane_sheet_id}!Width)"
+        );
+        let top_y_f = format!(
+            "GUARD(Sheet.{lane_sheet_id}!PinY-Sheet.{lane_sheet_id}!LocPinY+Sheet.{lane_sheet_id}!Height)"
+        );
         self.shapes_writer
             .create_element("Shape")
             .with_attributes([
@@ -414,16 +430,25 @@ impl PageWriter {
                 ("TextStyle", "3"),
             ])
             .write_inner_content(|w| {
-                write_cell_num(w, "PinX", f64::midpoint(bx, ex), None)?;
-                write_cell_num(w, "PinY", py, None)?;
-                write_cell_num(w, "Width", width, None)?;
-                write_cell_num(w, "Height", 0.0, None)?;
-                write_cell_num(w, "LocPinX", width / 2.0, Some("Width*0.5"))?;
-                write_cell_num(w, "LocPinY", 0.0, None)?;
-                write_cell_num(w, "BeginX", bx, None)?;
-                write_cell_num(w, "BeginY", py, None)?;
-                write_cell_num(w, "EndX", ex, None)?;
-                write_cell_num(w, "EndY", py, None)?;
+                write_cell_num(
+                    w,
+                    "PinX",
+                    f64::midpoint(bx, ex),
+                    Some("GUARD((BeginX+EndX)*0.5)"),
+                )?;
+                write_cell_num(w, "PinY", py, Some("GUARD((BeginY+EndY)*0.5)"))?;
+                write_cell_num(w, "Width", width, Some("GUARD(MAX(0,EndX-BeginX))"))?;
+                write_cell_num(w, "Height", 0.0, Some("GUARD(0)"))?;
+                write_cell_num(w, "LocPinX", width / 2.0, Some("GUARD(Width*0.5)"))?;
+                write_cell_num(w, "LocPinY", 0.0, Some("GUARD(0)"))?;
+                write_cell_num(w, "BeginX", bx, Some(&begin_x_f))?;
+                write_cell_num(w, "BeginY", py, Some(&top_y_f))?;
+                write_cell_num(w, "EndX", ex, Some(&end_x_f))?;
+                write_cell_num(w, "EndY", py, Some(&top_y_f))?;
+                write_cell_num(w, "LockMoveX", 1.0, None)?;
+                write_cell_num(w, "LockMoveY", 1.0, None)?;
+                write_cell_num(w, "LockBegin", 1.0, None)?;
+                write_cell_num(w, "LockEnd", 1.0, None)?;
                 write_cell_str(w, "LayerMember", "0", None)?;
                 write_cell_num(w, "FillPattern", 0.0, None)?;
                 write_cell_str(w, "LineColor", LANE_DIVIDER, None)?;
@@ -464,7 +489,7 @@ impl PageWriter {
         &mut self,
         id: usize,
         rect: Rect,
-        style: ShapeStyle<'_>,
+        style: &ShapeStyle<'_>,
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
@@ -487,14 +512,14 @@ impl PageWriter {
                 ("TextStyle", "3"),
             ])
             .write_inner_content(|w| {
-                write_cell_num(w, "PinX", pin_x, None)?;
-                write_cell_num(w, "PinY", pin_y, None)?;
+                write_cell_num(w, "PinX", pin_x, style.pin_x_formula)?;
+                write_cell_num(w, "PinY", pin_y, style.pin_y_formula)?;
                 write_cell_num(w, "Width", width, None)?;
-                write_cell_num(w, "Height", height, None)?;
+                write_cell_num(w, "Height", height, style.height_formula)?;
                 write_cell_num(w, "LocPinX", width / 2.0, Some("Width*0.5"))?;
                 write_cell_num(w, "LocPinY", height / 2.0, Some("Height*0.5"))?;
                 write_cell_str(w, "LayerMember", "0", None)?;
-                write_common_style(w, &style)?;
+                write_common_style(w, style)?;
                 if let Some(rel) = style.relationships {
                     write_cell_str(w, "Relationships", "0", Some(rel))?;
                 }

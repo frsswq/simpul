@@ -208,6 +208,95 @@ try {
             }
         }
         Check-PageGeometry $p "page${pi}-post-recalc"
+
+        # Verify dashed lane-divider shapes dynamically follow their Swimlane when resized in Visio.
+        $firstLane = $null
+        foreach ($s in $p.Shapes) {
+            if ($s.Master -and $s.Master.NameU -eq "Swimlane") {
+                $firstLane = $s
+                break
+            }
+        }
+        if ($null -ne $firstLane) {
+            $firstDiv = $null
+            foreach ($s in $p.Shapes) {
+                $role = if ($s.CellExistsU("Prop.SimpulRole", 0)) { $s.CellsU("Prop.SimpulRole").ResultStr("") } else { "" }
+                if ($role -eq "lane-divider") {
+                    $firstDiv = $s
+                    break
+                }
+            }
+            if ($null -ne $firstDiv) {
+                $origH = $firstLane.CellsU("Height").ResultIU
+                $origW = $firstLane.CellsU("Width").ResultIU
+                $hdrW = $firstLane.Shapes.Item(2).CellsU("Height").ResultIU
+                $firstLane.CellsU("Height").ResultIU = $origH + 1.25
+                $firstLane.CellsU("Width").ResultIU = $origW + 1.50
+                $expectedTop = $firstLane.CellsU("PinY").ResultIU + $firstLane.CellsU("Height").ResultIU / 2.0
+                $expectedDivW = $firstLane.CellsU("Width").ResultIU - $hdrW
+                $divY = $firstDiv.CellsU("PinY").ResultIU
+                $divW = $firstDiv.CellsU("Width").ResultIU
+                if ([Math]::Abs($divY - $expectedTop) -gt $tol) {
+                    $layoutErrors += "[page${pi}-post-resize] lane-divider PinY ($divY) did not follow resized Swimlane top ($expectedTop)"
+                }
+                if ([Math]::Abs($divW - $expectedDivW) -gt $tol) {
+                    $layoutErrors += "[page${pi}-post-resize] lane-divider Width ($divW) did not follow resized Swimlane body width ($expectedDivW)"
+                }
+
+                # Verify multi-lane (cross-lane) shapes use soft formulas (no GUARD), stretch when
+                # their top/bottom swimlane resizes, and keep badge + document callouts anchored.
+                foreach ($ms in $p.Shapes) {
+                    if ($ms.CellExistsU("Prop.SimpulEndLane", 0) -eq 0) { continue }
+                    $endLaneVal = $ms.CellsU("Prop.SimpulEndLane").ResultStr("")
+                    if ($endLaneVal -eq "") { continue }
+                    $hFormula = $ms.CellsU("Height").FormulaU
+                    $yFormula = $ms.CellsU("PinY").FormulaU
+                    if ($hFormula -match "GUARD\(" -or $yFormula -match "GUARD\(") {
+                        $layoutErrors += "[page${pi}-multilane] Shape $($ms.ID) formula must be soft (no GUARD): H=$hFormula Y=$yFormula"
+                    }
+                    $stepId = if ($ms.CellExistsU("Prop.StepId", 0)) { $ms.CellsU("Prop.StepId").ResultStr("") } else { "" }
+                    $startLaneVal = if ($ms.CellExistsU("Prop.SimpulLane", 0)) { $ms.CellsU("Prop.SimpulLane").ResultStr("") } else { "" }
+                    $firstLaneId = if ($firstLane.CellExistsU("Prop.LaneId", 0)) { $firstLane.CellsU("Prop.LaneId").ResultStr("") } else { "" }
+                    if ($startLaneVal -eq $firstLaneId -and $origSizes.ContainsKey($ms.ID)) {
+                        $prevH = $origSizes[$ms.ID][1]
+                        $newH = $ms.CellsU("Height").ResultIU
+                        if (($newH - $prevH) -lt 0.50) {
+                            $layoutErrors += "[page${pi}-multilane] Cross-lane shape $($ms.ID) ($stepId) did not stretch on Swimlane resize (was $prevH, now $newH)"
+                        }
+                    }
+                    # Verify attached badge (top-left) and document (bottom-right) stayed anchored to the resized step.
+                    $msLeft = $ms.CellsU("PinX").ResultIU - $ms.CellsU("Width").ResultIU / 2.0
+                    $msRight = $ms.CellsU("PinX").ResultIU + $ms.CellsU("Width").ResultIU / 2.0
+                    $msTop = $ms.CellsU("PinY").ResultIU + $ms.CellsU("Height").ResultIU / 2.0
+                    $msBot = $ms.CellsU("PinY").ResultIU - $ms.CellsU("Height").ResultIU / 2.0
+                    foreach ($cs in $p.Shapes) {
+                        if ($cs.CellExistsU("Prop.ParentStepId", 0) -eq 0) { continue }
+                        if ($cs.CellsU("Prop.ParentStepId").ResultStr("") -ne $stepId) { continue }
+                        $cRole = if ($cs.CellExistsU("Prop.SimpulRole", 0)) { $cs.CellsU("Prop.SimpulRole").ResultStr("") } else { "" }
+                        if ($cRole -eq "number") {
+                            $bLeft = $cs.CellsU("PinX").ResultIU - $cs.CellsU("Width").ResultIU / 2.0
+                            $bTop = $cs.CellsU("PinY").ResultIU + $cs.CellsU("Height").ResultIU / 2.0
+                            if ([Math]::Abs($bLeft - $msLeft) -gt $tol -or [Math]::Abs($bTop - $msTop) -gt $tol) {
+                                $layoutErrors += "[page${pi}-multilane] Number badge $($cs.ID) drifted from cross-lane shape $($ms.ID) top-left"
+                            }
+                        } elseif ($cRole -eq "document") {
+                            $dPinY = $cs.CellsU("PinY").ResultIU
+                            $dLeft = $cs.CellsU("PinX").ResultIU - $cs.CellsU("Width").ResultIU / 2.0
+                            $expectedDocLeft = $msRight - $cs.CellsU("Width").ResultIU / 3.0
+                            if ([Math]::Abs($dPinY - $msBot) -gt $tol -or [Math]::Abs($dLeft - $expectedDocLeft) -gt $tol) {
+                                $layoutErrors += "[page${pi}-multilane] Document callout $($cs.ID) drifted from cross-lane shape $($ms.ID) bottom-right"
+                            }
+                        }
+                    }
+                    # Verify soft formula allows manual user override in Visio.
+                    $overrideTarget = $ms.CellsU("Height").ResultIU + 0.25
+                    $ms.CellsU("Height").ResultIU = $overrideTarget
+                    if ([Math]::Abs($ms.CellsU("Height").ResultIU - $overrideTarget) -gt $tol) {
+                        $layoutErrors += "[page${pi}-multilane] Cross-lane shape $($ms.ID) blocked manual Height override (expected $overrideTarget, got $($ms.CellsU('Height').ResultIU))"
+                    }
+                }
+            }
+        }
     }
 
     if ($layoutErrors.Count -gt 0) {

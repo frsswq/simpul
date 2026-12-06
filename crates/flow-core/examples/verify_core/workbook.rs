@@ -1,19 +1,28 @@
 //! Live verification for multi-sheet workbooks, wrapped editable header typography,
 //! resizable logos, and per-column / per-row spacing overrides across all I/O formats.
 
+use std::collections::{HashMap, HashSet};
+
 use flow_core::{
-    GridSlot, LayoutSpacing, StepKind, TextStylePatch, Workbook, apply_text_style_to_code,
-    apply_text_style_to_title, layout_flow, load_workbook_bytes, new_flow, place_step, sample_flow,
-    set_column_gap, set_logo_scale_pct, set_row_gap, template_for, update_step_text, write_svg,
-    write_workbook_drawio, write_workbook_json, write_workbook_pdf, write_workbook_vsdx,
+    End, GridSlot, LayoutSpacing, OffPageDirection, StepKind, TextStylePatch, Workbook, add_lane,
+    add_line, apply_text_style_to_code, apply_text_style_to_title, compact_grid,
+    compute_opc_layouts, delete_column, insert_column, layout_flow, load_workbook_bytes,
+    move_step_to_new_column, move_step_to_new_track, new_flow, opc_gutters, parse_flow_json,
+    place_step, place_step_in_new_track, remove_items, remove_lane, sample_flow, set_column_gap,
+    set_logo_scale_pct, set_page_breaks, set_row_gap, split_flow_pages, template_for,
+    update_step_text, write_flow_json, write_svg, write_workbook_drawio, write_workbook_json,
+    write_workbook_pdf, write_workbook_vsdx,
 };
 
-use crate::check;
+use crate::{check, is_orthogonal};
 
 pub(crate) fn verify_workbook_header_and_spacing() -> Result<(), String> {
     verify_header_wrap_and_logo_scale()?;
     verify_per_column_and_row_spacing()?;
     verify_multi_sheet_workbook_roundtrip()?;
+    prop_spacing_and_page_breaks_invariants()?;
+    prop_pagination_opc_bijectivity_and_routing()?;
+    prop_workbook_mutations()?;
     Ok(())
 }
 
@@ -266,5 +275,323 @@ fn verify_multi_sheet_workbook_roundtrip() -> Result<(), String> {
         "deleting the last remaining sheet should be a no-op",
     )?;
 
+    Ok(())
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0
+    }
+
+    fn usize(&mut self, bound: usize) -> usize {
+        if bound == 0 {
+            0
+        } else {
+            (self.next() as usize) % bound
+        }
+    }
+}
+
+fn has_collinear_uturn(points: &[flow_core::Point]) -> bool {
+    if points.len() < 3 {
+        return false;
+    }
+    for win in points.windows(3) {
+        let dx1 = win[1].x - win[0].x;
+        let dy1 = win[1].y - win[0].y;
+        let dx2 = win[2].x - win[1].x;
+        let dy2 = win[2].y - win[1].y;
+        let dot = dx1 * dx2 + dy1 * dy2;
+        let cross = (dx1 * dy2 - dy1 * dx2).abs();
+        if cross < 0.5 && dot < -0.5 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Generative property check for `row_gaps`, `col_gaps`, and `page_breaks` across track/column
+/// insertions, deletions, moves, compactions, lane removals, JSON boundary parsing, and page slicing.
+fn prop_spacing_and_page_breaks_invariants() -> Result<(), String> {
+    let mut rng = Lcg(0x5A17_9001);
+    let mut flow = sample_flow();
+    let l0 = flow.lanes[0].id.clone();
+
+    // Explicit regression: inserting a new track at 0 shifts existing row_gaps[l0][0] -> track 1.
+    flow = set_row_gap(&flow, &l0, 0, Some(92));
+    flow.check_invariants()?;
+    let (shifted, placed) = place_step_in_new_track(&flow, StepKind::Process, &l0, 0, 1);
+    check(placed.is_some(), "place_step_in_new_track failed")?;
+    shifted.check_invariants()?;
+    check(
+        shifted.spacing.row_gaps.get(&l0).and_then(|m| m.get(&1)) == Some(&92),
+        format!(
+            "row_gaps did not shift track 0 -> 1 on track insert: {:?}",
+            shifted.spacing.row_gaps
+        ),
+    )?;
+
+    // Explicit regression: JSON with stale lane/track keys in row_gaps is pruned on parse.
+    let mut polluted = shifted.clone();
+    polluted
+        .spacing
+        .row_gaps
+        .entry("missing-lane".to_owned())
+        .or_default()
+        .insert(0, 80);
+    polluted
+        .spacing
+        .row_gaps
+        .entry(l0.clone())
+        .or_default()
+        .insert(99, 80);
+    check(
+        polluted.check_invariants().is_err(),
+        "Flow::check_invariants must reject invalid row_gaps lane/track keys",
+    )?;
+    let raw_json =
+        write_flow_json(&polluted).map_err(|e| format!("write_flow_json failed: {e}"))?;
+    let parsed = parse_flow_json(&raw_json).map_err(|e| format!("parse_flow_json failed: {e}"))?;
+    parsed.check_invariants()?;
+
+    // Randomized edit fuzzing: 200 mutations combining spacing, page breaks, and grid/lane edits.
+    let mut cur = shifted;
+    for step_i in 0..200 {
+        let op = rng.usize(10);
+        cur = match op {
+            0 => {
+                let lane_id = cur.lanes[rng.usize(cur.lanes.len())].id.clone();
+                let max_t = cur
+                    .steps
+                    .iter()
+                    .filter(|s| s.lane == lane_id)
+                    .map(|s| s.track)
+                    .max()
+                    .unwrap_or(0);
+                let track = rng.usize(usize::from(max_t) + 2) as u16;
+                let val = (rng.usize(4) != 0).then_some(40 + (rng.usize(12) as u16) * 8);
+                set_row_gap(&cur, &lane_id, track, val)
+            }
+            1 => {
+                let col = rng.usize(10) as u16;
+                let val = (rng.usize(4) != 0).then_some(48 + (rng.usize(12) as u16) * 8);
+                set_column_gap(&cur, col, val)
+            }
+            2 => {
+                let b1 = 1 + (rng.usize(4) as u16);
+                let b2 = b1 + 1 + (rng.usize(4) as u16);
+                set_page_breaks(&cur, vec![b1, b2])
+            }
+            3 => {
+                let lane_id = cur.lanes[rng.usize(cur.lanes.len())].id.clone();
+                let col = rng.usize(8) as u16;
+                let insert_t = rng.usize(3) as u16;
+                place_step_in_new_track(&cur, StepKind::Process, &lane_id, insert_t, col).0
+            }
+            4 if !cur.steps.is_empty() => {
+                let sid = cur.steps[rng.usize(cur.steps.len())].id.clone();
+                let lane_id = cur.lanes[rng.usize(cur.lanes.len())].id.clone();
+                move_step_to_new_track(
+                    &cur,
+                    &sid,
+                    &lane_id,
+                    rng.usize(3) as u16,
+                    rng.usize(8) as u16,
+                )
+            }
+            5 if !cur.steps.is_empty() => {
+                let sid = cur.steps[rng.usize(cur.steps.len())].id.clone();
+                let lane_id = cur.lanes[rng.usize(cur.lanes.len())].id.clone();
+                move_step_to_new_column(&cur, &sid, &lane_id, 0, rng.usize(8) as u16)
+            }
+            6 => insert_column(&cur, rng.usize(8) as u16),
+            7 => delete_column(&cur, rng.usize(8) as u16),
+            8 => compact_grid(&cur),
+            _ => {
+                if cur.lanes.len() > 2 && rng.usize(3) == 0 {
+                    let lid = cur.lanes[rng.usize(cur.lanes.len())].id.clone();
+                    remove_lane(&cur, &lid)
+                } else if cur.steps.len() > 3 {
+                    let sid = cur.steps[rng.usize(cur.steps.len())].id.clone();
+                    let mut gone = HashSet::new();
+                    gone.insert(sid);
+                    remove_items(&cur, &gone)
+                } else {
+                    add_lane(&cur, "Extra Lane")
+                }
+            }
+        };
+        cur.check_invariants()
+            .map_err(|e| format!("spacing/page_breaks fuzz step {step_i} op {op}: {e}"))?;
+        if step_i % 20 == 0 {
+            for page in split_flow_pages(&cur, 3) {
+                page.flow.check_invariants().map_err(|e| {
+                    format!(
+                        "split_flow_pages fuzz step {step_i} p{}: {e}",
+                        page.page_number
+                    )
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Generative property check for multi-page Off-Page Connector 1:1 pairing, step partitioning,
+/// and router no-U-turn / orthogonal geometry invariants.
+fn prop_pagination_opc_bijectivity_and_routing() -> Result<(), String> {
+    let mut rng = Lcg(0x0FC0_B1EC);
+    for trial in 0..25 {
+        let mut flow = add_lane(&new_flow("sop"), "Lane C");
+        let lane_ids: Vec<String> = flow.lanes.iter().map(|l| l.id.clone()).collect();
+        let mut step_ids = Vec::new();
+        for col in 0u16..9 {
+            let lid = &lane_ids[rng.usize(lane_ids.len())];
+            let kind = match rng.usize(4) {
+                0 => StepKind::Decision,
+                1 => StepKind::Subprocess,
+                _ => StepKind::Process,
+            };
+            let (next, sid_opt) = place_step(&flow, kind, GridSlot::new(lid, 0, col));
+            flow = next;
+            if let Some(sid) = sid_opt {
+                step_ids.push(sid);
+            }
+        }
+        // Add both forward and backward cross-page connectors.
+        for _ in 0..14 {
+            let a = &step_ids[rng.usize(step_ids.len())];
+            let b = &step_ids[rng.usize(step_ids.len())];
+            let (next, _) = add_line(&flow, End::auto(a), End::auto(b));
+            flow = next;
+        }
+        flow = set_page_breaks(&flow, vec![3, 6]);
+        flow.check_invariants()?;
+
+        // Check full-flow routing has no 180-degree collinear U-turns.
+        let full_layout = layout_flow(&flow);
+        for (i, path) in full_layout.line_paths.iter().enumerate() {
+            check(
+                is_orthogonal(path),
+                format!("trial {trial} line {i} path not orthogonal"),
+            )?;
+            check(
+                !has_collinear_uturn(path),
+                format!("trial {trial} line {i} path contains 180-degree U-turn: {path:?}"),
+            )?;
+        }
+
+        // Check pagination partition and exact 1:1 Outgoing <-> Incoming OPC bijection.
+        let pages = split_flow_pages(&flow, 3);
+        let mut seen_steps: HashSet<String> = HashSet::new();
+        let mut outgoing: HashMap<(String, usize, usize), usize> = HashMap::new();
+        let mut incoming: HashMap<(String, usize, usize), usize> = HashMap::new();
+
+        for page in &pages {
+            page.flow.check_invariants()?;
+            for s in &page.flow.steps {
+                check(
+                    seen_steps.insert(s.id.clone()),
+                    format!("trial {trial}: step {} duplicated across pages", s.id),
+                )?;
+            }
+            for opc in &page.off_page_connectors {
+                match opc.direction {
+                    OffPageDirection::Outgoing => {
+                        *outgoing
+                            .entry((opc.tag.clone(), page.page_number, opc.remote_page))
+                            .or_insert(0) += 1;
+                    }
+                    OffPageDirection::Incoming => {
+                        *incoming
+                            .entry((opc.tag.clone(), opc.remote_page, page.page_number))
+                            .or_insert(0) += 1;
+                    }
+                }
+            }
+            let page_layout = layout_flow(&page.flow);
+            let (left_gutter, right_gutter) = opc_gutters(&page.off_page_connectors);
+            let geoms = compute_opc_layouts(
+                &page.flow,
+                &page_layout,
+                &page.off_page_connectors,
+                page_layout.frame.width + left_gutter + right_gutter,
+                left_gutter,
+            );
+            check(
+                geoms.len() == page.off_page_connectors.len(),
+                format!("trial {trial}: OPC render geom count mismatch"),
+            )?;
+            for g in &geoms {
+                check(
+                    is_orthogonal(&g.connector_path),
+                    format!("trial {trial}: OPC connector path not orthogonal"),
+                )?;
+            }
+        }
+        check(
+            seen_steps.len() == flow.steps.len(),
+            format!(
+                "trial {trial}: paginated steps {} != original {}",
+                seen_steps.len(),
+                flow.steps.len()
+            ),
+        )?;
+        check(
+            outgoing == incoming,
+            format!(
+                "trial {trial}: OPC Outgoing/Incoming mismatch: out={outgoing:?} in={incoming:?}"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Generative property check for multi-sheet `Workbook` mutations and active-sheet identity.
+fn prop_workbook_mutations() -> Result<(), String> {
+    let mut rng = Lcg(0xB00C_51E7);
+    let mut wb = Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned()));
+    for step_i in 0..80 {
+        match rng.usize(5) {
+            0 if wb.sheets.len() < 6 => {
+                wb = wb.with_added_sheet(None);
+            }
+            1 if wb.sheets.len() < 6 => {
+                let idx = rng.usize(wb.sheets.len());
+                wb = wb.with_duplicated_sheet(idx);
+            }
+            2 => {
+                let idx = rng.usize(wb.sheets.len());
+                let name = if rng.usize(4) == 0 {
+                    "   ".to_owned()
+                } else {
+                    format!("Sheet-{step_i}")
+                };
+                wb = wb.with_renamed_sheet(idx, name);
+            }
+            3 => {
+                let from = rng.usize(wb.sheets.len());
+                let to = rng.usize(wb.sheets.len());
+                let active_id = wb.sheets[wb.active_sheet].id.clone();
+                wb = wb.with_moved_sheet(from, to);
+                check(
+                    wb.sheets[wb.active_sheet].id == active_id,
+                    format!("workbook fuzz step {step_i}: move_sheet changed active sheet ID"),
+                )?;
+            }
+            _ => {
+                let idx = rng.usize(wb.sheets.len());
+                wb = wb.with_deleted_sheet(idx);
+            }
+        }
+        wb.check_invariants()
+            .map_err(|e| format!("workbook fuzz step {step_i}: {e}"))?;
+    }
     Ok(())
 }

@@ -3,7 +3,7 @@
 //!
 //! Units are 96 px/in pixels (so 12 px equals 9 pt in Visio).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -249,6 +249,70 @@ impl LayoutSpacing {
     pub fn prune_lanes(&mut self, valid_lanes: &HashSet<&str>) {
         self.row_gaps
             .retain(|lane_id, _| valid_lanes.contains(lane_id.as_str()));
+    }
+
+    /// Shift per-row gap overrides down inside `lane_id` when inserting a new track at `at_track`.
+    pub fn shift_row_gaps_insert(&mut self, lane_id: &str, at_track: u16) {
+        let Some(tracks) = self.row_gaps.get_mut(lane_id) else {
+            return;
+        };
+        let prev = std::mem::take(tracks);
+        for (track, gap) in prev {
+            let next_track = if track >= at_track {
+                track.saturating_add(1)
+            } else {
+                track
+            };
+            tracks.insert(next_track, gap);
+        }
+    }
+
+    /// Remap per-row gap overrides after compacting track indices per swimlane.
+    ///
+    /// Empty lanes keep only track `0` (their lane bottom-padding override); occupied lanes
+    /// remap each override via `remaps[lane_id]` and drop overrides for removed tracks.
+    pub fn remap_row_gaps(&mut self, remaps: &HashMap<String, HashMap<u16, u16>>) {
+        if self.row_gaps.is_empty() {
+            return;
+        }
+        let prev = std::mem::take(&mut self.row_gaps);
+        for (lane_id, tracks) in prev {
+            let mut next_tracks = BTreeMap::new();
+            if let Some(map) = remaps.get(&lane_id) {
+                for (old_t, gap) in tracks {
+                    if let Some(&new_t) = map.get(&old_t) {
+                        next_tracks.insert(new_t, gap);
+                    }
+                }
+            } else if let Some(&gap) = tracks.get(&0) {
+                next_tracks.insert(0, gap);
+            }
+            if !next_tracks.is_empty() {
+                self.row_gaps.insert(lane_id, next_tracks);
+            }
+        }
+    }
+
+    /// Prune `row_gaps` so every entry references a lane in `valid_lanes` and a valid track index
+    /// (`<= max_track` for that lane, or `0` for an empty lane).
+    pub fn prune_row_gaps(&mut self, valid_lanes: &HashSet<&str>, max_tracks: &HashMap<&str, u16>) {
+        if self.row_gaps.is_empty() {
+            return;
+        }
+        let prev = std::mem::take(&mut self.row_gaps);
+        for (lane_id, tracks) in prev {
+            if !valid_lanes.contains(lane_id.as_str()) {
+                continue;
+            }
+            let max_t = max_tracks.get(lane_id.as_str()).copied().unwrap_or(0);
+            let cleaned: BTreeMap<u16, u16> = tracks
+                .into_iter()
+                .filter(|&(track, _)| track <= max_t)
+                .collect();
+            if !cleaned.is_empty() {
+                self.row_gaps.insert(lane_id, cleaned);
+            }
+        }
     }
 
     /// Horizontal corridor gap between adjacent columns (global fallback).

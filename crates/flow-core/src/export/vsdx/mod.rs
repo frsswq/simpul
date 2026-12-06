@@ -7,31 +7,27 @@ mod page;
 mod parse;
 mod read;
 mod resolve;
+mod span;
 
 use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::geometry::{
-    document_box_rect, document_stack_back_rect, end_point_rect, layout_flow, number_box_rect,
-    shows_number,
-};
+use crate::geometry::{end_point_rect, layout_flow, shows_number};
 use crate::header_layout::{logo_fit_rect_scaled, logo_place_scaled};
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::encode_page_breaks;
-use crate::style::{
-    DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE, PAPER, PX_PER_INCH,
-    STROKE, TEXT_SPACING,
-};
+use crate::style::{FRAME_LINE, FRAME_STROKE, INK, PAPER, PX_PER_INCH, STROKE, TEXT_SPACING};
 use crate::svg_path::PathError;
 use crate::template::template_for;
 use crate::workbook::Workbook;
 
 use package::{
-    MasterInfo, PageMeta, build_multi_pages_xml, build_pages_rels_xml, clean_package,
-    ensure_page_content_types, part_text, read_masters, unzip_parts, update_windows_xml, zip_parts,
+    MasterInfo, PageMeta, build_multi_pages_xml, build_pages_rels_xml, cached_default_starter,
+    clean_package, ensure_page_content_types, part_text, read_masters, unzip_parts,
+    update_windows_xml, zip_parts,
 };
 use page::{Align, Glue, GlueTarget, Margins, PageWriter, ShapeStyle};
 
@@ -166,14 +162,24 @@ pub fn write_workbook_vsdx_with_starter(
     workbook: &Workbook,
     starter: &[u8],
 ) -> Result<Vec<u8>, VsdxError> {
-    let mut parts = unzip_parts(starter)?;
-    let masters = read_masters(&parts)?;
+    let is_default_starter = std::ptr::eq(starter.as_ptr(), STARTER_VSDX.as_ptr())
+        && starter.len() == STARTER_VSDX.len();
+    let owned_masters: HashMap<String, MasterInfo>;
+    let (mut parts, masters): (package::Parts, &HashMap<String, MasterInfo>) = if is_default_starter
+    {
+        let cached = cached_default_starter(STARTER_VSDX)?;
+        (cached.parts.clone(), &cached.masters)
+    } else {
+        let unpacked = unzip_parts(starter)?;
+        owned_masters = read_masters(&unpacked)?;
+        (unpacked, &owned_masters)
+    };
 
     let mut page_metas: Vec<(String, f64, f64)> = Vec::with_capacity(workbook.sheets.len());
     for (idx, sheet) in workbook.sheets.iter().enumerate() {
         let page_num = idx + 1;
         let (page_bytes, page_w, page_h) =
-            build_vsdx_page_xml(&sheet.flow, page_num, &masters, &mut parts)?;
+            build_vsdx_page_xml(&sheet.flow, page_num, masters, &mut parts)?;
         parts.insert(format!("visio/pages/page{page_num}.xml"), page_bytes);
         page_metas.push((sheet.name.clone(), page_w, page_h));
     }
@@ -302,34 +308,52 @@ fn build_vsdx_page_xml(
     for (idx, step) in flow.steps.iter().enumerate() {
         let sid = step_sheet_ids[idx];
         all_list_members.push(sid);
-        if let Some(&lsheet) = lane_sheet_by_id.get(step.lane.as_str()) {
+        if let Some(bid) = badge_sheet_ids[idx] {
+            all_list_members.push(bid);
+        }
+        if let Some(dbid) = doc_back_sheet_ids[idx] {
+            all_list_members.push(dbid);
+        }
+        if let Some(did) = doc_sheet_ids[idx] {
+            all_list_members.push(did);
+        }
+        // Only single-lane steps belong inside a single Swimlane container; cross-lane steps
+        // stay at Swimlane List level so Visio CFF does not auto-expand one lane around them.
+        if !step.is_multi_lane()
+            && let Some(&lsheet) = lane_sheet_by_id.get(step.lane.as_str())
+        {
             lane_members.entry(lsheet).or_default().push(sid);
             if let Some(bid) = badge_sheet_ids[idx] {
-                all_list_members.push(bid);
                 lane_members.entry(lsheet).or_default().push(bid);
             }
             if let Some(dbid) = doc_back_sheet_ids[idx] {
-                all_list_members.push(dbid);
                 lane_members.entry(lsheet).or_default().push(dbid);
             }
             if let Some(did) = doc_sheet_ids[idx] {
-                all_list_members.push(did);
                 lane_members.entry(lsheet).or_default().push(did);
             }
         }
     }
 
-    let step_lane_map: HashMap<&str, &str> = flow
+    let step_lane_map: HashMap<&str, Option<&str>> = flow
         .steps
         .iter()
-        .map(|s| (s.id.as_str(), s.lane.as_str()))
+        .map(|s| {
+            (
+                s.id.as_str(),
+                (!s.is_multi_lane()).then_some(s.lane.as_str()),
+            )
+        })
         .collect();
     for (idx, line) in flow.lines.iter().enumerate() {
         let cid = line_sheet_ids[idx];
         all_list_members.push(cid);
-        if let (Some(&fl), Some(&tl)) = (
-            step_lane_map.get(line.from.step.as_str()),
-            step_lane_map.get(line.to.step.as_str()),
+        if let (Some(fl), Some(tl)) = (
+            step_lane_map
+                .get(line.from.step.as_str())
+                .copied()
+                .flatten(),
+            step_lane_map.get(line.to.step.as_str()).copied().flatten(),
         ) && fl == tl
             && let Some(&lsheet) = lane_sheet_by_id.get(fl)
         {
@@ -461,6 +485,8 @@ fn build_vsdx_page_xml(
             format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lid}!SheetRef()))");
         page.lane_divider(
             divider_id,
+            lid,
+            list_id,
             lane.header.right(),
             lane.rect.right(),
             lane.rect.y,
@@ -472,7 +498,7 @@ fn build_vsdx_page_xml(
     page.box_shape(
         title_border_id,
         frame.title,
-        ShapeStyle {
+        &ShapeStyle {
             fill: None,
             line: Some(FRAME_LINE),
             weight: FRAME_STROKE,
@@ -483,7 +509,7 @@ fn build_vsdx_page_xml(
     page.box_shape(
         logo_box_id,
         frame.logo,
-        ShapeStyle {
+        &ShapeStyle {
             fill: None,
             line: Some(FRAME_LINE),
             weight: FRAME_STROKE,
@@ -525,7 +551,7 @@ fn build_vsdx_page_xml(
     page.box_shape(
         code_id,
         frame.code,
-        ShapeStyle {
+        &ShapeStyle {
             fill: None,
             line: None,
             text: Some(code),
@@ -565,10 +591,13 @@ fn build_vsdx_page_xml(
             }
         };
         let same_lane_sheet = match (
-            step_lane_map.get(line.from.step.as_str()),
-            step_lane_map.get(line.to.step.as_str()),
+            step_lane_map
+                .get(line.from.step.as_str())
+                .copied()
+                .flatten(),
+            step_lane_map.get(line.to.step.as_str()).copied().flatten(),
         ) {
-            (Some(&fl), Some(&tl)) if fl == tl => lane_sheet_by_id.get(fl).copied(),
+            (Some(fl), Some(tl)) if fl == tl => lane_sheet_by_id.get(fl).copied(),
             _ => None,
         };
         let conn_rel = match same_lane_sheet {
@@ -629,11 +658,32 @@ fn build_vsdx_page_xml(
         };
 
         let mut rel_clauses = Vec::new();
-        if let Some(&lsheet) = lane_sheet_by_id.get(step.lane.as_str()) {
-            rel_clauses.push(format!(
-                "DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lsheet}!SheetRef())"
-            ));
-        }
+        let soft_span = if let Some(ref end_lane_id) = step.end_lane
+            && let (Some(&top_sheet), Some(&bot_sheet)) = (
+                lane_sheet_by_id.get(step.lane.as_str()),
+                lane_sheet_by_id.get(end_lane_id.as_str()),
+            )
+            && let (Some(top_lane), Some(bot_lane)) = (
+                frame.lanes.iter().find(|l| l.id == step.lane),
+                frame.lanes.iter().find(|l| l.id == *end_lane_id),
+            ) {
+            rel_clauses.push(format!("DEPENDSON(4,Sheet.{list_id}!SheetRef())"));
+            let top_inset_in = (rect.y - top_lane.rect.y) / PX_PER_INCH;
+            let bot_inset_in = (bot_lane.rect.bottom() - rect.bottom()) / PX_PER_INCH;
+            Some(span::multi_lane_step_formulas(
+                top_sheet,
+                bot_sheet,
+                top_inset_in,
+                bot_inset_in,
+            ))
+        } else {
+            if let Some(&lsheet) = lane_sheet_by_id.get(step.lane.as_str()) {
+                rel_clauses.push(format!(
+                    "DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lsheet}!SheetRef())"
+                ));
+            }
+            None
+        };
         let mut callouts = Vec::new();
         if let Some(bid) = badge_sheet_ids[idx] {
             callouts.push(bid);
@@ -658,13 +708,17 @@ fn build_vsdx_page_xml(
             ("SimpulTrack", track_s.as_str()),
             ("SimpulDocStyle", step.document_style.as_str()),
         ];
+        if let Some(ref end_lane_id) = step.end_lane {
+            props.push(("SimpulLane", step.lane.as_str()));
+            props.push(("SimpulEndLane", end_lane_id.as_str()));
+        }
         push_text_style_props(&mut props, &step.style, step_size_s.as_deref());
 
         page.master_shape(
             sid,
             master,
             rect,
-            ShapeStyle {
+            &ShapeStyle {
                 fill: Some(PAPER),
                 line: Some(INK),
                 weight: STROKE,
@@ -681,103 +735,26 @@ fn build_vsdx_page_xml(
                 connections: &connections,
                 relationships: rel_str.as_deref(),
                 props: &props,
+                pin_y_formula: soft_span.as_ref().and_then(|f| f.pin_y.as_deref()),
+                height_formula: soft_span.as_ref().and_then(|f| f.height.as_deref()),
                 ..ShapeStyle::default()
             },
         )?;
     }
 
     // 7. Emit callout-linked step number badges and native `Document` master callouts.
-    for (idx, step) in flow.steps.iter().enumerate() {
-        let Some(rect) = layout.step_rect(&step.id) else {
-            continue;
-        };
-        let sid = step_sheet_ids[idx];
-        let lane_clause = lane_sheet_by_id.get(step.lane.as_str()).map(|lsheet| {
-            format!("DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lsheet}!SheetRef())")
-        });
-        let callout_rel = match lane_clause {
-            Some(lc) => format!("SUM(DEPENDSON(6,Sheet.{sid}!SheetRef()),{lc})"),
-            None => format!("SUM(DEPENDSON(6,Sheet.{sid}!SheetRef()))"),
-        };
-
-        if let Some(bid) = badge_sheet_ids[idx] {
-            let props = [("SimpulRole", "number"), ("ParentStepId", step.id.as_str())];
-            page.box_shape(
-                bid,
-                number_box_rect(rect),
-                ShapeStyle {
-                    fill: Some(PAPER),
-                    line: Some(INK),
-                    weight: STROKE,
-                    text: Some(&step.number),
-                    font: FONT,
-                    size: NUMBER_FONT_SIZE,
-                    bold: true,
-                    margins: Margins {
-                        left: Some(0.0),
-                        right: Some(0.0),
-                        top: Some(0.0),
-                        bottom: Some(0.0),
-                    },
-                    relationships: Some(&callout_rel),
-                    props: &props,
-                    ..ShapeStyle::default()
-                },
-            )?;
-        }
-
-        if let Some(dbid) = doc_back_sheet_ids[idx] {
-            let props = [
-                ("SimpulRole", "document-back"),
-                ("ParentStepId", step.id.as_str()),
-            ];
-            page.master_shape(
-                dbid,
-                &doc_master,
-                document_stack_back_rect(rect),
-                ShapeStyle {
-                    fill: Some(PAPER),
-                    line: Some(INK),
-                    weight: STROKE,
-                    text: None,
-                    font: FONT,
-                    size: DOCUMENT_FONT_SIZE,
-                    relationships: Some(&callout_rel),
-                    props: &props,
-                    ..ShapeStyle::default()
-                },
-            )?;
-        }
-
-        if let (Some(did), Some(document)) = (doc_sheet_ids[idx], step.document.as_deref()) {
-            let props = [
-                ("SimpulRole", "document"),
-                ("ParentStepId", step.id.as_str()),
-            ];
-            page.master_shape(
-                did,
-                &doc_master,
-                document_box_rect(rect),
-                ShapeStyle {
-                    fill: Some(PAPER),
-                    line: Some(INK),
-                    weight: STROKE,
-                    text: Some(document),
-                    font: FONT,
-                    size: DOCUMENT_FONT_SIZE,
-                    margins: Margins {
-                        left: Some(TEXT_SPACING),
-                        right: Some(TEXT_SPACING),
-                        bottom: Some(8.0),
-                        ..Margins::default()
-                    },
-                    relationships: Some(&callout_rel),
-                    props: &props,
-                    ..ShapeStyle::default()
-                },
-            )?;
-        }
-    }
+    span::emit_step_callouts(
+        &mut page,
+        flow,
+        &layout,
+        list_id,
+        &doc_master,
+        &lane_sheet_by_id,
+        &step_sheet_ids,
+        &badge_sheet_ids,
+        &doc_back_sheet_ids,
+        &doc_sheet_ids,
+    )?;
 
     Ok((page.into_xml_bytes()?, page_width, page_height))
 }

@@ -107,6 +107,9 @@ pub struct ShapeStyle<'a> {
     pub connections: &'a [Point],
     pub relationships: Option<&'a str>,
     pub props: &'a [(&'a str, &'a str)],
+    pub pin_x_formula: Option<&'a str>,
+    pub pin_y_formula: Option<&'a str>,
+    pub height_formula: Option<&'a str>,
 }
 
 impl Default for ShapeStyle<'_> {
@@ -127,6 +130,9 @@ impl Default for ShapeStyle<'_> {
             connections: &[],
             relationships: None,
             props: &[],
+            pin_x_formula: None,
+            pin_y_formula: None,
+            height_formula: None,
         }
     }
 }

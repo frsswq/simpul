@@ -145,6 +145,9 @@ impl EditorDriver {
             EditorMode::ResizingRowGap { lane_id, .. } => {
                 ("resize_row_gap", "none", lane_id.as_str(), "none")
             }
+            EditorMode::ResizingStepSpan { step_id, .. } => {
+                ("move_steps", step_id.as_str(), "none", "none")
+            }
             EditorMode::MovingSteps { anchor_id, .. } => {
                 ("move_steps", anchor_id.as_str(), "none", "none")
             }

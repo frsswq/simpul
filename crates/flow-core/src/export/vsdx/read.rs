@@ -12,7 +12,7 @@ use crate::model::{
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, LoadedFlow, parse_flow_json};
-use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
+use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
 use crate::template::template_for;
 use crate::workbook::{Sheet, Workbook};
 
@@ -397,11 +397,38 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         let y = round2(shape.rect.y + dy);
         let width = round2(shape.rect.width.max(20.0));
         let height = round2(shape.rect.height.max(20.0));
-        let lane = member_to_lane_sheet
-            .get(&shape.raw.id)
-            .and_then(|ls| lane_sheet_to_id.get(ls))
-            .cloned()
-            .unwrap_or_else(|| nearest_lane_band(&lane_bands, y + height / 2.0));
+        let (lane, end_lane) = if let Some(el) = shape
+            .raw
+            .props
+            .get("SimpulEndLane")
+            .filter(|s| !s.is_empty())
+        {
+            let start = shape
+                .raw
+                .props
+                .get("SimpulLane")
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .or_else(|| {
+                    member_to_lane_sheet
+                        .get(&shape.raw.id)
+                        .and_then(|ls| lane_sheet_to_id.get(ls))
+                        .cloned()
+                })
+                .unwrap_or_else(|| nearest_lane_band(&lane_bands, y + 10.0));
+            (start, Some(el.clone()))
+        } else if kind.allows_document()
+            && let Some(spanned) = detect_spanned_lanes(&lane_bands, y, y + height)
+        {
+            spanned
+        } else {
+            let l = member_to_lane_sheet
+                .get(&shape.raw.id)
+                .and_then(|ls| lane_sheet_to_id.get(ls))
+                .cloned()
+                .unwrap_or_else(|| nearest_lane_band(&lane_bands, y + height / 2.0));
+            (l, None)
+        };
         let explicit_col = shape
             .raw
             .props
@@ -430,6 +457,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             kind,
             text: clean_visio_text(&shape.raw.text),
             lane,
+            end_lane,
             center_x: x + width / 2.0,
             center_y: y + height / 2.0,
             document: None,
@@ -547,6 +575,8 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
     }
 
     let logo = extract_logo_from_vsdx(&resolved, parts, &page.page_path);
+    let mut spacing = spacing.sanitized();
+    crate::edits::prune_spacing_for_flow(&lanes, &steps, &mut spacing);
     let flow = Flow {
         id: flow_id,
         template: template_id,
@@ -556,7 +586,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         title_style,
         code_style,
         page_breaks,
-        spacing: spacing.sanitized(),
+        spacing,
         lanes,
         steps,
         lines,

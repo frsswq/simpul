@@ -69,11 +69,28 @@ pub(crate) fn resolve_all_line_sides_with_geometry(
             continue;
         };
 
-        let from_lane = lane_index
-            .get(from_step.lane.as_str())
-            .copied()
-            .unwrap_or(0);
-        let to_lane = lane_index.get(to_step.lane.as_str()).copied().unwrap_or(0);
+        let from_range = from_step
+            .spanned_lane_range(&flow.lanes)
+            .unwrap_or_else(|| {
+                let l = lane_index
+                    .get(from_step.lane.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                (l, l)
+            });
+        let to_range = to_step.spanned_lane_range(&flow.lanes).unwrap_or_else(|| {
+            let l = lane_index.get(to_step.lane.as_str()).copied().unwrap_or(0);
+            (l, l)
+        });
+        // If two steps share any spanned lane (e.g. a cross-lane box connects to a step in one of
+        // its spanned lanes), align their effective lane rank so horizontal ports are preferred.
+        let (from_lane, to_lane) = if from_range.0 <= to_range.1 && to_range.0 <= from_range.1 {
+            (to_range.0, to_range.0)
+        } else if from_range.1 < to_range.0 {
+            (from_range.1, to_range.0)
+        } else {
+            (from_range.0, to_range.1)
+        };
 
         let (from_prefs, to_prefs, is_decision_convention) = preferred_sides(
             from_step,

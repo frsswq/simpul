@@ -10,16 +10,16 @@ Each specification models the state transitions of a core subsystem in this repo
 Models the strict-grid document mutations in `crates/flow-core/src/edits/` and `crates/flow-core/src/parse.rs`.
 
 - Bounds: 2 lane IDs, 3 step IDs, 2 line IDs (with an overlapping candidate ID `"x1"` across step and line namespaces), `MaxCol = 2`, `MaxTrack = 1`.
-- Mapped actions: `place_step`, `place_step_in_new_track`, `move_step_to_slot`, `move_step_to_new_track`, `insert_column`, `delete_column`, `add_line`, `reconnect_line`, `set_line_via`, `reset_line_via`, `remove_items`, `add_lane`, and `remove_lane`.
-- Invariants: `TypeOK`, `AtLeastOneLane`, `DisjointStepLineIds`, `ValidStepLanes`, `UniqueOccupiedSlot`, `CompactLaneTracks`, `ValidLineEndpoints`, `NoSelfLoops`, `NoDuplicateDirectedLines`, and `ValidLineVia`.
+- Mapped actions: `place_step`, `place_step_in_new_track`, `set_step_end_lane`, `move_step_to_slot`, `move_step_to_new_track`, `insert_column`, `delete_column`, `add_line`, `reconnect_line`, `set_line_via`, `reset_line_via`, `remove_items`, `add_lane`, and `remove_lane`.
+- Invariants: `TypeOK`, `AtLeastOneLane`, `DisjointStepLineIds`, `ValidStepLanes`, `ValidStepEndLanes`, `UniqueOccupiedSlot`, `NoCrossLaneColumnCollision`, `CompactLaneTracks`, `ValidLineEndpoints`, `NoSelfLoops`, `NoDuplicateDirectedLines`, and `ValidLineVia`.
 
 ### `StepPolicy.tla`
 
 Models step kind, document callout, stacked document style, and step numbering rules in `crates/flow-core/src/edits/mod.rs`.
 
 - Bounds: all 5 `StepKind` variants (`process`, `decision`, `subprocess`, `start`, `end`).
-- Mapped actions: `update_step_kind`, `set_document`, `set_document_style`, `update_step_number`, `toggle_step_number`, and `renumber`.
-- Invariants: `TypeOK`, `TerminalNoDocument`, `TerminalNoNumber`, and `DocumentStyleRequiresDocument`.
+- Mapped actions: `update_step_kind`, `set_document`, `set_document_style`, `update_step_number`, `toggle_step_number`, `renumber`, and `set_step_end_lane`.
+- Invariants: `TypeOK`, `TerminalNoDocument`, `TerminalNoNumber`, `TerminalNoMultiLane`, and `DocumentStyleRequiresDocument`.
 
 ### `UndoHistory.tla`
 
@@ -53,6 +53,14 @@ Models the debounced background draft autosave state machine in `apps/desktop/sr
 - Mapped actions: `EditAndMarkDirty`, `DebounceExpires`, `WriteFinishes`, and `CancelAutosave`.
 - Invariants: `TypeOK`, `TokenConsistency`, `NoStaleDraftWriteStarted`, and `NoStaleDraftWriteFinished`.
 
+### `WorkbookSheets.tla`
+
+Models the multi-sheet workbook tab lifecycle and transient UI reset rules in `crates/flow-core/src/workbook.rs` and `apps/desktop/src/editor/sheets.rs`.
+
+- Bounds: `MaxSheets = 3`, `MaxGen = 4`.
+- Mapped actions: `TouchTransient`, `BeginTabEdit`, `CommitTabEdit`, `SwitchSheet`, `AddSheet`, `DuplicateSheet`, `DeleteSheet`, and `MoveSheet`.
+- Invariants: `TypeOK`, `AtLeastOneSheet`, `ActiveInBounds`, `UniqueSheetIds`, `EditingTabInBounds`, and `NoTransientWhileTabEditing`.
+
 ## How to Run
 
 Run all specifications through the repository guardrail script:
@@ -70,6 +78,7 @@ npx --yes everystate specs/UndoHistory.tla -config specs/UndoHistory.cfg
 npx --yes everystate specs/EditorStateMachine.tla -config specs/EditorStateMachine.cfg
 npx --yes everystate specs/DocumentIo.tla -config specs/DocumentIo.cfg
 npx --yes everystate specs/DraftAutosave.tla -config specs/DraftAutosave.cfg
+npx --yes everystate specs/WorkbookSheets.tla -config specs/WorkbookSheets.cfg
 ```
 
 ## Model-to-Code Trace Conformance

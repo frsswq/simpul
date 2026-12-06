@@ -124,6 +124,16 @@ fn check_vsdx_properties(label: &str, flow: &Flow, bytes: &[u8]) -> Result<(), S
             )?;
             saw_title_border = content.contains(r#"V="title-border""#);
             lane_dividers = content.matches(r#"V="lane-divider""#).count();
+            let bound_dividers = content
+                .matches(r#"N="BeginY""#)
+                .count()
+                .min(content.matches("!PinY-Sheet.").count() / 2);
+            check(
+                bound_dividers >= lane_dividers,
+                format!(
+                    "{label}: expected all {lane_dividers} lane-divider shapes to bind BeginY/EndY via GUARD formula to their Swimlane (found {bound_dividers})"
+                ),
+            )?;
             if let (Some(last_conn), Some(first_step)) = (
                 content.rfind(r#"N="LineId""#),
                 content.find(r#"N="StepId""#),

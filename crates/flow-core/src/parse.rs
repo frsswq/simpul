@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::edits::compact_lane_tracks;
+use crate::edits::{compact_lane_tracks, prune_spacing_for_flow};
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line,
     MAX_LINE_WAYPOINTS, MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, Side, Step, StepKind,
@@ -62,6 +62,8 @@ struct WireStep {
     #[serde(default)]
     text: String,
     lane: String,
+    #[serde(default)]
+    end_lane: Option<String>,
     #[serde(default)]
     track: Option<u16>,
     #[serde(default)]
@@ -188,6 +190,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 kind: step.kind,
                 text: step.text,
                 lane,
+                end_lane: if allows_doc { step.end_lane } else { None },
                 track,
                 col,
                 document,
@@ -230,6 +233,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 kind: step.kind,
                 text: step.text,
                 lane: step.lane,
+                end_lane: step.end_lane,
                 center_x,
                 center_y,
                 document: step.document,
@@ -310,6 +314,9 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         .map(|v| v.clamp(MIN_LOGO_SCALE_PCT, MAX_LOGO_SCALE_PCT))
         .filter(|&v| v != DEFAULT_LOGO_SCALE_PCT);
 
+    let mut spacing = wire.spacing.sanitized();
+    prune_spacing_for_flow(&lanes, &steps, &mut spacing);
+
     let flow = Flow {
         id: wire.id,
         template: wire.template,
@@ -319,7 +326,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         title_style: wire.title_style.sanitized(),
         code_style: wire.code_style.sanitized(),
         page_breaks: wire.page_breaks.filter(|b| !b.is_empty()),
-        spacing: wire.spacing.sanitized(),
+        spacing,
         lanes,
         steps,
         lines,

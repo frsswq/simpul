@@ -8,7 +8,7 @@ use flow_core::{
     insert_lane_at, move_page_break, move_step_to_new_column, move_step_to_new_track,
     move_step_to_slot, move_steps_by_delta, nearest_side_rect, place_step,
     place_step_in_new_column, place_step_in_new_track, reconnect_line, reorder_lane,
-    set_column_gap, set_document, set_line_via, set_row_gap, step_at_slot,
+    set_column_gap, set_document, set_line_via, set_row_gap, set_step_lane_span, step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, Window};
 
@@ -223,6 +223,44 @@ impl FlowchartEditor {
                 if *current_gap != next {
                     *current_gap = next;
                     cx.notify();
+                }
+            }
+            EditorMode::ResizingStepSpan {
+                step_id,
+                dragging_bottom,
+                start_lane,
+                end_lane,
+                moved,
+            } => {
+                let flow = self.sheets[self.active_sheet].history.current();
+                if let Some(step) = flow.steps.iter().find(|s| s.id == *step_id)
+                    && let Some((orig_start, orig_end)) = step.spanned_lane_range(&flow.lanes)
+                {
+                    let hover_lane_idx = layout
+                        .lanes
+                        .iter()
+                        .position(|l| world_pt.y >= l.rect.y && world_pt.y <= l.rect.bottom())
+                        .unwrap_or_else(|| {
+                            if layout.lanes.first().is_some_and(|l| world_pt.y < l.rect.y) {
+                                0
+                            } else {
+                                layout.lanes.len().saturating_sub(1)
+                            }
+                        });
+                    let (next_start_idx, next_end_idx) = if *dragging_bottom {
+                        (orig_start, hover_lane_idx.max(orig_start))
+                    } else {
+                        (hover_lane_idx.min(orig_end), orig_end)
+                    };
+                    let next_start = flow.lanes[next_start_idx].id.clone();
+                    let next_end = (next_end_idx > next_start_idx)
+                        .then(|| flow.lanes[next_end_idx].id.clone());
+                    if *start_lane != next_start || *end_lane != next_end {
+                        *start_lane = next_start;
+                        *end_lane = next_end;
+                        *moved = true;
+                        cx.notify();
+                    }
                 }
             }
             EditorMode::DraggingMinimap => {
@@ -673,6 +711,32 @@ impl FlowchartEditor {
                         cx,
                     );
                     self.set_status(format!("Row spacing set to {current_gap} px."), false, cx);
+                }
+            }
+            EditorMode::ResizingStepSpan {
+                step_id,
+                start_lane,
+                end_lane,
+                moved,
+                ..
+            } => {
+                if moved {
+                    let sid = step_id.clone();
+                    let sl = start_lane.clone();
+                    let el = end_lane.clone();
+                    let before = self.flow().clone();
+                    self.apply_edit_and_sync(
+                        |f| set_step_lane_span(f, &sid, &sl, el.as_deref()),
+                        window,
+                        cx,
+                    );
+                    if self.flow() == &before {
+                        self.set_status(
+                            "Cannot span lanes: another shape occupies that column.",
+                            false,
+                            cx,
+                        );
+                    }
                 }
             }
         }

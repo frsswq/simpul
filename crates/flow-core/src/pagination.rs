@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::edits::compact_lane_tracks;
+use crate::edits::compact_lane_tracks_with_spacing;
 use crate::geometry::ComputedLayout;
 use crate::model::{Flow, Line, Point, Rect, Side, Step, StepKind};
 use crate::route::{orthogonal_path, route_orthogonal_avoiding, segment_hits_any_obstacle};
@@ -204,10 +204,13 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
         page_steps[p_idx].push(sliced);
     }
 
-    // Compact tracks per page so each page's `Flow` independently satisfies `CompactLaneTracks`.
+    // Compact tracks per page so each page's `Flow` independently satisfies `CompactLaneTracks`
+    // and keeps per-row spacing overrides aligned with the compacted track indices.
     let mut rebased_track: HashMap<&str, u16> = HashMap::with_capacity(flow.steps.len());
-    for steps in &mut page_steps {
-        compact_lane_tracks(steps);
+    let mut page_spacings: Vec<crate::model::LayoutSpacing> =
+        vec![flow.spacing.clone(); total_pages];
+    for (steps, spacing) in page_steps.iter_mut().zip(page_spacings.iter_mut()) {
+        compact_lane_tracks_with_spacing(steps, spacing);
     }
     let step_by_id: HashMap<&str, &Step> = flow.steps.iter().map(|s| (s.id.as_str(), s)).collect();
     for steps in &page_steps {
@@ -291,7 +294,7 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
             })
             .collect();
 
-        let mut page_spacing = flow.spacing.clone();
+        let mut page_spacing = std::mem::take(&mut page_spacings[p_idx]);
         page_spacing.col_gaps = flow
             .spacing
             .col_gaps

@@ -3,8 +3,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
-    add_line, compact_lane_tracks, first_free_track, has_lane, has_step, is_slot_occupied,
-    place_step, reconcile_line_vias, remove_items, set_label,
+    add_line, compact_lane_tracks_with_spacing, first_free_track, has_lane, has_step,
+    is_slot_occupied, place_step, reconcile_line_vias, remove_items, set_label, span_conflicts,
+    step_vertical_interval,
 };
 use crate::model::{End, Flow, GridSlot, Side, Step, StepKind};
 
@@ -51,6 +52,7 @@ pub fn place_step_in_new_track(
             step.track += 1;
         }
     }
+    shifted.spacing.shift_row_gaps_insert(lane, insert_track);
     reconcile_line_vias(flow, &mut shifted);
     place_step(&shifted, kind, GridSlot::new(lane, insert_track, col))
 }
@@ -80,12 +82,28 @@ pub fn move_step_to_new_column(
         return flow.clone();
     }
     let old_col = flow.steps[orig_idx].col;
+    let span_delta = flow.steps[orig_idx]
+        .spanned_lane_range(&flow.lanes)
+        .map_or(0, |(s, e)| e - s);
+    let next_end_lane = if span_delta > 0 {
+        flow.lanes
+            .iter()
+            .position(|l| l.id == lane)
+            .and_then(|start_i| {
+                let end_i = (start_i + span_delta).min(flow.lanes.len().saturating_sub(1));
+                (end_i > start_i).then(|| flow.lanes[end_i].id.clone())
+            })
+    } else {
+        None
+    };
     let mut out = flow.clone();
     for step in &mut out.steps {
         if step.id != step_id && step.col >= at_col {
             step.col += 1;
         }
     }
+    out.spacing.shift_col_gaps_insert(at_col);
+    shift_page_breaks_insert(&mut out.page_breaks, at_col);
     let shifted_old_col = if old_col >= at_col {
         old_col.checked_add(1)
     } else {
@@ -93,6 +111,7 @@ pub fn move_step_to_new_column(
     };
     if let Some(step) = out.steps.iter_mut().find(|s| s.id == step_id) {
         lane.clone_into(&mut step.lane);
+        step.end_lane = next_end_lane;
         step.track = track;
         step.col = at_col;
     }
@@ -104,8 +123,10 @@ pub fn move_step_to_new_column(
                 step.col -= 1;
             }
         }
+        out.spacing.shift_col_gaps_delete(old_c);
+        shift_page_breaks_delete(&mut out.page_breaks, old_c);
     }
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -132,12 +153,25 @@ pub fn move_step_to_new_track(
             step.track += 1;
         }
     }
+    if span_conflicts(
+        &out.lanes,
+        &out.steps,
+        lane,
+        None,
+        insert_track,
+        col,
+        Some(step_id),
+    ) {
+        return flow.clone();
+    }
+    out.spacing.shift_row_gaps_insert(lane, insert_track);
     if let Some(step) = out.steps.iter_mut().find(|s| s.id == step_id) {
         lane.clone_into(&mut step.lane);
+        step.end_lane = None;
         step.track = insert_track;
         step.col = col;
     }
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -185,28 +219,62 @@ pub fn move_step_to_slot(flow: &Flow, step_id: &str, target: GridSlot) -> Flow {
     let Some(src_idx) = flow.steps.iter().position(|s| s.id == step_id) else {
         return flow.clone();
     };
-    let src_slot = flow.steps[src_idx].slot();
+    let src_step = &flow.steps[src_idx];
+    let src_slot = src_step.slot();
     if src_slot == target {
         return flow.clone();
     }
 
+    let src_span = src_step
+        .spanned_lane_range(&flow.lanes)
+        .map_or(0, |(s, e)| e - s);
+    let next_end_lane = if src_span > 0 {
+        flow.lanes
+            .iter()
+            .position(|l| l.id == target.lane)
+            .and_then(|start_i| {
+                let end_i = (start_i + src_span).min(flow.lanes.len().saturating_sub(1));
+                (end_i > start_i).then(|| flow.lanes[end_i].id.clone())
+            })
+    } else {
+        None
+    };
+
     let mut out = flow.clone();
-    let occupant_idx = out
-        .steps
-        .iter()
-        .position(|s| s.lane == target.lane && s.track == target.track && s.col == target.col);
+    let exact_occupant = out.steps.iter().position(|s| {
+        s.id != step_id && s.lane == target.lane && s.track == target.track && s.col == target.col
+    });
 
-    out.steps[src_idx].lane = target.lane;
-    out.steps[src_idx].track = target.track;
-    out.steps[src_idx].col = target.col;
-
-    if let Some(other_idx) = occupant_idx {
+    // Swap two single-lane steps atomically when dropping directly onto an occupied single-lane slot.
+    if src_span == 0
+        && let Some(other_idx) = exact_occupant
+        && out.steps[other_idx].end_lane.is_none()
+    {
+        out.steps[src_idx].lane = target.lane;
+        out.steps[src_idx].track = target.track;
+        out.steps[src_idx].col = target.col;
         out.steps[other_idx].lane = src_slot.lane;
         out.steps[other_idx].track = src_slot.track;
         out.steps[other_idx].col = src_slot.col;
+    } else {
+        if span_conflicts(
+            &flow.lanes,
+            &flow.steps,
+            &target.lane,
+            next_end_lane.as_deref(),
+            target.track,
+            target.col,
+            Some(step_id),
+        ) {
+            return flow.clone();
+        }
+        out.steps[src_idx].lane = target.lane;
+        out.steps[src_idx].end_lane = next_end_lane;
+        out.steps[src_idx].track = target.track;
+        out.steps[src_idx].col = target.col;
     }
 
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -232,15 +300,19 @@ pub fn move_steps_by_delta<S: std::hash::BuildHasher>(
         .map(|(idx, lane)| (lane.id.as_str(), idx))
         .collect();
 
-    let fixed_slots: HashSet<(&str, u16, u16)> = flow
+    let fixed_intervals: Vec<(u16, (usize, u16), (usize, u16))> = flow
         .steps
         .iter()
         .filter(|s| !step_ids.contains(&s.id))
-        .map(|s| (s.lane.as_str(), s.track, s.col))
+        .filter_map(|s| {
+            let (lo, hi) =
+                step_vertical_interval(&flow.lanes, &s.lane, s.end_lane.as_deref(), s.track)?;
+            Some((s.col, lo, hi))
+        })
         .collect();
 
-    let mut planned: HashMap<&str, (String, u16, u16)> = HashMap::new();
-    let mut new_slots: HashSet<(String, u16, u16)> = HashSet::new();
+    let mut planned: HashMap<&str, (String, Option<String>, u16, u16)> = HashMap::new();
+    let mut new_intervals: Vec<(u16, (usize, u16), (usize, u16))> = Vec::new();
 
     for step in &flow.steps {
         if !step_ids.contains(&step.id) {
@@ -255,31 +327,90 @@ pub fn move_steps_by_delta<S: std::hash::BuildHasher>(
         let Some(next_lane) = flow.lanes.get(next_lane_idx) else {
             return flow.clone();
         };
+        let next_end_lane = if let Some(ref end_id) = step.end_lane {
+            let Some(&cur_end_idx) = lane_index.get(end_id.as_str()) else {
+                return flow.clone();
+            };
+            let Some(next_end_idx) = cur_end_idx.checked_add_signed(d_lane) else {
+                return flow.clone();
+            };
+            let Some(end_l) = flow.lanes.get(next_end_idx) else {
+                return flow.clone();
+            };
+            Some(end_l.id.clone())
+        } else {
+            None
+        };
         let next_col_i = i64::from(step.col) + (d_col as i64);
         let Ok(next_col) = u16::try_from(next_col_i) else {
             return flow.clone();
         };
-        if fixed_slots.contains(&(next_lane.id.as_str(), step.track, next_col)) {
+        let Some((lo, hi)) = step_vertical_interval(
+            &flow.lanes,
+            &next_lane.id,
+            next_end_lane.as_deref(),
+            step.track,
+        ) else {
+            return flow.clone();
+        };
+        let collides = fixed_intervals
+            .iter()
+            .chain(new_intervals.iter())
+            .any(|&(c, olo, ohi)| c == next_col && lo <= ohi && olo <= hi);
+        if collides {
             return flow.clone();
         }
-        let dest = (next_lane.id.clone(), step.track, next_col);
-        if !new_slots.insert(dest.clone()) {
-            return flow.clone();
-        }
-        planned.insert(step.id.as_str(), dest);
+        new_intervals.push((next_col, lo, hi));
+        planned.insert(
+            step.id.as_str(),
+            (next_lane.id.clone(), next_end_lane, step.track, next_col),
+        );
     }
 
     let mut out = flow.clone();
     for step in &mut out.steps {
-        if let Some((lane, track, col)) = planned.get(step.id.as_str()) {
+        if let Some((lane, end_lane, track, col)) = planned.get(step.id.as_str()) {
             step.lane.clone_from(lane);
+            step.end_lane.clone_from(end_lane);
             step.track = *track;
             step.col = *col;
         }
     }
-    compact_lane_tracks(&mut out.steps);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
+}
+
+fn shift_page_breaks_insert(breaks: &mut Option<Vec<u16>>, at_col: u16) {
+    let Some(list) = breaks.as_mut() else {
+        return;
+    };
+    let mut shifted: Vec<u16> = list
+        .iter()
+        .filter_map(|&b| {
+            let next = if b >= at_col { b.checked_add(1)? } else { b };
+            (next > 0).then_some(next)
+        })
+        .collect();
+    shifted.sort_unstable();
+    shifted.dedup();
+    *breaks = (!shifted.is_empty()).then_some(shifted);
+}
+
+fn shift_page_breaks_delete(breaks: &mut Option<Vec<u16>>, del_col: u16) {
+    let Some(list) = breaks.as_mut() else {
+        return;
+    };
+    let mut shifted: Vec<u16> = list
+        .iter()
+        .filter_map(|&b| {
+            let next = if b > del_col { b - 1 } else { b };
+            (next > 0).then_some(next)
+        })
+        .collect();
+    shifted.sort_unstable();
+    shifted.dedup();
+    *breaks = (!shifted.is_empty()).then_some(shifted);
 }
 
 /// Insert an empty column at `at_col`, shifting every step at `col >= at_col` right by 1.
@@ -301,6 +432,7 @@ pub fn insert_column(flow: &Flow, at_col: u16) -> Flow {
         }
     }
     out.spacing.shift_col_gaps_insert(at_col);
+    shift_page_breaks_insert(&mut out.page_breaks, at_col);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -322,7 +454,8 @@ pub fn delete_column(flow: &Flow, col: u16) -> Flow {
         }
     }
     out.spacing.shift_col_gaps_delete(col);
-    compact_lane_tracks(&mut out.steps);
+    shift_page_breaks_delete(&mut out.page_breaks, col);
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(&pruned, &mut out);
     out
 }
@@ -330,6 +463,7 @@ pub fn delete_column(flow: &Flow, col: u16) -> Flow {
 /// Compact all empty columns and empty tracks while preserving relative order.
 pub fn compact_grid(flow: &Flow) -> Flow {
     let used_cols: BTreeSet<u16> = flow.steps.iter().map(|s| s.col).collect();
+    let used_cols_vec: Vec<u16> = used_cols.iter().copied().collect();
     let col_map: HashMap<u16, u16> = used_cols
         .into_iter()
         .enumerate()
@@ -348,7 +482,19 @@ pub fn compact_grid(flow: &Flow) -> Flow {
             out.spacing.col_gaps.insert(new_c, gap);
         }
     }
-    compact_lane_tracks(&mut out.steps);
+    if let Some(prev_breaks) = out.page_breaks.take() {
+        let mut mapped: Vec<u16> = prev_breaks
+            .into_iter()
+            .filter_map(|b| {
+                let pos = used_cols_vec.partition_point(|&c| c < b);
+                u16::try_from(pos).ok().filter(|&c| c > 0)
+            })
+            .collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        out.page_breaks = (!mapped.is_empty()).then_some(mapped);
+    }
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
 }
@@ -491,7 +637,10 @@ pub fn chain_step(
             }
         }
         Side::Bottom => {
-            if let Some(next_lane) = flow.lanes.get(lane_idx + 1) {
+            let end_lane_idx = from
+                .spanned_lane_range(&flow.lanes)
+                .map_or(lane_idx, |(_, e)| e);
+            if let Some(next_lane) = flow.lanes.get(end_lane_idx + 1) {
                 let Some(track) = first_free_track(flow, &next_lane.id, from.col) else {
                     return (flow.clone(), None);
                 };
@@ -499,6 +648,8 @@ pub fn chain_step(
                     flow.clone(),
                     GridSlot::new(next_lane.id.clone(), track, from.col),
                 )
+            } else if from.is_multi_lane() {
+                return (flow.clone(), None);
             } else {
                 let Some(track) = first_free_track(flow, &from.lane, from.col) else {
                     return (flow.clone(), None);

@@ -208,6 +208,13 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
                 current_gap: 70,
                 moved: true,
             },
+            11 => EditorMode::ResizingStepSpan {
+                step_id: s1.clone(),
+                dragging_bottom: true,
+                start_lane: l0.clone(),
+                end_lane: Some(l1.clone()),
+                moved: true,
+            },
             _ => EditorMode::ReorderingLane {
                 lane_id: l1.clone(),
                 start_world_y: 200.0,

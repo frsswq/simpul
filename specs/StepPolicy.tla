@@ -7,9 +7,10 @@ VARIABLES
     kind,
     hasDoc,
     docMulti,
-    hasNum
+    hasNum,
+    isMultiLane
 
-vars == <<kind, hasDoc, docMulti, hasNum>>
+vars == <<kind, hasDoc, docMulti, hasNum, isMultiLane>>
 
 AllowsDocument(k) == k \in {"process", "decision", "subprocess"}
 
@@ -18,17 +19,19 @@ Init ==
     /\ hasDoc = FALSE
     /\ docMulti = FALSE
     /\ hasNum = TRUE
+    /\ isMultiLane = FALSE
 
 \* edits::update_step_kind
 UpdateKind(k) ==
     /\ k \in Kinds
     /\ kind' = k
     /\ IF AllowsDocument(k) THEN
-           UNCHANGED <<hasDoc, docMulti, hasNum>>
+           UNCHANGED <<hasDoc, docMulti, hasNum, isMultiLane>>
        ELSE
            /\ hasDoc' = FALSE
            /\ docMulti' = FALSE
            /\ hasNum' = FALSE
+           /\ isMultiLane' = FALSE
 
 \* edits::set_document
 SetDocument(present) ==
@@ -39,31 +42,37 @@ SetDocument(present) ==
        ELSE
            /\ hasDoc' = FALSE
            /\ docMulti' = FALSE
-    /\ UNCHANGED <<kind, hasNum>>
+    /\ UNCHANGED <<kind, hasNum, isMultiLane>>
 
 \* edits::set_document_style
 SetDocumentStyle(multi) ==
     /\ multi \in BOOLEAN
     /\ docMulti' = IF AllowsDocument(kind) /\ hasDoc THEN multi ELSE FALSE
-    /\ UNCHANGED <<kind, hasDoc, hasNum>>
+    /\ UNCHANGED <<kind, hasDoc, hasNum, isMultiLane>>
 
 \* edits::update_step_number
 UpdateNumber(nonEmpty) ==
     /\ nonEmpty \in BOOLEAN
     /\ hasNum' = IF AllowsDocument(kind) THEN nonEmpty ELSE FALSE
-    /\ UNCHANGED <<kind, hasDoc, docMulti>>
+    /\ UNCHANGED <<kind, hasDoc, docMulti, isMultiLane>>
 
 \* edits::toggle_step_number
 ToggleNumber ==
     /\ hasNum' = IF AllowsDocument(kind) THEN ~hasNum ELSE FALSE
-    /\ UNCHANGED <<kind, hasDoc, docMulti>>
+    /\ UNCHANGED <<kind, hasDoc, docMulti, isMultiLane>>
 
 \* edits::renumber
 Renumber ==
     /\ hasNum' = IF kind \in {"process", "decision"} THEN TRUE
                  ELSE IF AllowsDocument(kind) /\ hasNum THEN TRUE
                  ELSE FALSE
-    /\ UNCHANGED <<kind, hasDoc, docMulti>>
+    /\ UNCHANGED <<kind, hasDoc, docMulti, isMultiLane>>
+
+\* edits::set_step_end_lane
+SetMultiLane(multi) ==
+    /\ multi \in BOOLEAN
+    /\ isMultiLane' = IF AllowsDocument(kind) THEN multi ELSE FALSE
+    /\ UNCHANGED <<kind, hasDoc, docMulti, hasNum>>
 
 Next ==
     \/ \E k \in Kinds : UpdateKind(k)
@@ -72,6 +81,7 @@ Next ==
     \/ \E b \in BOOLEAN : UpdateNumber(b)
     \/ ToggleNumber
     \/ Renumber
+    \/ \E b \in BOOLEAN : SetMultiLane(b)
 
 Spec == Init /\ [][Next]_vars
 
@@ -82,12 +92,16 @@ TypeOK ==
     /\ hasDoc \in BOOLEAN
     /\ docMulti \in BOOLEAN
     /\ hasNum \in BOOLEAN
+    /\ isMultiLane \in BOOLEAN
 
 TerminalNoDocument ==
     ~AllowsDocument(kind) => (~hasDoc /\ ~docMulti)
 
 TerminalNoNumber ==
     ~AllowsDocument(kind) => ~hasNum
+
+TerminalNoMultiLane ==
+    ~AllowsDocument(kind) => ~isMultiLane
 
 DocumentStyleRequiresDocument ==
     docMulti => hasDoc

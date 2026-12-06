@@ -252,6 +252,27 @@ impl FlowchartEditor {
                 }
                 return;
             }
+            CanvasHit::StepSpanHandle { step_id, bottom } => {
+                let span_info = self
+                    .flow()
+                    .steps
+                    .iter()
+                    .find(|s| s.id == step_id)
+                    .map(|s| (s.lane.clone(), s.end_lane.clone()));
+                if let Some((start_lane, end_lane)) = span_info {
+                    self.selected_lane = None;
+                    self.mode = EditorMode::ResizingStepSpan {
+                        step_id,
+                        dragging_bottom: bottom,
+                        start_lane,
+                        end_lane,
+                        moved: false,
+                    };
+                    self.dispatch_hover(HoverEvent::Clear, cx);
+                    cx.notify();
+                }
+                return;
+            }
             CanvasHit::ConnectionPoint { step_id, side } => {
                 self.selected_lane = None;
                 self.mode = EditorMode::ConnectingLine {

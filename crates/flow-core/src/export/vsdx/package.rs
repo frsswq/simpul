@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read as _, Write as _};
+use std::sync::OnceLock;
 
 use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
@@ -13,6 +14,26 @@ use super::VsdxError;
 pub type XmlWriter = Writer<Cursor<Vec<u8>>>;
 
 pub type Parts = BTreeMap<String, Vec<u8>>;
+
+/// Pre-unpacked embedded starter `.vsdx` archive and parsed Visio masters, cached once per process.
+pub struct CachedStarter {
+    pub parts: Parts,
+    pub masters: HashMap<String, MasterInfo>,
+}
+
+static DEFAULT_STARTER_CACHE: OnceLock<CachedStarter> = OnceLock::new();
+
+pub fn cached_default_starter(starter_bytes: &[u8]) -> Result<&'static CachedStarter, VsdxError> {
+    if let Some(cached) = DEFAULT_STARTER_CACHE.get() {
+        return Ok(cached);
+    }
+    let parts = unzip_parts(starter_bytes)?;
+    let masters = read_masters(&parts)?;
+    let _ = DEFAULT_STARTER_CACHE.set(CachedStarter { parts, masters });
+    DEFAULT_STARTER_CACHE
+        .get()
+        .ok_or_else(|| VsdxError::MissingPart("starter cache".to_owned()))
+}
 
 #[derive(Debug, Clone)]
 pub struct MasterInfo {
@@ -69,7 +90,7 @@ pub fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
         let mut writer = ZipWriter::new(&mut cursor);
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
-            .compression_level(Some(6));
+            .compression_level(Some(1));
 
         // Write [Content_Types].xml first because some OPC readers expect it at entry 0.
         if let Some(ct) = parts.get("[Content_Types].xml") {

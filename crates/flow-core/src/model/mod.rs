@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+mod invariants;
+
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -296,8 +298,14 @@ pub struct Step {
     pub number: String,
     pub kind: StepKind,
     pub text: String,
-    /// Owning swimlane ID.
+    /// Owning (top) swimlane ID.
     pub lane: String,
+    /// Optional bottom swimlane ID when this step spans multiple contiguous swimlanes downward.
+    ///
+    /// Only permitted on `Process`, `Decision`, and `Subprocess`, and must reference a lane
+    /// strictly below `lane` in `Flow::lanes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_lane: Option<String>,
     /// Sub-row index inside the owning swimlane (0 by default).
     #[serde(default)]
     pub track: u16,
@@ -321,6 +329,29 @@ impl Step {
             track: self.track,
             col: self.col,
         }
+    }
+
+    pub const fn is_multi_lane(&self) -> bool {
+        self.end_lane.is_some()
+    }
+
+    /// Inclusive `(start_idx, end_idx)` indices into `lanes` spanned by this step.
+    pub fn spanned_lane_range(&self, lanes: &[Lane]) -> Option<(usize, usize)> {
+        let start = lanes.iter().position(|l| l.id == self.lane)?;
+        let end = match self.end_lane.as_deref() {
+            Some(end_id) => lanes.iter().position(|l| l.id == end_id)?,
+            None => start,
+        };
+        (end >= start).then_some((start, end))
+    }
+
+    /// True if `self` spans `lane_id` (either as its owning lane or within its multi-lane range).
+    pub fn occupies_lane(&self, lanes: &[Lane], lane_id: &str) -> bool {
+        let Some(target_idx) = lanes.iter().position(|l| l.id == lane_id) else {
+            return false;
+        };
+        self.spanned_lane_range(lanes)
+            .is_some_and(|(s, e)| target_idx >= s && target_idx <= e)
     }
 
     pub fn effective_font(&self) -> &str {
@@ -540,171 +571,5 @@ impl Flow {
 
     pub fn effective_code_bold(&self) -> bool {
         self.code_style.bold.unwrap_or(true)
-    }
-
-    /// Verify the structural invariants modeled in `specs/FlowDocument.tla` and `specs/StepPolicy.tla`.
-    pub fn check_invariants(&self) -> Result<(), String> {
-        if let Some(pct) = self.logo_scale_pct
-            && !(MIN_LOGO_SCALE_PCT..=MAX_LOGO_SCALE_PCT).contains(&pct)
-        {
-            return Err(format!(
-                "ValidLogoScale violated: logo scale {pct}% outside {MIN_LOGO_SCALE_PCT}..={MAX_LOGO_SCALE_PCT}"
-            ));
-        }
-        self.title_style.check_valid("header title")?;
-        self.code_style.check_valid("header code")?;
-        if let Some(FlowLogo::Png {
-            width,
-            height,
-            data_base64,
-        }) = &self.logo
-            && (*width == 0 || *height == 0 || data_base64.is_empty())
-        {
-            return Err(
-                "ValidCustomLogo violated: PNG logo must have positive size and data".to_owned(),
-            );
-        }
-
-        if let Some(ref breaks) = self.page_breaks {
-            for (idx, &col) in breaks.iter().enumerate() {
-                if col == 0 {
-                    return Err(
-                        "ValidPageBreaks violated: page break column must be > 0".to_owned()
-                    );
-                }
-                if idx > 0 && col <= breaks[idx - 1] {
-                    return Err(
-                        "ValidPageBreaks violated: page breaks must be strictly increasing"
-                            .to_owned(),
-                    );
-                }
-            }
-        }
-
-        self.spacing.check_valid()?;
-
-        if self.lanes.is_empty() {
-            return Err("AtLeastOneLane violated: flow has no lanes".to_owned());
-        }
-
-        let mut lane_ids = HashSet::with_capacity(self.lanes.len());
-        for lane in &self.lanes {
-            if !lane_ids.insert(lane.id.as_str()) {
-                return Err(format!("duplicate lane id \"{}\"", lane.id));
-            }
-            lane.style.check_valid(&format!("lane \"{}\"", lane.id))?;
-        }
-
-        let mut step_ids = HashSet::with_capacity(self.steps.len());
-        let mut occupied_slots = HashSet::with_capacity(self.steps.len());
-        let mut tracks_per_lane: BTreeMap<&str, HashSet<u16>> = BTreeMap::new();
-        for step in &self.steps {
-            if !step_ids.insert(step.id.as_str()) {
-                return Err(format!("duplicate step id \"{}\"", step.id));
-            }
-            if !lane_ids.contains(step.lane.as_str()) {
-                return Err(format!(
-                    "ValidStepLanes violated: step \"{}\" references missing lane \"{}\"",
-                    step.id, step.lane
-                ));
-            }
-            if !occupied_slots.insert((step.lane.as_str(), step.track, step.col)) {
-                return Err(format!(
-                    "UniqueOccupiedSlot violated: duplicate step at lane \"{}\" track {} col {}",
-                    step.lane, step.track, step.col
-                ));
-            }
-            tracks_per_lane
-                .entry(step.lane.as_str())
-                .or_default()
-                .insert(step.track);
-            if !step.kind.allows_document() {
-                if step.document.is_some() || step.document_style != DocumentStyle::Single {
-                    return Err(format!(
-                        "TerminalNoDocument violated: terminal step \"{}\" cannot carry a document",
-                        step.id
-                    ));
-                }
-                if !step.number.is_empty() {
-                    return Err(format!(
-                        "TerminalNoNumber violated: terminal step \"{}\" cannot carry a number",
-                        step.id
-                    ));
-                }
-            }
-            if step.document.as_deref() == Some("") {
-                return Err(format!(
-                    "NoEmptyDocument violated: step \"{}\" has empty Some(\"\") document",
-                    step.id
-                ));
-            }
-            if step.document.is_none() && step.document_style != DocumentStyle::Single {
-                return Err(format!(
-                    "DocumentStyleRequiresDocument violated: step \"{}\" has non-Single document_style without document",
-                    step.id
-                ));
-            }
-            step.style.check_valid(&format!("step \"{}\"", step.id))?;
-        }
-
-        for (lane_id, tracks) in &tracks_per_lane {
-            for t in 0..tracks.len() {
-                if !tracks.contains(&(t as u16)) {
-                    return Err(format!(
-                        "CompactLaneTracks violated: lane \"{lane_id}\" has gap before track {t}"
-                    ));
-                }
-            }
-        }
-
-        let mut line_ids = HashSet::with_capacity(self.lines.len());
-        let mut directed_pairs = HashSet::with_capacity(self.lines.len());
-        for line in &self.lines {
-            if !line_ids.insert(line.id.as_str()) {
-                return Err(format!("duplicate line id \"{}\"", line.id));
-            }
-            if step_ids.contains(line.id.as_str()) {
-                return Err(format!(
-                    "DisjointStepLineIds violated: line id \"{}\" collides with a step id",
-                    line.id
-                ));
-            }
-            if line.label.as_deref() == Some("") {
-                return Err(format!(
-                    "NoEmptyLabel violated: line \"{}\" has empty Some(\"\") label",
-                    line.id
-                ));
-            }
-            if !step_ids.contains(line.from.step.as_str())
-                || !step_ids.contains(line.to.step.as_str())
-            {
-                return Err(format!(
-                    "ValidLineEndpoints violated: line \"{}\" connects \"{}\" -> \"{}\"",
-                    line.id, line.from.step, line.to.step
-                ));
-            }
-            if line.from.step == line.to.step {
-                return Err(format!(
-                    "NoSelfLoops violated: line \"{}\" connects step \"{}\" to itself",
-                    line.id, line.from.step
-                ));
-            }
-            if !directed_pairs.insert((line.from.step.as_str(), line.to.step.as_str())) {
-                return Err(format!(
-                    "NoDuplicateDirectedLines violated: duplicate line \"{}\" -> \"{}\"",
-                    line.from.step, line.to.step
-                ));
-            }
-            if line.via.len() > MAX_LINE_WAYPOINTS {
-                return Err(format!(
-                    "BoundedWaypoints violated: line \"{}\" has {} waypoints (limit {MAX_LINE_WAYPOINTS})",
-                    line.id,
-                    line.via.len()
-                ));
-            }
-            line.style.check_valid(&format!("line \"{}\"", line.id))?;
-        }
-
-        Ok(())
     }
 }

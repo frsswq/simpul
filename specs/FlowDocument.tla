@@ -7,6 +7,7 @@ VARIABLES
     lanes,
     steps,
     stepLane,
+    stepEndLane,
     stepTrack,
     stepCol,
     lines,
@@ -14,17 +15,31 @@ VARIABLES
     lineTo,
     lineHasVia
 
-vars == <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo, lineHasVia>>
+vars == <<lanes, steps, stepLane, stepEndLane, stepTrack, stepCol, lines, lineFrom, lineTo, lineHasVia>>
 
 None == "none"
 NoPos == 99
 Cols == 0..MaxCol
 Tracks == 0..MaxTrack
 
+LaneRank(l) == IF l = "l1" THEN 1 ELSE 2
+
+IntervalOverlaps(l1, e1, t1, l2, e2, t2) ==
+    LET r1Lo == LaneRank(l1)
+        r1Hi == IF e1 = None THEN r1Lo ELSE LaneRank(e1)
+        t1Hi == IF e1 = None THEN t1 ELSE NoPos
+        r2Lo == LaneRank(l2)
+        r2Hi == IF e2 = None THEN r2Lo ELSE LaneRank(e2)
+        t2Hi == IF e2 = None THEN t2 ELSE NoPos
+        le1 == (r1Lo < r2Hi) \/ (r1Lo = r2Hi /\ t1 <= t2Hi)
+        le2 == (r2Lo < r1Hi) \/ (r2Lo = r1Hi /\ t2 <= t1Hi)
+    IN le1 /\ le2
+
 Init ==
     /\ lanes = {"l1", "l2"}
     /\ steps = {"s1", "s2"}
     /\ stepLane = [s \in StepIds |-> IF s = "s1" THEN "l1" ELSE IF s = "s2" THEN "l2" ELSE None]
+    /\ stepEndLane = [s \in StepIds |-> None]
     /\ stepTrack = [s \in StepIds |-> IF s \in {"s1", "s2"} THEN 0 ELSE NoPos]
     /\ stepCol = [s \in StepIds |-> IF s = "s1" THEN 0 ELSE IF s = "s2" THEN 1 ELSE NoPos]
     /\ lines = {"e1"}
@@ -32,8 +47,12 @@ Init ==
     /\ lineTo = [e \in LineIds |-> IF e = "e1" THEN "s2" ELSE None]
     /\ lineHasVia = [e \in LineIds |-> FALSE]
 
+SpanFree(l, endL, t, c, ignore) ==
+    ~\E u \in steps \ ignore :
+        stepCol[u] = c /\ IntervalOverlaps(l, endL, t, stepLane[u], stepEndLane[u], stepTrack[u])
+
 SlotFree(l, t, c) ==
-    ~\E s \in steps : stepLane[s] = l /\ stepTrack[s] = t /\ stepCol[s] = c
+    SpanFree(l, None, t, c, {})
 
 \* Pure model of edits::compact_lane_tracks: compresses occupied tracks per lane to 0..k-1
 CompactTracks(nextSteps, nextLane, rawTrack) ==
@@ -45,22 +64,24 @@ CompactTracks(nextSteps, nextLane, rawTrack) ==
             NoPos]
 
 \* Pure model of edits::reconcile_line_vias: keeps manual bends only on rigid endpoint shifts
-RigidEndpointShift(e, nextLane, nextTrack, nextCol) ==
+RigidEndpointShift(e, nextLane, nextEndLane, nextTrack, nextCol) ==
     LET u == lineFrom[e]
         v == lineTo[e]
     IN
     /\ nextLane[u] = stepLane[u]
     /\ nextLane[v] = stepLane[v]
+    /\ nextEndLane[u] = stepEndLane[u]
+    /\ nextEndLane[v] = stepEndLane[v]
     /\ nextTrack[u] + stepTrack[v] = nextTrack[v] + stepTrack[u]
     /\ nextCol[u] + stepCol[v] = nextCol[v] + stepCol[u]
 
-ReconcileVia(keptLines, nextLane, nextTrack, nextCol) ==
+ReconcileVia(keptLines, nextLane, nextEndLane, nextTrack, nextCol) ==
     [e \in LineIds |->
-        IF e \in keptLines /\ lineHasVia[e] /\ RigidEndpointShift(e, nextLane, nextTrack, nextCol)
+        IF e \in keptLines /\ lineHasVia[e] /\ RigidEndpointShift(e, nextLane, nextEndLane, nextTrack, nextCol)
         THEN TRUE
         ELSE FALSE]
 
-\* edits::place_step - places a new step only into an unoccupied grid slot, with disjoint ID
+\* edits::place_step - places a new single-lane step only into an unoccupied grid slot
 PlaceStep(s, l, t, c) ==
     /\ s \in StepIds \ (steps \cup lines)
     /\ l \in lanes
@@ -69,93 +90,129 @@ PlaceStep(s, l, t, c) ==
     /\ SlotFree(l, t, c)
     /\ LET nextSteps == steps \cup {s}
            nextLane == [stepLane EXCEPT ![s] = l]
+           nextEnd == [stepEndLane EXCEPT ![s] = None]
            rawTrack == [stepTrack EXCEPT ![s] = t]
            nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
            nextCol == [stepCol EXCEPT ![s] = c]
        IN
        /\ steps' = nextSteps
        /\ stepLane' = nextLane
+       /\ stepEndLane' = nextEnd
        /\ stepTrack' = nextTrack
        /\ stepCol' = nextCol
-       /\ lineHasVia' = ReconcileVia(lines, nextLane, nextTrack, nextCol)
+       /\ lineHasVia' = ReconcileVia(lines, nextLane, nextEnd, nextTrack, nextCol)
        /\ UNCHANGED <<lanes, lines, lineFrom, lineTo>>
 
-\* edits::place_step_in_new_track - opens insert_track inside lane (when tracks fit in MaxTrack)
+\* edits::place_step_in_new_track - opens insert_track inside lane (when tracks fit and no span conflict)
 PlaceStepInNewTrack(s, l, t, c) ==
     /\ s \in StepIds \ (steps \cup lines)
     /\ l \in lanes
     /\ t \in Tracks
     /\ c \in Cols
     /\ \A u \in steps : (stepLane[u] = l /\ stepTrack[u] >= t) => stepTrack[u] < MaxTrack
-    /\ LET nextSteps == steps \cup {s}
-           nextLane == [stepLane EXCEPT ![s] = l]
-           rawTrack == [u \in StepIds |->
-               IF u = s THEN t
-               ELSE IF u \in steps /\ stepLane[u] = l /\ stepTrack[u] >= t THEN stepTrack[u] + 1
+    /\ LET shiftedTrack == [u \in StepIds |->
+               IF u \in steps /\ stepLane[u] = l /\ stepTrack[u] >= t THEN stepTrack[u] + 1
                ELSE stepTrack[u]]
-           nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
-           nextCol == [stepCol EXCEPT ![s] = c]
        IN
-       /\ steps' = nextSteps
-       /\ stepLane' = nextLane
-       /\ stepTrack' = nextTrack
-       /\ stepCol' = nextCol
-       /\ lineHasVia' = ReconcileVia(lines, nextLane, nextTrack, nextCol)
-       /\ UNCHANGED <<lanes, lines, lineFrom, lineTo>>
+       /\ ~\E u \in steps :
+              stepCol[u] = c /\ IntervalOverlaps(l, None, t, stepLane[u], stepEndLane[u], shiftedTrack[u])
+       /\ LET nextSteps == steps \cup {s}
+              nextLane == [stepLane EXCEPT ![s] = l]
+              nextEnd == [stepEndLane EXCEPT ![s] = None]
+              rawTrack == [shiftedTrack EXCEPT ![s] = t]
+              nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
+              nextCol == [stepCol EXCEPT ![s] = c]
+          IN
+          /\ steps' = nextSteps
+          /\ stepLane' = nextLane
+          /\ stepEndLane' = nextEnd
+          /\ stepTrack' = nextTrack
+          /\ stepCol' = nextCol
+          /\ lineHasVia' = ReconcileVia(lines, nextLane, nextEnd, nextTrack, nextCol)
+          /\ UNCHANGED <<lanes, lines, lineFrom, lineTo>>
 
-\* edits::move_step_to_slot - moves to an empty slot or swaps with the occupying step
+\* edits::set_step_end_lane - expands or collapses a step's downward contiguous lane span
+SetStepEndLane(s, endL) ==
+    /\ s \in steps
+    /\ endL \in lanes \cup {None}
+    /\ stepEndLane[s] /= endL
+    /\ (endL /= None => LaneRank(endL) > LaneRank(stepLane[s]))
+    /\ SpanFree(stepLane[s], endL, stepTrack[s], stepCol[s], {s})
+    /\ LET nextEnd == [stepEndLane EXCEPT ![s] = endL] IN
+       /\ stepEndLane' = nextEnd
+       /\ lineHasVia' = ReconcileVia(lines, stepLane, nextEnd, stepTrack, stepCol)
+       /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+
+\* edits::move_step_to_slot - moves (preserving or clamping span) or swaps two single-lane steps
 MoveOrSwapStep(s, l, t, c) ==
     /\ s \in steps
     /\ l \in lanes
     /\ t \in Tracks
     /\ c \in Cols
     /\ (stepLane[s] /= l \/ stepTrack[s] /= t \/ stepCol[s] /= c)
-    /\ LET nextLane ==
-               IF SlotFree(l, t, c) THEN
-                   [stepLane EXCEPT ![s] = l]
-               ELSE
-                   LET other == CHOOSE u \in steps : stepLane[u] = l /\ stepTrack[u] = t /\ stepCol[u] = c IN
-                   [stepLane EXCEPT ![s] = l, ![other] = stepLane[s]]
-           rawTrack ==
-               IF SlotFree(l, t, c) THEN
-                   [stepTrack EXCEPT ![s] = t]
-               ELSE
-                   LET other == CHOOSE u \in steps : stepLane[u] = l /\ stepTrack[u] = t /\ stepCol[u] = c IN
-                   [stepTrack EXCEPT ![s] = t, ![other] = stepTrack[s]]
-           nextCol ==
-               IF SlotFree(l, t, c) THEN
-                   [stepCol EXCEPT ![s] = c]
-               ELSE
-                   LET other == CHOOSE u \in steps : stepLane[u] = l /\ stepTrack[u] = t /\ stepCol[u] = c IN
-                   [stepCol EXCEPT ![s] = c, ![other] = stepCol[s]]
-           nextTrack == CompactTracks(steps, nextLane, rawTrack)
+    /\ LET exactSingleOcc == {u \in steps \ {s} :
+               stepLane[u] = l /\ stepTrack[u] = t /\ stepCol[u] = c /\ stepEndLane[u] = None}
+           isSwap == stepEndLane[s] = None /\ exactSingleOcc /= {}
+           targetEnd == IF stepEndLane[s] /= None /\ l = "l1" /\ "l2" \in lanes THEN "l2" ELSE None
        IN
-       /\ stepLane' = nextLane
-       /\ stepTrack' = nextTrack
-       /\ stepCol' = nextCol
-       /\ lineHasVia' = ReconcileVia(lines, nextLane, nextTrack, nextCol)
-       /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo>>
+       /\ (isSwap \/ SpanFree(l, targetEnd, t, c, {s}))
+       /\ LET nextLane ==
+                  IF ~isSwap THEN
+                      [stepLane EXCEPT ![s] = l]
+                  ELSE
+                      LET other == CHOOSE u \in exactSingleOcc : TRUE IN
+                      [stepLane EXCEPT ![s] = l, ![other] = stepLane[s]]
+              nextEnd ==
+                  IF ~isSwap THEN
+                      [stepEndLane EXCEPT ![s] = targetEnd]
+                  ELSE
+                      stepEndLane
+              rawTrack ==
+                  IF ~isSwap THEN
+                      [stepTrack EXCEPT ![s] = t]
+                  ELSE
+                      LET other == CHOOSE u \in exactSingleOcc : TRUE IN
+                      [stepTrack EXCEPT ![s] = t, ![other] = stepTrack[s]]
+              nextCol ==
+                  IF ~isSwap THEN
+                      [stepCol EXCEPT ![s] = c]
+                  ELSE
+                      LET other == CHOOSE u \in exactSingleOcc : TRUE IN
+                      [stepCol EXCEPT ![s] = c, ![other] = stepCol[s]]
+              nextTrack == CompactTracks(steps, nextLane, rawTrack)
+          IN
+          /\ stepLane' = nextLane
+          /\ stepEndLane' = nextEnd
+          /\ stepTrack' = nextTrack
+          /\ stepCol' = nextCol
+          /\ lineHasVia' = ReconcileVia(lines, nextLane, nextEnd, nextTrack, nextCol)
+          /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo>>
 
-\* edits::move_step_to_new_track - opens insert_track for other steps in lane, places s, compacts
+\* edits::move_step_to_new_track - opens insert_track for other steps in lane, places s (single-lane), compacts
 MoveStepToNewTrack(s, l, t, c) ==
     /\ s \in steps
     /\ l \in lanes
     /\ t \in Tracks
     /\ c \in Cols
     /\ \A u \in steps : (u /= s /\ stepLane[u] = l /\ stepTrack[u] >= t) => stepTrack[u] < MaxTrack
-    /\ LET nextLane == [stepLane EXCEPT ![s] = l]
-           rawTrack == [u \in StepIds |->
-               IF u = s THEN t
-               ELSE IF u \in steps /\ stepLane[u] = l /\ stepTrack[u] >= t THEN stepTrack[u] + 1
+    /\ LET shiftedTrack == [u \in StepIds |->
+               IF u /= s /\ u \in steps /\ stepLane[u] = l /\ stepTrack[u] >= t THEN stepTrack[u] + 1
                ELSE stepTrack[u]]
-           nextTrack == CompactTracks(steps, nextLane, rawTrack)
-           nextCol == [stepCol EXCEPT ![s] = c]
        IN
-       /\ stepLane' = nextLane
-       /\ stepTrack' = nextTrack
-       /\ stepCol' = nextCol
-       /\ lineHasVia' = ReconcileVia(lines, nextLane, nextTrack, nextCol)
-       /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo>>
+       /\ ~\E u \in steps \ {s} :
+              stepCol[u] = c /\ IntervalOverlaps(l, None, t, stepLane[u], stepEndLane[u], shiftedTrack[u])
+       /\ LET nextLane == [stepLane EXCEPT ![s] = l]
+              nextEnd == [stepEndLane EXCEPT ![s] = None]
+              rawTrack == [shiftedTrack EXCEPT ![s] = t]
+              nextTrack == CompactTracks(steps, nextLane, rawTrack)
+              nextCol == [stepCol EXCEPT ![s] = c]
+          IN
+          /\ stepLane' = nextLane
+          /\ stepEndLane' = nextEnd
+          /\ stepTrack' = nextTrack
+          /\ stepCol' = nextCol
+          /\ lineHasVia' = ReconcileVia(lines, nextLane, nextEnd, nextTrack, nextCol)
+          /\ UNCHANGED <<lanes, steps, lines, lineFrom, lineTo>>
 
 \* edits::insert_column - shifts all steps at col >= c right by 1 (guarded against MaxCol overflow)
 InsertColumn(c) ==
@@ -165,8 +222,8 @@ InsertColumn(c) ==
                IF s \in steps /\ stepCol[s] >= c THEN stepCol[s] + 1 ELSE stepCol[s]]
        IN
        /\ stepCol' = nextCol
-       /\ lineHasVia' = ReconcileVia(lines, stepLane, stepTrack, nextCol)
-       /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, lines, lineFrom, lineTo>>
+       /\ lineHasVia' = ReconcileVia(lines, stepLane, stepEndLane, stepTrack, nextCol)
+       /\ UNCHANGED <<lanes, steps, stepLane, stepEndLane, stepTrack, lines, lineFrom, lineTo>>
 
 \* edits::delete_column - removes steps in col c (and attached lines), shifts > c left, compacts tracks
 DeleteColumn(c) ==
@@ -176,6 +233,7 @@ DeleteColumn(c) ==
            goneLines == {e \in lines : lineFrom[e] \in goneSteps \/ lineTo[e] \in goneSteps}
            keptLines == lines \ goneLines
            nextLane == [s \in StepIds |-> IF s \in goneSteps THEN None ELSE stepLane[s]]
+           nextEnd == [s \in StepIds |-> IF s \in goneSteps THEN None ELSE stepEndLane[s]]
            nextTrack == CompactTracks(nextSteps, nextLane, stepTrack)
            nextCol == [s \in StepIds |->
                IF s \in goneSteps THEN NoPos
@@ -184,12 +242,13 @@ DeleteColumn(c) ==
        IN
        /\ steps' = nextSteps
        /\ stepLane' = nextLane
+       /\ stepEndLane' = nextEnd
        /\ stepTrack' = nextTrack
        /\ stepCol' = nextCol
        /\ lines' = keptLines
        /\ lineFrom' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineFrom[e]]
        /\ lineTo' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineTo[e]]
-       /\ lineHasVia' = ReconcileVia(keptLines, nextLane, nextTrack, nextCol)
+       /\ lineHasVia' = ReconcileVia(keptLines, nextLane, nextEnd, nextTrack, nextCol)
        /\ UNCHANGED <<lanes>>
 
 \* edits::add_line - guards u /= v, disjoint ID from steps, and no duplicate directed (u, v)
@@ -202,7 +261,7 @@ AddLine(e, u, v) ==
     /\ lineFrom' = [lineFrom EXCEPT ![e] = u]
     /\ lineTo' = [lineTo EXCEPT ![e] = v]
     /\ lineHasVia' = [lineHasVia EXCEPT ![e] = FALSE]
-    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol>>
+    /\ UNCHANGED <<lanes, steps, stepLane, stepEndLane, stepTrack, stepCol>>
 
 \* edits::reconnect_line - guards u /= v, no duplicate directed (u, v), and clears manual bends
 ReconnectLine(e, u, v) ==
@@ -213,21 +272,21 @@ ReconnectLine(e, u, v) ==
     /\ lineFrom' = [lineFrom EXCEPT ![e] = u]
     /\ lineTo' = [lineTo EXCEPT ![e] = v]
     /\ lineHasVia' = [lineHasVia EXCEPT ![e] = FALSE]
-    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines>>
+    /\ UNCHANGED <<lanes, steps, stepLane, stepEndLane, stepTrack, stepCol, lines>>
 
 \* edits::set_line_via - records user-adjusted manual bends on an existing line
 SetLineVia(e) ==
     /\ e \in lines
     /\ ~lineHasVia[e]
     /\ lineHasVia' = [lineHasVia EXCEPT ![e] = TRUE]
-    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+    /\ UNCHANGED <<lanes, steps, stepLane, stepEndLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
 
 \* edits::reset_line_via / reset_line_routing - clears manual bends on an existing line
 ResetLineVia(e) ==
     /\ e \in lines
     /\ lineHasVia[e]
     /\ lineHasVia' = [lineHasVia EXCEPT ![e] = FALSE]
-    /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+    /\ UNCHANGED <<lanes, steps, stepLane, stepEndLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
 
 \* edits::remove_items on a step - cascades to attached lines and compacts lane tracks
 RemoveStep(s) ==
@@ -236,50 +295,65 @@ RemoveStep(s) ==
            removedLines == {e \in lines : lineFrom[e] = s \/ lineTo[e] = s}
            keptLines == lines \ removedLines
            nextLane == [stepLane EXCEPT ![s] = None]
+           nextEnd == [stepEndLane EXCEPT ![s] = None]
            nextTrack == CompactTracks(nextSteps, nextLane, stepTrack)
            nextCol == [stepCol EXCEPT ![s] = NoPos]
        IN
        /\ steps' = nextSteps
        /\ stepLane' = nextLane
+       /\ stepEndLane' = nextEnd
        /\ stepTrack' = nextTrack
        /\ stepCol' = nextCol
        /\ lines' = keptLines
        /\ lineFrom' = [e \in LineIds |-> IF e \in removedLines THEN None ELSE lineFrom[e]]
        /\ lineTo' = [e \in LineIds |-> IF e \in removedLines THEN None ELSE lineTo[e]]
-       /\ lineHasVia' = ReconcileVia(keptLines, nextLane, nextTrack, nextCol)
+       /\ lineHasVia' = ReconcileVia(keptLines, nextLane, nextEnd, nextTrack, nextCol)
        /\ UNCHANGED <<lanes>>
 
 \* edits::add_lane
 AddLane(l) ==
     /\ l \in LaneIds \ lanes
     /\ lanes' = lanes \cup {l}
-    /\ UNCHANGED <<steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo, lineHasVia>>
+    /\ UNCHANGED <<steps, stepLane, stepEndLane, stepTrack, stepCol, lines, lineFrom, lineTo, lineHasVia>>
 
-\* edits::remove_lane - guarded by Cardinality(lanes) > 1, cascades to lane steps and lines
+\* edits::remove_lane - deletes single-lane steps in l; shrinks multi-lane steps spanning l
 RemoveLane(l) ==
     /\ l \in lanes
     /\ Cardinality(lanes) > 1
-    /\ LET goneSteps == {s \in steps : stepLane[s] = l}
+    /\ LET goneSteps == {s \in steps : stepLane[s] = l /\ stepEndLane[s] = None}
            nextSteps == steps \ goneSteps
            goneLines == {e \in lines : lineFrom[e] \in goneSteps \/ lineTo[e] \in goneSteps}
            keptLines == lines \ goneLines
-           nextLane == [s \in StepIds |-> IF s \in goneSteps THEN None ELSE stepLane[s]]
-           nextTrack == CompactTracks(nextSteps, nextLane, stepTrack)
+           nextLane == [s \in StepIds |->
+               IF s \in goneSteps THEN None
+               ELSE IF s \in steps /\ stepLane[s] = l /\ stepEndLane[s] /= None THEN stepEndLane[s]
+               ELSE stepLane[s]]
+           nextEnd == [s \in StepIds |->
+               IF s \in goneSteps THEN None
+               ELSE IF s \in steps /\ (stepLane[s] = l \/ stepEndLane[s] = l) THEN None
+               ELSE stepEndLane[s]]
+           rawTrack == [s \in StepIds |->
+               IF s \in goneSteps THEN NoPos
+               ELSE IF s \in steps /\ stepLane[s] = l /\ stepEndLane[s] /= None THEN 0
+               ELSE stepTrack[s]]
+           nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
            nextCol == [s \in StepIds |-> IF s \in goneSteps THEN NoPos ELSE stepCol[s]]
        IN
        /\ lanes' = lanes \ {l}
        /\ steps' = nextSteps
        /\ stepLane' = nextLane
+       /\ stepEndLane' = nextEnd
        /\ stepTrack' = nextTrack
        /\ stepCol' = nextCol
        /\ lines' = keptLines
        /\ lineFrom' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineFrom[e]]
        /\ lineTo' = [e \in LineIds |-> IF e \in goneLines THEN None ELSE lineTo[e]]
-       /\ lineHasVia' = ReconcileVia(keptLines, nextLane, nextTrack, nextCol)
+       /\ lineHasVia' = ReconcileVia(keptLines, nextLane, nextEnd, nextTrack, nextCol)
 
 Next ==
     \/ \E s \in StepIds, l \in LaneIds, t \in Tracks, c \in Cols : PlaceStep(s, l, t, c)
     \/ \E s \in StepIds, l \in LaneIds, t \in Tracks, c \in Cols : PlaceStepInNewTrack(s, l, t, c)
+    \/ \E s \in StepIds, endL \in LaneIds \cup {None} : SetStepEndLane(s, endL)
     \/ \E s \in StepIds, l \in LaneIds, t \in Tracks, c \in Cols : MoveOrSwapStep(s, l, t, c)
     \/ \E s \in StepIds, l \in LaneIds, t \in Tracks, c \in Cols : MoveStepToNewTrack(s, l, t, c)
     \/ \E c \in Cols : InsertColumn(c)
@@ -301,6 +375,7 @@ TypeOK ==
     /\ steps \subseteq StepIds
     /\ lines \subseteq LineIds
     /\ stepLane \in [StepIds -> LaneIds \cup {None}]
+    /\ stepEndLane \in [StepIds -> LaneIds \cup {None}]
     /\ stepTrack \in [StepIds -> Tracks \cup {NoPos}]
     /\ stepCol \in [StepIds -> Cols \cup {NoPos}]
     /\ lineFrom \in [LineIds -> StepIds \cup {None}]
@@ -316,9 +391,21 @@ DisjointStepLineIds ==
 ValidStepLanes ==
     \A s \in steps : stepLane[s] \in lanes /\ stepTrack[s] \in Tracks /\ stepCol[s] \in Cols
 
+ValidStepEndLanes ==
+    /\ \A s \in StepIds \ steps : stepEndLane[s] = None
+    /\ \A s \in steps :
+           stepEndLane[s] /= None =>
+               (stepEndLane[s] \in lanes /\ LaneRank(stepEndLane[s]) > LaneRank(stepLane[s]))
+
 UniqueOccupiedSlot ==
     \A s1, s2 \in steps :
         s1 /= s2 => ~(stepLane[s1] = stepLane[s2] /\ stepTrack[s1] = stepTrack[s2] /\ stepCol[s1] = stepCol[s2])
+
+NoCrossLaneColumnCollision ==
+    \A s1, s2 \in steps :
+        (s1 /= s2 /\ stepCol[s1] = stepCol[s2]) =>
+            ~IntervalOverlaps(stepLane[s1], stepEndLane[s1], stepTrack[s1],
+                              stepLane[s2], stepEndLane[s2], stepTrack[s2])
 
 CompactLaneTracks ==
     \A s \in steps :

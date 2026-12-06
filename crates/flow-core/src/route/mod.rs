@@ -3,6 +3,8 @@
 
 mod astar;
 
+pub(crate) use self::astar::AstarScratch;
+
 use crate::metrics::RouteMetrics;
 use crate::model::{Point, Rect, Side};
 
@@ -200,7 +202,31 @@ pub fn route_orthogonal_avoiding_with_metrics(
     to_side: Side,
     obstacles: &[Rect],
     occupied: &[OccupiedSegment],
+    metrics: Option<&mut RouteMetrics>,
+) -> Vec<Point> {
+    let mut scratch = AstarScratch::default();
+    route_orthogonal_avoiding_with_scratch(
+        start,
+        from_side,
+        end,
+        to_side,
+        obstacles,
+        occupied,
+        metrics,
+        &mut scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn route_orthogonal_avoiding_with_scratch(
+    start: Point,
+    from_side: Side,
+    end: Point,
+    to_side: Side,
+    obstacles: &[Rect],
+    occupied: &[OccupiedSegment],
     mut metrics: Option<&mut RouteMetrics>,
+    scratch: &mut AstarScratch,
 ) -> Vec<Point> {
     // Fast path: if the simple orthogonal path hits no obstacles, stays in bounds,
     // and shares no track with earlier lines, keep its clean minimal geometry.
@@ -217,23 +243,22 @@ pub fn route_orthogonal_avoiding_with_metrics(
     let stub_a = Point::new(start.x + dir_a.x * STUB, start.y + dir_a.y * STUB);
     let stub_b = Point::new(end.x + dir_b.x * STUB, end.y + dir_b.y * STUB);
 
-    let (xs, ys) = astar::build_channel_grid(start, stub_a, end, stub_b, obstacles, occupied);
-    let Some(start_ix) = astar::nearest_index(&xs, stub_a.x) else {
+    astar::build_channel_grid_into(start, stub_a, end, stub_b, obstacles, occupied, scratch);
+    let Some(start_ix) = astar::nearest_index(&scratch.xs, stub_a.x) else {
         return simple;
     };
-    let Some(start_iy) = astar::nearest_index(&ys, stub_a.y) else {
+    let Some(start_iy) = astar::nearest_index(&scratch.ys, stub_a.y) else {
         return simple;
     };
-    let Some(goal_ix) = astar::nearest_index(&xs, stub_b.x) else {
+    let Some(goal_ix) = astar::nearest_index(&scratch.xs, stub_b.x) else {
         return simple;
     };
-    let Some(goal_iy) = astar::nearest_index(&ys, stub_b.y) else {
+    let Some(goal_iy) = astar::nearest_index(&scratch.ys, stub_b.y) else {
         return simple;
     };
 
     let Some(channel_pts) = astar::astar_channel_search(
-        &xs,
-        &ys,
+        scratch,
         start,
         end,
         (start_ix, start_iy),

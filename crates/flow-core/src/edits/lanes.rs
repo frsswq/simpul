@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{new_id, reconcile_line_vias, remove_items};
+use super::{new_id, normalize_spans_for_lanes, reconcile_line_vias, remove_items};
 use crate::geometry::frame_of;
 use crate::model::{Flow, Lane, LayoutSpacing, Step, TextStyle};
 use crate::template::template_for;
@@ -26,9 +26,8 @@ pub fn lane_at(flow: &Flow, y: f64) -> Option<&Lane> {
     flow.lanes.iter().find(|lane| lane.id == chosen.id)
 }
 
-/// Compact empty tracks inside every swimlane so track indices per lane form `0..k`
-/// without gaps while preserving top-to-bottom order and slot uniqueness.
-pub fn compact_lane_tracks(steps: &mut [Step]) {
+/// Compact empty tracks inside every swimlane and return the per-lane `old_track -> new_track` map.
+fn compact_lane_tracks_inner(steps: &mut [Step]) -> HashMap<String, HashMap<u16, u16>> {
     let mut tracks_by_lane: HashMap<String, Vec<u16>> = HashMap::new();
     for step in steps.iter() {
         let entry = tracks_by_lane.entry(step.lane.clone()).or_default();
@@ -55,6 +54,33 @@ pub fn compact_lane_tracks(steps: &mut [Step]) {
             step.track = new_track;
         }
     }
+    remaps
+}
+
+/// Compact empty tracks inside every swimlane so track indices per lane form `0..k`
+/// without gaps while preserving top-to-bottom order and slot uniqueness.
+pub fn compact_lane_tracks(steps: &mut [Step]) {
+    let _ = compact_lane_tracks_inner(steps);
+}
+
+/// Compact empty tracks inside every swimlane and remap per-row spacing overrides to match.
+pub(crate) fn compact_lane_tracks_with_spacing(steps: &mut [Step], spacing: &mut LayoutSpacing) {
+    let remaps = compact_lane_tracks_inner(steps);
+    spacing.remap_row_gaps(&remaps);
+}
+
+/// Prune `spacing.row_gaps` so every entry references an existing lane in `lanes` and a track
+/// index within `0..=max_track` for that lane (`0` for empty lanes).
+pub(crate) fn prune_spacing_for_flow(lanes: &[Lane], steps: &[Step], spacing: &mut LayoutSpacing) {
+    let valid_lanes: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
+    let mut max_tracks: HashMap<&str, u16> = HashMap::new();
+    for step in steps {
+        let entry = max_tracks.entry(step.lane.as_str()).or_insert(0);
+        if step.track > *entry {
+            *entry = step.track;
+        }
+    }
+    spacing.prune_row_gaps(&valid_lanes, &max_tracks);
 }
 
 /// Update lanes (order, names, additions, removals) while preserving `AtLeastOneLane`,
@@ -82,8 +108,45 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
     let mut steps: Vec<Step> = Vec::with_capacity(flow.steps.len());
     for step in &flow.steps {
         let mut next_step = step.clone();
-        if !known.contains(step.lane.as_str()) {
+        if let Some((start_idx, end_idx)) = step.spanned_lane_range(&flow.lanes)
+            && end_idx > start_idx
+        {
+            // Keep the surviving sub-span of lanes from the original contiguous span.
+            let surviving: Vec<&str> = flow.lanes[start_idx..=end_idx]
+                .iter()
+                .map(|l| l.id.as_str())
+                .filter(|id| known.contains(id))
+                .collect();
+            if let (Some(&first), Some(&last)) = (surviving.first(), surviving.last()) {
+                if first != next_step.lane {
+                    first.clone_into(&mut next_step.lane);
+                    let mut track = 0u16;
+                    while occupied.contains(&(next_step.lane.clone(), track, next_step.col)) {
+                        let Some(next_track) = track.checked_add(1) else {
+                            return flow.clone();
+                        };
+                        track = next_track;
+                    }
+                    next_step.track = track;
+                    occupied.insert((next_step.lane.clone(), track, next_step.col));
+                }
+                next_step.end_lane = (last != first).then(|| last.to_owned());
+            } else {
+                next_step.lane.clone_from(&fallback);
+                next_step.end_lane = None;
+                let mut track = next_step.track;
+                while occupied.contains(&(fallback.clone(), track, next_step.col)) {
+                    let Some(next_track) = track.checked_add(1) else {
+                        return flow.clone();
+                    };
+                    track = next_track;
+                }
+                next_step.track = track;
+                occupied.insert((fallback.clone(), track, next_step.col));
+            }
+        } else if !known.contains(step.lane.as_str()) {
             next_step.lane.clone_from(&fallback);
+            next_step.end_lane = None;
             let mut track = next_step.track;
             while occupied.contains(&(fallback.clone(), track, next_step.col)) {
                 let Some(next_track) = track.checked_add(1) else {
@@ -97,11 +160,11 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
         steps.push(next_step);
     }
 
-    compact_lane_tracks(&mut steps);
-
     let mut spacing = flow.spacing.clone();
     let kept_lane_ids: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
     spacing.prune_lanes(&kept_lane_ids);
+    compact_lane_tracks_with_spacing(&mut steps, &mut spacing);
+    normalize_spans_for_lanes(&lanes, &mut steps);
 
     let mut out = Flow {
         id: flow.id.clone(),
@@ -185,7 +248,9 @@ pub fn reorder_lane(flow: &Flow, id: &str, target_index: usize) -> Flow {
     set_lanes(flow, lanes)
 }
 
-/// Remove a lane along with its steps and connected lines.
+/// Remove a lane along with its single-lane steps and connected lines.
+///
+/// Multi-lane steps spanning the removed lane shrink cleanly to their remaining lanes.
 pub fn remove_lane(flow: &Flow, id: &str) -> Flow {
     if flow.lanes.len() <= 1 {
         return flow.clone();
@@ -193,7 +258,7 @@ pub fn remove_lane(flow: &Flow, id: &str) -> Flow {
     let gone: HashSet<String> = flow
         .steps
         .iter()
-        .filter(|step| step.lane == id)
+        .filter(|step| step.lane == id && step.end_lane.is_none())
         .map(|step| step.id.clone())
         .collect();
     let pruned = remove_items(flow, &gone);

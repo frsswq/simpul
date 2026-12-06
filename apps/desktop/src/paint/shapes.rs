@@ -19,7 +19,7 @@ use super::{
 use crate::camera::Camera;
 use crate::canvas_geom::{
     AutoConnectGeometry, autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane,
-    is_side_occupied,
+    is_side_occupied, step_span_handle_rect,
 };
 use crate::theme::{MUTED_FOREGROUND, UI_FONT_FAMILY};
 
@@ -30,6 +30,7 @@ pub(super) struct StepPaintFlags {
     pub editing_document: bool,
     pub is_target: bool,
     pub show_ports: bool,
+    pub show_span_handles: bool,
 }
 
 pub(super) fn paint_step(
@@ -47,6 +48,7 @@ pub(super) fn paint_step(
         editing_document,
         is_target,
         show_ports,
+        show_span_handles,
     } = flags;
     let stroke_w = if selected { STROKE + 0.5 } else { STROKE };
     let border_color = if selected {
@@ -192,6 +194,22 @@ pub(super) fn paint_step(
             window.paint_quad(quad(
                 Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
                 Corners::all(r),
+                color_paper(),
+                Edges::all(px(1.5)),
+                color_accent(),
+                BorderStyle::Solid,
+            ));
+        }
+    }
+
+    // Top and bottom vertical lane-span drag handles when a single non-terminal step is selected
+    if show_span_handles && !editing {
+        for bottom in [false, true] {
+            let grip = step_span_handle_rect(rect, bottom, camera.zoom);
+            let gb = rect_to_screen(viewport, camera, grip);
+            window.paint_quad(quad(
+                gb,
+                Corners::all(px(3.5)),
                 color_paper(),
                 Edges::all(px(1.5)),
                 color_accent(),

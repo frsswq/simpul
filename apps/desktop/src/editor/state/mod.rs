@@ -133,6 +133,14 @@ pub(super) enum EditorMode {
         is_lane_bottom: bool,
         moved: bool,
     },
+    /// Dragging a step's top or bottom vertical span grip to stretch/shrink across contiguous lanes.
+    ResizingStepSpan {
+        step_id: String,
+        dragging_bottom: bool,
+        start_lane: String,
+        end_lane: Option<String>,
+        moved: bool,
+    },
     DraggingMinimap,
     /// Dragging the status-bar zoom slider thumb to set viewport zoom smoothly.
     DraggingZoomSlider {
@@ -249,6 +257,18 @@ impl EditorMode {
             }
             Self::ResizingRowGap { lane_id, .. } | Self::ReorderingLane { lane_id, .. } => {
                 valid_lanes.contains(lane_id.as_str())
+            }
+            Self::ResizingStepSpan {
+                step_id,
+                start_lane,
+                end_lane,
+                ..
+            } => {
+                valid_steps.contains(step_id.as_str())
+                    && valid_lanes.contains(start_lane.as_str())
+                    && end_lane
+                        .as_deref()
+                        .is_none_or(|el| valid_lanes.contains(el))
             }
             Self::DraggingPaletteShape { target, .. } => {
                 if target
@@ -508,6 +528,23 @@ pub(super) fn check_editor_invariants(
             if !valid_lanes.contains(lane_id.as_str()) {
                 return Err(format!(
                     "ModeTargetExistsInFlow violated: resized row gap lane \"{lane_id}\" missing from flow"
+                ));
+            }
+        }
+        EditorMode::ResizingStepSpan {
+            step_id,
+            start_lane,
+            end_lane,
+            ..
+        } => {
+            if !valid_steps.contains(step_id.as_str())
+                || !valid_lanes.contains(start_lane.as_str())
+                || end_lane
+                    .as_deref()
+                    .is_some_and(|el| !valid_lanes.contains(el))
+            {
+                return Err(format!(
+                    "ModeTargetExistsInFlow violated: resized step span \"{step_id}\" references missing step or lane"
                 ));
             }
         }

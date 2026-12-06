@@ -15,7 +15,7 @@ use super::super::state::{EditorMode, HoveredGap, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
     hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
-    is_side_occupied,
+    hit_step_span_handle, is_side_occupied,
 };
 use crate::paint::minimap_bounds;
 
@@ -53,6 +53,10 @@ pub(in crate::editor) enum CanvasHit {
     ConnectionPoint {
         step_id: String,
         side: Side,
+    },
+    StepSpanHandle {
+        step_id: String,
+        bottom: bool,
     },
     StepDocument(String),
     Step(String),
@@ -93,7 +97,7 @@ impl CanvasHit {
             | Self::HeaderLogo => CursorStyle::PointingHand,
             Self::HeaderTitle | Self::HeaderCode | Self::StepDocument(_) => CursorStyle::IBeam,
             Self::PageBreak(_) | Self::ColumnGap { .. } => CursorStyle::ResizeLeftRight,
-            Self::RowGap { .. } => CursorStyle::ResizeUpDown,
+            Self::RowGap { .. } | Self::StepSpanHandle { .. } => CursorStyle::ResizeUpDown,
             Self::LineSegmentHandle { horizontal, .. } => {
                 if *horizontal {
                     CursorStyle::ResizeUpDown
@@ -126,7 +130,9 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
         EditorMode::DraggingPageBreak { .. }
         | EditorMode::DraggingZoomSlider { .. }
         | EditorMode::ResizingColumnGap { .. } => Some(CursorStyle::ResizeLeftRight),
-        EditorMode::ResizingRowGap { .. } => Some(CursorStyle::ResizeUpDown),
+        EditorMode::ResizingRowGap { .. } | EditorMode::ResizingStepSpan { .. } => {
+            Some(CursorStyle::ResizeUpDown)
+        }
         EditorMode::DraggingLineSegment { horizontal, .. } => Some(if *horizontal {
             CursorStyle::ResizeUpDown
         } else {
@@ -235,6 +241,21 @@ impl FlowchartEditor {
                     horizontal,
                 };
             }
+        }
+
+        // 3b. Top/bottom vertical lane-span resize handles on a single selected non-terminal step.
+        if flow.lanes.len() >= 2
+            && self.selection.len() == 1
+            && let Some(sel_id) = self.selection.iter().next()
+            && let Some(step) = flow.steps.iter().find(|s| s.id == *sel_id)
+            && step.kind.allows_document()
+            && let Some(rect) = layout.step_rect(&step.id)
+            && let Some(bottom) = hit_step_span_handle(rect, world_pt, zoom)
+        {
+            return CanvasHit::StepSpanHandle {
+                step_id: step.id.clone(),
+                bottom,
+            };
         }
 
         // 4. Visible connection points start a new connector.
