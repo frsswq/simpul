@@ -52,8 +52,9 @@ pub use self::sheets::{StartupDocument, StartupOverlay};
 use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftAutosaveState,
-    DraftLibraryState, EditorMode, HeaderSelection, HoverState, HoveredGap, InlineEditTarget,
-    OpenFileState, PageViewMode, SaveFileState, StatusMessage, ToolbarMenu, reconcile_editor_state,
+    DraftLibraryState, EditorMode, HeaderSelection, HoverState, HoveredGap, HoveredPort,
+    InlineEditTarget, OpenFileState, PageViewMode, SaveFileState, StatusMessage, ToolbarMenu,
+    reconcile_editor_state,
 };
 pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
@@ -421,6 +422,12 @@ impl FlowchartEditor {
             .and_then(|chrome| chrome.hovered_gap.clone())
     }
 
+    pub(in crate::editor) fn hovered_port(&self) -> Option<HoveredPort> {
+        self.slots
+            .get(&CHROME_SLOT)
+            .and_then(|chrome| chrome.hovered_port.clone())
+    }
+
     pub(in crate::editor) fn hovered_logo(&self) -> bool {
         self.slots
             .get(&CHROME_SLOT)
@@ -441,34 +448,21 @@ impl FlowchartEditor {
         }
     }
 
-    /// Return `(flow, off_page_connectors, page_break_cols, optional_preview_banner)` for painting.
-    pub(super) fn active_page_info(
-        &self,
-    ) -> (Flow, Vec<OffPageConnector>, Vec<u16>, Option<String>) {
+    /// Return `(flow, off_page_connectors, page_break_cols)` for painting.
+    pub(super) fn active_page_info(&self) -> (Flow, Vec<OffPageConnector>, Vec<u16>) {
         let full = self.flow();
         match self.page_view_mode() {
             PageViewMode::All => (
                 full.clone(),
                 Vec::new(),
                 page_break_columns(full, DEFAULT_MAX_COLS_PER_PAGE),
-                None,
             ),
             PageViewMode::Page(idx) => {
                 let pages = split_flow_pages(full, DEFAULT_MAX_COLS_PER_PAGE);
-                let total = pages.len();
                 if let Some(page) = pages.into_iter().nth(idx) {
-                    let banner = format!(
-                        "Print Preview · Page {} of {total}  (Click to return to All)",
-                        page.page_number
-                    );
-                    (
-                        page.flow,
-                        page.off_page_connectors,
-                        Vec::new(),
-                        Some(banner),
-                    )
+                    (page.flow, page.off_page_connectors, Vec::new())
                 } else {
-                    (full.clone(), Vec::new(), Vec::new(), None)
+                    (full.clone(), Vec::new(), Vec::new())
                 }
             }
         }

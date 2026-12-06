@@ -126,7 +126,7 @@ impl FlowchartEditor {
     pub(super) fn execute_new_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_draft_autosave();
         self.close_popovers();
-        let fresh = Workbook::from_single_flow(new_flow("sop"), Some("Page-1".to_owned()));
+        let fresh = Workbook::from_single_flow(new_flow("sop"), None);
         self.slots.update(&DRAFT_SLOT, |state| {
             state.active_draft_id = None;
         });

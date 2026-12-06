@@ -10,8 +10,8 @@ use flow_core::{
 };
 use gpui::{
     Context, Font, FontFeatures, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TextAlign, TextRun, Window, canvas, div, px, rgb,
+    MouseButton, MouseDownEvent, ParentElement as _, SharedString, Styled as _, TextAlign, TextRun,
+    Window, canvas, div, px, rgb,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::Textarea;
@@ -25,10 +25,7 @@ use super::super::state::{
 };
 use crate::canvas_geom::GridDropTarget;
 use crate::paint::{CanvasPaintState, GapIndicator, LogoImageCache, SlotDropPreview, paint_canvas};
-use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, CARD, RADIUS_SM, RING, SPACE_1, SPACE_2, TYPE_LABEL,
-    shadow_popover,
-};
+use crate::theme::{CARD, RADIUS_SM, RING, SPACE_1, shadow_popover};
 
 /// Per-window bounded GPU texture cache slot stored in `FlowchartEditor::slots`.
 static LOGO_CACHE_SLOT: Slot<LogoImageCache> = Slot::new();
@@ -40,8 +37,7 @@ impl FlowchartEditor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let logo_cache = self.slots.update(&LOGO_CACHE_SLOT, |cache| cache.clone());
-        let (mut live, off_page_connectors, mut page_break_cols, page_banner) =
-            self.active_page_info();
+        let (mut live, off_page_connectors, mut page_break_cols) = self.active_page_info();
         if let EditorMode::DraggingPageBreak {
             original_col,
             target_col,
@@ -184,30 +180,22 @@ impl FlowchartEditor {
         };
         let connection_preview = self.build_connection_preview(&live, layout);
 
-        // Swimlane container highlight on the owning/target lane(s) of selected or dragged shapes.
+        // Swimlane drop-target highlight, shown only while a shape is being dragged.
         let mut active_container_lanes = HashSet::new();
         let mut dragging_over_lane = false;
-        match &self.mode {
-            EditorMode::MovingSteps {
-                target,
-                moved: true,
-                ..
-            }
-            | EditorMode::DraggingPaletteShape {
-                target: Some(target),
-                dragged: true,
-                ..
-            } => {
-                dragging_over_lane = true;
-                active_container_lanes.insert(target.lane_id().to_owned());
-            }
-            _ => {
-                for step in &live.steps {
-                    if selection.contains(&step.id) {
-                        active_container_lanes.insert(step.lane.clone());
-                    }
-                }
-            }
+        if let EditorMode::MovingSteps {
+            target,
+            moved: true,
+            ..
+        }
+        | EditorMode::DraggingPaletteShape {
+            target: Some(target),
+            dragged: true,
+            ..
+        } = &self.mode
+        {
+            dragging_over_lane = true;
+            active_container_lanes.insert(target.lane_id().to_owned());
         }
 
         // Orange horizontal insertion seam while reordering or inserting a swimlane.
@@ -305,6 +293,9 @@ impl FlowchartEditor {
         let show_minimap = self.show_minimap();
         let show_grid = self.show_grid();
         let hovered_logo = self.hovered_logo();
+        let hovered_port = matches!(self.mode, EditorMode::Idle)
+            .then(|| self.hovered_port())
+            .flatten();
         let perf_handle = self.perf_handle();
         let view_entity = cx.entity().downgrade();
         let hover_cursor = self.hover_cursor();
@@ -314,8 +305,18 @@ impl FlowchartEditor {
         } else {
             selection
         };
-        let hovered_step = if is_page_preview { None } else { hovered_step };
-        let hovered_arrow = if is_page_preview { None } else { hovered_arrow };
+        // Hover affordances and resize handles belong to the idle pointer, not to an active drag.
+        let pointer_idle = matches!(self.mode, EditorMode::Idle);
+        let hovered_step = if is_page_preview || !pointer_idle {
+            None
+        } else {
+            hovered_step
+        };
+        let hovered_arrow = if is_page_preview || !pointer_idle {
+            None
+        } else {
+            hovered_arrow
+        };
 
         let inline_overlay = self
             .mode
@@ -377,6 +378,10 @@ impl FlowchartEditor {
                             doc_drop_target: doc_drop_target.as_deref(),
                             gap_indicator: gap_indicator.clone(),
                             hovered_step: hovered_step.as_deref(),
+                            show_span_handles: pointer_idle,
+                            hovered_port: hovered_port
+                                .as_ref()
+                                .map(|p| (p.step_id.as_str(), p.side, p.anchor)),
                             hovered_arrow: hovered_arrow
                                 .as_ref()
                                 .map(|(id, side)| (id.as_str(), *side)),
@@ -399,32 +404,6 @@ impl FlowchartEditor {
                 )
                 .size_full(),
             )
-            .children(page_banner.map(|label| {
-                div()
-                    .id("page-preview-banner")
-                    .absolute()
-                    .top(px(10.0))
-                    .right(px(14.0))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_1))
-                    .rounded(px(RADIUS_SM))
-                    .bg(rgb(ACCENT))
-                    .border_1()
-                    .border_color(rgb(ACCENT_BORDER))
-                    .shadow(shadow_popover())
-                    .cursor_pointer()
-                    .text_size(px(TYPE_LABEL.size))
-                    .line_height(px(TYPE_LABEL.line_height))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(ACCENT_FOREGROUND))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_page_view(PageViewMode::All, cx);
-                    }))
-                    .child(label)
-            }))
             .children(inline_overlay.map(|spec| {
                 let editor_val = self.inline_editor.read(cx).value();
                 let line_h = (spec.font_size * 1.24).max(11.0);

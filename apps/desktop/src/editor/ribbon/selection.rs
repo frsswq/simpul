@@ -1,11 +1,9 @@
 //! Contextual formatting controls for the selected shape, connector, or multi-selection.
 
 use flow_core::{
-    Side, StepKind, expand_step_row_span, has_manual_routing, ordered_flow_rows,
-    reset_line_routing, set_label, shows_number, toggle_step_number, update_step_kind,
-    update_steps_kind,
+    Side, StepKind, has_manual_routing, reset_line_routing, set_label, shows_number,
+    toggle_step_number, update_step_kind, update_steps_kind,
 };
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb, svg,
@@ -215,129 +213,6 @@ impl FlowchartEditor {
                         },
                     )),
             );
-
-            let flow = self.flow();
-            let rows = ordered_flow_rows(flow);
-            if rows.len() >= 2
-                && let Some(start_pos) = rows
-                    .iter()
-                    .position(|(l, t)| l == &step.lane && *t == step.track)
-                && let Some(end_pos) = rows.iter().position(|(l, t)| {
-                    l == step.effective_end_lane() && *t == step.effective_end_track()
-                })
-            {
-                let span_count = end_pos.saturating_sub(start_pos) + 1;
-                let can_shrink = span_count > 1;
-                let can_expand = end_pos + 1 < rows.len();
-                let sid_minus = step_id.clone();
-                let sid_plus = step_id;
-                row = row.child(toolbar_divider()).child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(SPACE_0_5))
-                        .child(
-                            div()
-                                .id("rb-span-minus")
-                                .h(px(RIBBON_CTRL_H))
-                                .px(px(SPACE_1_5))
-                                .rounded(px(RADIUS_SM))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .bg(rgb(CARD))
-                                .when(can_shrink, |s| s.cursor_pointer().hover(|h| h.bg(rgb(HOVER))))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Shrink Vertical Row Span").build(window, cx)
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if can_shrink {
-                                        this.apply_edit_and_sync(
-                                            |f| expand_step_row_span(f, &sid_minus, -1),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(TYPE_RIBBON_ITEM.size))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if can_shrink {
-                                            FOREGROUND
-                                        } else {
-                                            MUTED_FOREGROUND
-                                        }))
-                                        .child("-"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h(px(RIBBON_CTRL_H))
-                                .px(px(SPACE_1_5))
-                                .flex()
-                                .items_center()
-                                .text_size(px(TYPE_RIBBON_ITEM.size))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if span_count > 1 {
-                                    ACCENT_FOREGROUND
-                                } else {
-                                    MUTED_FOREGROUND
-                                }))
-                                .child(if span_count == 1 {
-                                    "1 row".to_owned()
-                                } else {
-                                    format!("{span_count} rows")
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("rb-span-plus")
-                                .h(px(RIBBON_CTRL_H))
-                                .px(px(SPACE_1_5))
-                                .rounded(px(RADIUS_SM))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .bg(rgb(CARD))
-                                .when(can_expand, |s| s.cursor_pointer().hover(|h| h.bg(rgb(HOVER))))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Extend Down 1 Grid Row").build(window, cx)
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if can_expand {
-                                        let before = this.flow().clone();
-                                        this.apply_edit_and_sync(
-                                            |f| expand_step_row_span(f, &sid_plus, 1),
-                                            window,
-                                            cx,
-                                        );
-                                        if this.flow() == &before {
-                                            this.set_status(
-                                                "Cannot extend span: another shape occupies the next lane in this column.",
-                                                false,
-                                                cx,
-                                            );
-                                        }
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(TYPE_RIBBON_ITEM.size))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if can_expand {
-                                            FOREGROUND
-                                        } else {
-                                            MUTED_FOREGROUND
-                                        }))
-                                        .child("+"),
-                                ),
-                        ),
-                );
-            }
         }
         row.into_any_element()
     }

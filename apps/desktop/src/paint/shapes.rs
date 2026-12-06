@@ -1,9 +1,10 @@
 //! Step shape, document overlay, resize handles, ports, and `AutoConnect` painting.
 
 use flow_core::{
-    ComputedLayout, DOCUMENT_FONT_SIZE, DocumentStyle, FONT, Flow, NUMBER_FONT_SIZE, Rect, STROKE,
-    SUBPROCESS_BAR, Side, Step, StepKind, TEXT_SPACING, document_box_rect,
-    document_stack_back_rect, number_box_rect, shows_number, step_connection_ports,
+    ComputedLayout, DOCUMENT_FONT_SIZE, DocumentStyle, FONT, Flow, NUMBER_FONT_SIZE, Point, Rect,
+    STROKE, SUBPROCESS_BAR, Side, Step, StepKind, TEXT_SPACING, anchor_permille_to_frac,
+    document_box_rect, document_stack_back_rect, end_point_step_at, number_box_rect, shows_number,
+    step_connection_ports,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels, TextAlign,
@@ -17,9 +18,20 @@ use super::{
 use crate::camera::Camera;
 use crate::canvas_geom::{
     AutoConnectGeometry, autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane,
-    is_side_occupied, step_span_handle_rect,
+    is_side_occupied, step_span_handle_rects,
 };
 use crate::theme::{MUTED_FOREGROUND, UI_FONT_FAMILY};
+
+/// Which connection points of a step are visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PortDisplay {
+    /// No glue points (the default outside connector drags).
+    Hidden,
+    /// Every glue point, while a connector is being drawn and the step is a possible target.
+    All,
+    /// Only the glue point under the idle pointer.
+    One { side: Side, anchor: Option<u16> },
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StepPaintFlags {
@@ -27,7 +39,7 @@ pub(super) struct StepPaintFlags {
     pub editing: bool,
     pub editing_document: bool,
     pub is_target: bool,
-    pub show_ports: bool,
+    pub ports: PortDisplay,
     pub show_span_handles: bool,
 }
 
@@ -47,7 +59,7 @@ pub(super) fn paint_step(
         editing,
         editing_document,
         is_target,
-        show_ports,
+        ports,
         show_span_handles,
     } = flags;
     let stroke_w = if selected { STROKE + 0.5 } else { STROKE };
@@ -195,15 +207,33 @@ pub(super) fn paint_step(
         }
     }
 
-    // Connection port dots (4 midpoints + per-row ports on multi-row shapes)
-    if show_ports && !editing {
-        for port in step_connection_ports(flow, layout, step) {
-            let sp = to_screen(viewport, camera, port.point);
-            let r = px(4.0);
+    // Connection points: every point during a connector drag, otherwise only the hovered one.
+    if !editing {
+        let points: Vec<Point> = match ports {
+            PortDisplay::Hidden => Vec::new(),
+            PortDisplay::All => step_connection_ports(flow, layout, step)
+                .into_iter()
+                .map(|port| port.point)
+                .collect(),
+            PortDisplay::One { side, anchor } => vec![end_point_step_at(
+                step.kind,
+                rect,
+                side,
+                anchor_permille_to_frac(anchor),
+            )],
+        };
+        let active = matches!(ports, PortDisplay::One { .. });
+        for world in points {
+            let sp = to_screen(viewport, camera, world);
+            let r = px(if active { 4.5 } else { 3.5 });
             window.paint_quad(quad(
                 Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
                 Corners::all(r),
-                color_paper(),
+                if active {
+                    color_accent()
+                } else {
+                    color_paper()
+                },
                 Edges::all(px(1.5)),
                 color_accent(),
                 BorderStyle::Solid,
@@ -211,19 +241,19 @@ pub(super) fn paint_step(
         }
     }
 
-    // Top and bottom vertical lane-span drag handles when a single non-terminal step is selected
+    // Square row-span handles on the four corners of a single selected spannable step.
     if show_span_handles && !editing {
         for bottom in [false, true] {
-            let grip = step_span_handle_rect(rect, bottom, camera.zoom);
-            let gb = rect_to_screen(viewport, camera, grip);
-            window.paint_quad(quad(
-                gb,
-                Corners::all(px(3.5)),
-                color_paper(),
-                Edges::all(px(1.5)),
-                color_accent(),
-                BorderStyle::Solid,
-            ));
+            for grip in step_span_handle_rects(rect, bottom, camera.zoom) {
+                window.paint_quad(quad(
+                    rect_to_screen(viewport, camera, grip),
+                    Corners::all(px(1.0)),
+                    color_paper(),
+                    Edges::all(px(1.0)),
+                    color_accent(),
+                    BorderStyle::Solid,
+                ));
+            }
         }
     }
 }

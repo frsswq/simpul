@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use flow_core::{DraftMeta, FlowClipboard, Point};
+use flow_core::{DraftMeta, FlowClipboard, Point, Side};
 use simpul_kernel::{Effects, Seq, Slot, Token};
 
 /// Static typed slot for per-window UI chrome and panel visibility state.
@@ -69,6 +69,14 @@ pub(in crate::editor) enum HoveredGap {
         track: u16,
         is_lane_bottom: bool,
     },
+}
+
+/// Connection point under the idle pointer. It is the only glue point shown outside a connect drag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::editor) struct HoveredPort {
+    pub step_id: String,
+    pub side: Side,
+    pub anchor: Option<u16>,
 }
 
 /// Entity targeted by the canvas right-click context menu.
@@ -173,6 +181,7 @@ pub(in crate::editor) struct ChromeState {
     pub selected_header: Option<HeaderSelection>,
     pub hovered_gap: Option<HoveredGap>,
     pub hovered_logo: bool,
+    pub hovered_port: Option<HoveredPort>,
     pub status: Option<StatusMessage>,
 }
 

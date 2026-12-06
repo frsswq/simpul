@@ -4,7 +4,7 @@
 use flow_core::{
     DEFAULT_LOGO_SCALE_PCT, DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, LOGO_SCALE_STEP_PCT,
     MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, StepKind, delete_column, insert_column,
-    page_break_columns, reset_page_breaks, set_document, set_document_style, toggle_page_break,
+    page_break_columns, set_document, set_document_style, toggle_page_break,
 };
 use gpui::{
     Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -316,7 +316,6 @@ impl FlowchartEditor {
         let layout = &*cached.layout;
         let nearest_col = nearest_page_break_column(layout, world_pt.x);
         let active_breaks = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
-        let has_custom_breaks = self.flow().page_breaks.is_some();
         let clicked_col: Option<u16> = layout
             .columns
             .iter()
@@ -413,21 +412,7 @@ impl FlowchartEditor {
                 }),
             ));
         }
-        if has_custom_breaks {
-            panel = panel.child(ctx_item(
-                "ctx-empty-reset-pb",
-                "Disable Page Splitting",
-                None,
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.apply_edit_and_sync(reset_page_breaks, window, cx);
-                    this.set_status("Page splitting disabled.", false, cx);
-                }),
-            ));
-        }
-        if nearest_col.is_some() || has_custom_breaks {
+        if nearest_col.is_some() {
             panel = panel.child(ctx_divider());
         }
         if self.has_clipboard(cx) {

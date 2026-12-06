@@ -23,13 +23,12 @@ use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
     ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_EXPORT, ICON_GRID, ICON_NEW, ICON_NUMBER, ICON_OPEN,
-    ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_TEXT, ICON_TRASH, ICON_UNDO,
-    app_icon_image, svg_icon,
+    ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_UNDO, app_icon_image, svg_icon,
 };
 use super::state::{HeaderSelection, ToolbarMenu};
 use super::{
-    CompactGrid, DeleteSelected, EditSelectedStep, FlowchartEditor, NewFlow, OpenCommandPalette,
-    OpenFlow, Redo, RenumberSteps, SaveFlow, Undo,
+    CompactGrid, FlowchartEditor, NewFlow, OpenCommandPalette, OpenFlow, Redo, RenumberSteps,
+    SaveFlow, Undo,
 };
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
@@ -299,12 +298,6 @@ impl FlowchartEditor {
     fn render_primary_toolbar_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let can_undo = self.history().can_undo();
         let can_redo = self.history().can_redo();
-        let has_selection = !self.selection.is_empty()
-            || (self.selected_lane.is_some() && self.flow().lanes.len() > 1);
-        let has_step_sel = self.single_selected_step_id().is_some()
-            || self.selected_lane.is_some()
-            || self.single_selected_line_id().is_some()
-            || self.selected_header().is_some();
         let export_open = self.toolbar_menu() == ToolbarMenu::Export;
         let palette_open = self.is_command_palette_open();
         let split_pages_on = !page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE).is_empty();
@@ -334,7 +327,10 @@ impl FlowchartEditor {
                             .pr(px(SPACE_1_5))
                             .flex()
                             .items_center()
-                            .tooltip(|window, cx| Tooltip::new("Simpul").build(window, cx))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(concat!("Simpul v", env!("CARGO_PKG_VERSION")))
+                                    .build(window, cx)
+                            })
                             .child(img(app_icon_image()).size(px(ICON_APP)).flex_shrink_0()),
                     )
                     .child(toolbar_divider())
@@ -410,26 +406,6 @@ impl FlowchartEditor {
                         }),
                     ))
                     .child(toolbar_divider())
-                    .child(toolbar_icon_btn(
-                        "tb-edit-text",
-                        ICON_TEXT,
-                        "Edit Text (F2)",
-                        has_step_sel,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_edit_selected(&EditSelectedStep, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-delete",
-                        ICON_TRASH,
-                        "Delete Selected (Delete)",
-                        has_selection,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_delete(&DeleteSelected, window, cx);
-                        }),
-                    ))
                     .child(toolbar_icon_btn(
                         "tb-renumber",
                         ICON_NUMBER,

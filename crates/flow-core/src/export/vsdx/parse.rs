@@ -7,6 +7,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::model::Point;
+use crate::workbook::default_sheet_name;
 
 use super::VsdxError;
 use super::package::{Parts, attr_string, part_text, read_master_list};
@@ -161,7 +162,7 @@ fn read_all_page_meta(parts: &Parts) -> Result<Vec<(String, f64, Option<String>)
     }
 
     if entries.is_empty() {
-        entries.push(("Page-1".to_owned(), 8.5, None));
+        entries.push((default_sheet_name(1), 8.5, None));
     }
     Ok(entries)
 }

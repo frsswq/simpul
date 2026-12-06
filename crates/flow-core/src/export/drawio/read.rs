@@ -17,7 +17,7 @@ use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
 use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
 use crate::template::SOP_TEMPLATE;
-use crate::workbook::{Sheet, Workbook};
+use crate::workbook::{Sheet, Workbook, default_sheet_name, is_default_sheet_name};
 
 use super::parse::{
     ParsedDiagram, RawCell, cell_role, compute_abs_positions, decode_drawio_style_value,
@@ -85,7 +85,7 @@ pub(crate) fn read_workbook_drawio(xml: &str) -> Result<Workbook, FlowError> {
             }
         }
         let name = if raw_name.is_empty() {
-            format!("Page-{}", idx + 1)
+            default_sheet_name(idx + 1)
         } else {
             raw_name
         };
@@ -275,7 +275,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         {
             fields.insert("title".to_owned(), pool_title.to_owned());
         } else if !diagram.name.is_empty()
-            && diagram.name != "Page-1"
+            && !is_default_sheet_name(&diagram.name)
             && diagram.name != "Flowchart"
         {
             fields.insert("title".to_owned(), diagram.name.clone());

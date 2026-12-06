@@ -19,8 +19,8 @@ pub(super) use self::io_machine::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, ContextMenuTarget, DRAFT_SLOT, DiscardEffect,
     DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, HeaderSelection,
-    HorizontalGap, HoveredGap, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect,
-    SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
+    HorizontalGap, HoveredGap, HoveredPort, OpenEffect, OpenEvent, OpenFileState, PageViewMode,
+    SaveEffect, SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
 };
 pub(super) use self::ui_layout::{
     ContextMenuVertical, compute_context_menu_placement, compute_inline_editor_dimensions,

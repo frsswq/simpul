@@ -11,7 +11,7 @@ use gpui::{CursorStyle, Pixels, Point as GpuiPoint};
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
-use super::super::state::{EditorMode, HorizontalGap, HoveredGap, PageViewMode};
+use super::super::state::{EditorMode, HorizontalGap, HoveredGap, HoveredPort, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_port,
     hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
@@ -419,6 +419,18 @@ impl FlowchartEditor {
         let hit = self.hit_canvas(screen);
         let next = HoverCursor(hit.cursor(connecting_kb));
         let next_logo_hover = matches!(hit, CanvasHit::HeaderLogo);
+        let next_port = match &hit {
+            CanvasHit::ConnectionPoint {
+                step_id,
+                side,
+                anchor,
+            } => Some(HoveredPort {
+                step_id: step_id.clone(),
+                side: *side,
+                anchor: *anchor,
+            }),
+            _ => None,
+        };
         let next_gap = match hit {
             CanvasHit::HorizontalGap(target) => Some(HoveredGap::Horizontal(target)),
             CanvasHit::RowGap {
@@ -438,9 +450,12 @@ impl FlowchartEditor {
             changed
         });
         let chrome_changed = self.update_chrome(|chrome| {
-            let changed = chrome.hovered_gap != next_gap || chrome.hovered_logo != next_logo_hover;
+            let changed = chrome.hovered_gap != next_gap
+                || chrome.hovered_logo != next_logo_hover
+                || chrome.hovered_port != next_port;
             chrome.hovered_gap = next_gap;
             chrome.hovered_logo = next_logo_hover;
+            chrome.hovered_port = next_port;
             changed
         });
         if cursor_changed || chrome_changed {

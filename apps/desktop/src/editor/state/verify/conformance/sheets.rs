@@ -31,7 +31,7 @@ struct SheetModelHarness {
 
 impl SheetModelHarness {
     fn new() -> Self {
-        let wb = Workbook::from_single_flow(new_flow("sop"), Some("Page-1".to_owned()));
+        let wb = Workbook::from_single_flow(new_flow("sop"), None);
         let first_id = wb.sheets[0].id.clone();
         Self {
             workbook: wb,

@@ -12,7 +12,7 @@ use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
 use crate::quantize::{RawPlacedStep, detect_spanned_lanes, quantize_steps_to_grid};
 use crate::template::SOP_TEMPLATE;
-use crate::workbook::{Sheet, Workbook};
+use crate::workbook::{Sheet, Workbook, default_sheet_name, is_default_sheet_name};
 
 use super::media::extract_logo_from_vsdx;
 use super::package::{Parts, unzip_parts};
@@ -71,7 +71,7 @@ pub(crate) fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
     for (idx, parsed) in pages.into_iter().enumerate() {
         let raw_name = parsed.page_name.trim().to_owned();
         let name = if raw_name.is_empty() {
-            format!("Page-{}", idx + 1)
+            default_sheet_name(idx + 1)
         } else {
             raw_name
         };
@@ -209,7 +209,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
 
     if !fields.contains_key("title")
         && !page.page_name.is_empty()
-        && page.page_name != "Page-1"
+        && !is_default_sheet_name(&page.page_name)
         && page.page_name != "Flowchart"
     {
         fields.insert("title".to_owned(), page.page_name.clone());

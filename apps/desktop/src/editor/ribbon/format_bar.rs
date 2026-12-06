@@ -2,6 +2,7 @@
 //! Margin/Spacing inputs, and contextual Shape, Connector, Multi-select, and Swimlane actions.
 
 use flow_core::{TextStylePatch, set_column_gap, set_left_margin, set_right_margin, set_row_gap};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
@@ -396,10 +397,13 @@ impl FlowchartEditor {
             .bg(rgb(CARD))
             .border_b_1()
             .border_color(rgb(BORDER))
-            .child(font_trigger)
-            .child(bold_btn)
-            .child(size_combo)
-            .child(toolbar_divider())
+            // Text format controls show only when there is text to format.
+            .when(has_target, |bar| {
+                bar.child(font_trigger)
+                    .child(bold_btn)
+                    .child(size_combo)
+                    .child(toolbar_divider())
+            })
             .child(spacing_h)
             .child(spacing_v)
             .children(reset_gap_btn);

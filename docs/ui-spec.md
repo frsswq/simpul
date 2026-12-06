@@ -23,8 +23,8 @@ All numeric token values (hex colors, corner radii, spacing steps, typography sc
 Keep the window structure fixed to four regions so the flowchart canvas always gets maximum width:
 
 1. **Two-Row Top Ribbon (`TOOLBAR_HEIGHT` + `FORMAT_BAR_HEIGHT`):**
-   - Row 1 (Primary Toolbar): Simpul app icon, icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Edit Text`, `Delete`, `Number Shapes`, `Alignment Guides`, `Compact Grid`, optional `Page Splitting` toggle which defaults to Off), `Command Palette` (`Ctrl+K`), and the primary `Export` dropdown (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `SVG .svg`, `PNG .png`).
-   - Row 2 (Figma-Style Format & Layout Ribbon): Searchable installed system Font Family dropdown (with `Mixed` readout), Bold toggle, compact editable Font Size combobox with preset dropdown (`8`-`36` px) that formats selected shapes, connectors, swimlanes, or header `Title` / `Code`, context-aware Horizontal and Vertical Spacing numeric inputs (per-column and per-row when a shape or lane is selected, or global otherwise, with local override reset), and contextual selection controls (`Change Shape` 4-icon strip, Shape Number toggle + input, `Document` callout popover with `Single` / `Multiple`, multi-lane span `-` / `N lanes` / `+` stepper, Connector `Yes` / `No` / `None` + `Ports` popover + `Reset Routing`, Swimlane `Rename`, or Header `Edit Text`).
+   - Row 1 (Primary Toolbar): Simpul app icon, icon-only action buttons with hover tooltips (`New`, `Open`, `Save`, `Undo`, `Redo`, `Number Shapes`, `Alignment Guides`, `Compact Grid`, optional `Page Splitting` toggle which defaults to Off), `Command Palette` (`Ctrl+K`), and the primary `Export` dropdown (`Visio .vsdx`, `draw.io .drawio`, `PDF .pdf`, `SVG .svg`, `PNG .png`).
+   - Row 2 (Figma-Style Format & Layout Ribbon): When text is selected, a searchable installed system Font Family dropdown (with `Mixed` readout), Bold toggle, compact editable Font Size combobox with preset dropdown (`8`-`36` px) that formats selected shapes, connectors, swimlanes, or header `Title` / `Code`, context-aware Horizontal and Vertical Spacing numeric inputs (per-column and per-row when a shape or lane is selected, or global otherwise, with local override reset), and contextual selection controls (`Change Shape` 4-icon strip, Shape Number toggle + input, `Document` callout popover with `Single` / `Multiple`, Connector `Yes` / `No` / `None` + `Ports` popover + `Reset Routing`, Swimlane `Rename`, or Header `Edit Text`).
    The native window titlebar displays `<Document Name> - Simpul`.
 2. **Fixed Slim Left Stencil Rail (`SHAPES_RAIL_WIDTH`):**
    Always displays a compact icon rail with draggable `Process`, `Decision`, `Subprocess`, `Start/End`, `Document`, and `Swimlane` items.
@@ -33,8 +33,14 @@ Keep the window structure fixed to four regions so the flowchart canvas always g
    Neutral pasteboard, elevated diagram sheet with wrapped click-to-edit header `Title` and `Code` (whose font family, size, and bold weight edit from the top ribbon and whose header height grows automatically to fit wrapped lines), an empty top-left `Logo` box by default with a subtle dashed `Add logo` cue on canvas (left-click to upload when empty, or open the logo menu with size controls `-` / `100%` / `+` / `Reset Size`, `Replace Logo Image...`, and `Remove Logo` once a custom logo is added; exports leave the box cleanly blank when empty), direct click-to-edit document callout shapes, hoverable and draggable column and row gap corridors (double-click to reset to the global gap), optional faint alignment guides, optional draggable vertical dashed print page-break guides (off by default; enabled via toolbar toggle or right-click insert), live spatial drop guides during drags, 2-row Top/Bottom `AutoConnect` menus, right-click context menus (shapes, document callouts, connectors, swimlane headers, page breaks, sheet tabs, empty canvas), flow-direction Off-Page Connector pentagon badges in single-page preview, and an optional Pan & Zoom minimap.
    Mouse wheel scrolls vertically, `Shift` + wheel scrolls horizontally, and `Ctrl`/`Cmd` + wheel zooms around the pointer.
 4. **Visio-Style Bottom Sheet Tab Strip and Status Bar (`PAGE_TAB_HEIGHT` and `STATUS_BAR_HEIGHT`):**
-   Multi-sheet tabs (`Page-1`, `Page-2`, ...) with `+` to add a sheet, double-click inline tab rename, and right-click menu (`Rename`, `Duplicate`, `Move Left`, `Move Right`, `Delete`), plus compact `All` / `p.1` / `p.2` print-page preview chips when page splitting is enabled.
-   The status bar below shows tabular sheet/page and item counts on the left, live status messages in the center, and Pan & Zoom toggle, Fit to Window button, interactive zoom slider (`25%`-`250%`), zoom controls with click-to-reset percentage, and the app version badge on the right.
+   Multi-sheet tabs (`Sheet 1`, `Sheet 2`, ...) with `+` to add a sheet, double-click inline tab rename, and right-click menu (`Rename`, `Duplicate`, `Move Left`, `Move Right`, `Delete`).
+   Use "sheet" for workbook tabs and "page" only for print pages.
+   When page splitting is on, the status bar shows `Print pages` with `All` / `1` / `2` ... preview chips on the left.
+   The active chip is the only print-page indicator, so the canvas has no print preview banner.
+   The status bar also shows live status messages on the left.
+   It shows the Pan & Zoom toggle, the Fit to Window button, the zoom slider (`25%`-`250%`), and the zoom controls with click-to-reset percentage on the right.
+   Do not show item counts, sheet counts, or the app version in the status bar.
+   The tooltip of the top-left app icon shows the app version.
 
 ## Canvas Pointer Cursors
 
@@ -50,9 +56,24 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 | Flowchart header title, header code, and document callout shape | I-beam (click to edit inline) |
 | Column gap corridor and print page-break line / `Page N` pill | Horizontal resize (drag to adjust; double-click gap to reset) |
 | Row / lane bottom gap corridor | Vertical resize (drag to adjust; double-click gap to reset) |
+| Corner row-span handle of a selected `Process` or `Subprocess` | Vertical resize |
 | Space held, or pan in progress | Open hand, then closed hand |
 | Stencil shape or swimlane dragged over the page | Copy |
 | Stencil shape or swimlane dragged outside the page | Not allowed |
+
+## Selection, Resize, and Connection Points
+
+Each canvas aid has one job and one look, as in Microsoft Visio.
+
+- A selected shape shows a blue outline.
+- A single selected `Process` or `Subprocess` also shows four small square handles on its corners.
+  Drag a top handle or a bottom handle to change the row span of the shape.
+- To move a shape, drag its body.
+- Connection points are not visible on a selected shape.
+  When the pointer is on a connection point, Simpul shows that one point as a filled dot.
+  While you draw or glue a connector, Simpul shows all connection points of the shapes.
+- The green swimlane border shows only while you drag a shape, and it marks the drop lane.
+- Hover arrows (`AutoConnect`) and corner handles do not show during a drag.
 
 During a drag, the cursor stays locked across the window until button release.
 GPUI has no four-headed move cursor, so Simpul uses open and closed hand cursors.

@@ -29,7 +29,7 @@ impl Workbook {
         let sheet_name = name
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Page-1".to_owned());
+            .unwrap_or_else(|| default_sheet_name(1));
         Self {
             sheets: vec![Sheet {
                 id: "sheet-1".to_owned(),
@@ -96,12 +96,12 @@ impl Workbook {
         }
     }
 
-    /// Allocate a fresh unique default Visio sheet name (`"Page-N"`).
+    /// Allocate a fresh unique default sheet name (`"Sheet N"`).
     pub fn next_sheet_name(&self) -> String {
         let taken: HashSet<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
         let mut n = self.sheets.len() + 1;
         loop {
-            let candidate = format!("Page-{n}");
+            let candidate = default_sheet_name(n);
             if !taken.contains(candidate.as_str()) {
                 return candidate;
             }
@@ -207,4 +207,22 @@ fn unique_copy_name(sheets: &[Sheet], base: &str) -> String {
         }
         n += 1;
     }
+}
+
+/// Default name of the sheet at 1-based position `n` (`"Sheet 1"`, `"Sheet 2"`, ...).
+///
+/// Simpul uses "sheet" for workbook tabs and keeps "page" for print pages.
+pub(crate) fn default_sheet_name(n: usize) -> String {
+    format!("Sheet {n}")
+}
+
+/// Return `true` when `name` is a generated tab name and not a real flowchart title.
+///
+/// Matches Simpul sheet names (`"Sheet N"`) and the Visio and draw.io page names (`"Page-N"`).
+pub(crate) fn is_default_sheet_name(name: &str) -> bool {
+    let name = name.trim();
+    ["Sheet ", "Page-"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
 }

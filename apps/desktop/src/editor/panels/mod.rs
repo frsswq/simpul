@@ -22,9 +22,9 @@ use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
     CARD_FOREGROUND, CTRL_MD, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL,
     MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS, RING, SHAPES_RAIL_WIDTH,
-    SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2,
-    SPACE_2_5, SPACE_3, SPACE_3_5, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM,
-    font_features_tabular, typeset,
+    SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_0_5, SPACE_1, SPACE_1_5,
+    SPACE_2, SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM,
+    font_features_tabular,
 };
 
 impl FlowchartEditor {
@@ -157,7 +157,7 @@ impl FlowchartEditor {
                             this.begin_palette_document_drag(event, window, cx);
                         }),
                     )
-                    .child(svg_icon(ICON_DOCUMENT, 20.0, SIDEBAR_FOREGROUND)),
+                    .child(svg_icon(ICON_DOCUMENT, ICON_STENCIL, SIDEBAR_FOREGROUND)),
             )
             .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
             .child(
@@ -193,41 +193,15 @@ impl FlowchartEditor {
             Some(s) => (s.text.clone(), MUTED_FOREGROUND),
             None => (String::new(), MUTED_FOREGROUND),
         };
-        let lane_count = self.flow().lanes.len();
-        let step_count = self.flow().steps.len();
-        let line_count = self.flow().lines.len();
-        let counts = format!(
-            "{}  ·  {}  ·  {}",
-            plural_count(lane_count, "swimlane", "swimlanes"),
-            plural_count(step_count, "shape", "shapes"),
-            plural_count(line_count, "connector", "connectors"),
-        );
         let zoom_pct = format!("{}%", (self.camera.zoom * 100.0).round() as i32);
         let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0);
         let thumb_left = (slider_ratio * 84.0) as f32;
         let slider_entity = cx.entity().downgrade();
         let show_minimap = self.show_minimap();
-        let sheet_count = self.sheets.len().max(1);
         let page_count = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE)
             .len()
             .max(1);
         let active_page = self.page_view_mode();
-        let page_indicator = if page_count > 1 {
-            match active_page {
-                PageViewMode::All => format!(
-                    "Sheet {} of {sheet_count} · {page_count} print pages",
-                    self.active_sheet + 1
-                ),
-                PageViewMode::Page(idx) => format!(
-                    "Sheet {} of {sheet_count} · Print Page {} of {page_count}",
-                    self.active_sheet + 1,
-                    (idx + 1).min(page_count)
-                ),
-            }
-        } else {
-            format!("Sheet {} of {sheet_count}", self.active_sheet + 1)
-        };
-
         let editing_tab = self.mode.editing_sheet_tab();
         let show_tab_tooltips = should_show_sheet_tab_tooltips(self.slots.get(&CONTEXT_MENU_SLOT));
         let mut tab_strip = h_flex()
@@ -286,7 +260,7 @@ impl FlowchartEditor {
             }
         }
 
-        let mut pinned_controls = h_flex()
+        let pinned_controls = h_flex()
             .flex_shrink_0()
             .h_full()
             .items_end()
@@ -311,34 +285,41 @@ impl FlowchartEditor {
                     .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
             );
 
-        if page_count > 1 {
-            pinned_controls = pinned_controls.child(
-                div()
-                    .w(px(1.0))
-                    .h(px(14.0))
-                    .mx(px(SPACE_1))
-                    .mb(px(4.0))
-                    .bg(rgb(BORDER)),
-            );
-            pinned_controls = pinned_controls.child(print_page_chip(
-                "page-view-all",
-                "All".to_owned(),
-                active_page == PageViewMode::All,
-                cx.listener(|this, _, _, cx| {
-                    this.set_page_view(PageViewMode::All, cx);
-                }),
-            ));
+        // Print page preview chips live in the status bar, apart from the sheet tabs.
+        let page_chips = (page_count > 1).then(|| {
+            let mut chips = h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(SPACE_1))
+                .pr(px(SPACE_3))
+                .child(
+                    div()
+                        .pr(px(SPACE_0_5))
+                        .text_size(px(TYPE_RIBBON_ITEM.size))
+                        .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                        .text_color(rgb(MUTED_FOREGROUND))
+                        .child("Print pages"),
+                )
+                .child(print_page_chip(
+                    "page-view-all",
+                    "All".to_owned(),
+                    active_page == PageViewMode::All,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_page_view(PageViewMode::All, cx);
+                    }),
+                ));
             for p_idx in 0..page_count {
-                pinned_controls = pinned_controls.child(print_page_chip(
+                chips = chips.child(print_page_chip(
                     format!("page-view-{p_idx}"),
-                    format!("p.{}", p_idx + 1),
+                    format!("{}", p_idx + 1),
                     active_page == PageViewMode::Page(p_idx),
                     cx.listener(move |this, _, _, cx| {
                         this.set_page_view(PageViewMode::Page(p_idx), cx);
                     }),
                 ));
             }
-        }
+            chips
+        });
 
         let tab_bar_row = h_flex()
             .w_full()
@@ -354,9 +335,7 @@ impl FlowchartEditor {
 
         let status_msg_el = (!msg_text.is_empty()).then(|| {
             div()
-                .flex_1()
-                .min_w_0()
-                .px(px(SPACE_3))
+                .pr(px(SPACE_3))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -382,13 +361,12 @@ impl FlowchartEditor {
                     .border_color(rgb(BORDER_SUBTLE))
                     .child(
                         h_flex()
-                            .flex_shrink_0()
-                            .gap(px(SPACE_3_5))
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
-                            .child(typeset(TYPE_NUMERIC, page_indicator))
-                            .child(typeset(TYPE_NUMERIC, counts)),
+                            .children(page_chips)
+                            .children(status_msg_el),
                     )
-                    .children(status_msg_el)
                     .child(
                         h_flex()
                             .flex_shrink_0()
@@ -563,33 +541,9 @@ impl FlowchartEditor {
                                         cx.notify();
                                     }))
                                     .child(zoom_pct),
-                            )
-                            .child(div().w(px(1.0)).h(px(12.0)).mx(px(SPACE_1)).bg(rgb(BORDER)))
-                            .child(
-                                div()
-                                    .id("status-app-version")
-                                    .flex_shrink_0()
-                                    .px(px(SPACE_1))
-                                    .text_size(px(TYPE_NUMERIC.size))
-                                    .line_height(px(TYPE_NUMERIC.line_height))
-                                    .font_features(font_features_tabular())
-                                    .text_color(rgb(MUTED_FOREGROUND))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new(concat!("Simpul v", env!("CARGO_PKG_VERSION")))
-                                            .build(window, cx)
-                                    })
-                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                             ),
                     ),
             )
-    }
-}
-
-fn plural_count(n: usize, singular: &str, plural: &str) -> String {
-    if n == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{n} {plural}")
     }
 }
 
@@ -660,8 +614,8 @@ fn print_page_chip(
 ) -> impl IntoElement {
     div()
         .id(ElementId::Name(id.into()))
-        .h(px(19.0))
-        .mb(px(2.0))
+        .h(px(18.0))
+        .min_w(px(22.0))
         .px(px(SPACE_1_5))
         .rounded(px(RADIUS_XS))
         .bg(rgb(if active { ACCENT } else { BACKGROUND }))

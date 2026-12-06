@@ -1,4 +1,4 @@
-//! Visio-style multi-sheet workbook state and tab management (`Page-1`, `Page-2`, ...).
+//! Visio-style multi-sheet workbook state and tab management (`Sheet 1`, `Sheet 2`, ...).
 //!
 //! Each sheet owns an independent `History<Flow>` undo/redo stack so switching tabs preserves
 //! per-sheet edit history while saving/exporting writes the entire multi-sheet [`Workbook`].
@@ -76,7 +76,7 @@ pub(super) fn resolve_startup_workbook(
                     )
                 }
                 Err(err) => (
-                    Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                    Workbook::from_single_flow(sample_flow(), None),
                     None,
                     None,
                     Some(StatusMessage {
@@ -86,7 +86,7 @@ pub(super) fn resolve_startup_workbook(
                 ),
             },
             Err(err) => (
-                Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                Workbook::from_single_flow(sample_flow(), None),
                 None,
                 None,
                 Some(StatusMessage {
@@ -114,7 +114,7 @@ pub(super) fn resolve_startup_workbook(
                 )
             } else {
                 (
-                    Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+                    Workbook::from_single_flow(sample_flow(), None),
                     None,
                     None,
                     None,
@@ -122,7 +122,7 @@ pub(super) fn resolve_startup_workbook(
             }
         }
         StartupDocument::Sample => (
-            Workbook::from_single_flow(sample_flow(), Some("Page-1".to_owned())),
+            Workbook::from_single_flow(sample_flow(), None),
             None,
             None,
             None,
@@ -199,6 +199,7 @@ impl FlowchartEditor {
             chrome.toolbar_menu = ToolbarMenu::Closed;
             chrome.selected_header = None;
             chrome.hovered_gap = None;
+            chrome.hovered_port = None;
         });
         self.slots
             .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);

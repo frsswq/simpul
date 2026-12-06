@@ -109,7 +109,6 @@ pub(crate) const SPACE_1_5: f32 = 6.0; // icon-to-label gap, compact button hori
 pub(crate) const SPACE_2: f32 = 8.0; // card gutter, pane inner inset, field stack gap
 pub(crate) const SPACE_2_5: f32 = 10.0; // standard button horizontal padding, stencil row padding
 pub(crate) const SPACE_3: f32 = 12.0; // pane header inset, bar horizontal padding, section rhythm
-pub(crate) const SPACE_3_5: f32 = 14.0; // section stack rhythm
 
 // ============================================================================
 // 4. Unified Control Heights, Icon Scale, and Shell Dimensions

@@ -31,7 +31,7 @@ use self::rulers::{
     paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview,
     paint_gap_indicator, paint_page_sheet,
 };
-use self::shapes::{StepPaintFlags, paint_autoconnect, paint_step};
+use self::shapes::{PortDisplay, StepPaintFlags, paint_autoconnect, paint_step};
 use crate::camera::{Camera, snap_px};
 use crate::canvas_geom::GridDropTarget;
 use crate::theme;
@@ -94,6 +94,8 @@ pub(crate) struct CanvasPaintState<'a> {
     pub doc_drop_target: Option<&'a str>,
     pub gap_indicator: Option<GapIndicator>,
     pub hovered_step: Option<&'a str>,
+    pub show_span_handles: bool,
+    pub hovered_port: Option<(&'a str, Side, Option<u16>)>,
     pub hovered_arrow: Option<(&'a str, Side)>,
     pub autoconnect_target: Option<&'a str>,
     pub connect_source_step: Option<&'a str>,
@@ -362,13 +364,18 @@ pub(crate) fn paint_canvas(
                 .as_ref()
                 .and_then(|p| p.target_step.as_deref())
                 == Some(step.id.as_str());
-        let show_ports = selected
-            || state.hovered_step == Some(step.id.as_str())
-            || state.connection_preview.is_some()
-            || state.connect_source_step.is_some();
+        let ports = if state.connection_preview.is_some() || state.connect_source_step.is_some() {
+            PortDisplay::All
+        } else {
+            match state.hovered_port {
+                Some((id, side, anchor)) if id == step.id => PortDisplay::One { side, anchor },
+                _ => PortDisplay::Hidden,
+            }
+        };
 
         let total_rows: usize = layout.lanes.iter().map(|l| l.track_ys.len()).sum();
-        let show_span_handles = selected
+        let show_span_handles = state.show_span_handles
+            && selected
             && state.selection.len() == 1
             && step.kind.allows_document()
             && total_rows >= 2;
@@ -385,7 +392,7 @@ pub(crate) fn paint_canvas(
                 editing,
                 editing_document,
                 is_target,
-                show_ports,
+                ports,
                 show_span_handles,
             },
             window,
