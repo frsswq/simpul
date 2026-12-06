@@ -1,6 +1,6 @@
 //! Orthogonal connector, crossing jump arc, arrowhead, label, and grip painting.
 
-use flow_core::style::{ARROW_SIZE, FONT, LINE_FONT_SIZE, STROKE};
+use flow_core::style::{ARROW_SIZE, STROKE};
 use flow_core::{HOP_RADIUS, Hop, Point, line_label_point};
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,
@@ -18,6 +18,9 @@ pub(super) fn paint_connector(
     points: &[Point],
     hops: &[Hop],
     label: Option<&str>,
+    label_font: &str,
+    label_font_size: f64,
+    label_bold: bool,
     selected: bool,
     window: &mut Window,
     cx: &mut App,
@@ -100,20 +103,25 @@ pub(super) fn paint_connector(
         && let Some(anchor) = line_label_point(points)
     {
         let sp = to_screen(viewport, camera, anchor);
-        let font_size = (LINE_FONT_SIZE * camera.zoom).max(7.0) as f32;
+        let font_size = (label_font_size * camera.zoom).max(7.0) as f32;
         let pill_w = px((text.len() as f32 * font_size * 0.55 + 10.0).max(20.0));
         let pill_h = px(font_size * 1.35 + 2.0);
         let pill = Bounds::new(
             point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
             size(pill_w, pill_h),
         );
+        let weight = if label_bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        };
         window.paint_quad(fill(pill, color_paper()));
         paint_wrapped_text(
             pill,
             text,
-            FONT,
+            label_font,
             font_size,
-            FontWeight::NORMAL,
+            weight,
             color_ink(),
             TextAlign::Center,
             window,

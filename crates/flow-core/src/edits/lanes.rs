@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{new_id, remove_items};
 use crate::geometry::frame_of;
-use crate::model::{Flow, Lane, Step};
+use crate::model::{Flow, Lane, Step, TextStyle};
 use crate::template::template_for;
 
 /// Find the lane covering vertical page coordinate `y`, or the nearest lane.
@@ -126,6 +126,7 @@ pub fn insert_lane_at(flow: &Flow, index: usize, name: &str) -> (Flow, String) {
         Lane {
             id: id.clone(),
             name: name.to_owned(),
+            style: TextStyle::default(),
         },
     );
     (set_lanes(flow, lanes), id)
@@ -209,6 +210,7 @@ pub fn new_flow(template_id: &str) -> Flow {
         .map(|(index, &name)| Lane {
             id: format!("lane-{index}"),
             name: name.to_owned(),
+            style: TextStyle::default(),
         })
         .collect();
     Flow {

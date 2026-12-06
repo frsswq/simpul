@@ -1,11 +1,14 @@
-//! Collapsible Visio-style right `Properties` task pane (selected shape/connector, document, swimlanes).
+//! Collapsible Visio-style right `Properties` task pane: per-selection Font & Size formatting
+//! (single-select, multi-select, connectors, and swimlanes) plus shape/connector properties.
+
+mod typography;
 
 use std::collections::HashSet;
 
 use flow_core::{
-    DocumentStyle, Side, StepKind, add_lane, has_manual_routing, move_lane, remove_items,
-    remove_lane, reset_line_routing, reset_line_via, set_document_style, set_label, set_line_sides,
-    shows_number, toggle_step_number, update_step_kind,
+    DocumentStyle, Side, StepKind, has_manual_routing, remove_items, remove_lane,
+    reset_line_routing, reset_line_via, set_document_style, set_label, set_line_sides,
+    shows_number, toggle_step_number, update_step_kind, update_steps_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -15,12 +18,10 @@ use gpui_component::input::{Input, Textarea};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Sizable as _, h_flex, v_flex};
 
-use super::icons::{
-    ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_PLUS, ICON_ROTATE_CCW, ICON_TRASH,
-    shape_icon_svg, svg_icon,
-};
+use self::typography::TextFormatTarget;
+use super::icons::{ICON_CLOSE, ICON_ROTATE_CCW, ICON_TRASH, shape_icon_svg, svg_icon};
 use super::state::PaneVisibility;
-use super::{DeleteSelected, FlowchartEditor};
+use super::{DeleteSelected, FlowchartEditor, SelectAll};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, CTRL_MD, CTRL_SM,
     DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_MD, ICON_SM, ICON_STENCIL, MUTED_FOREGROUND,
@@ -42,6 +43,10 @@ impl FlowchartEditor {
         let selected_line = self
             .single_selected_line_id()
             .and_then(|id| flow.lines.iter().find(|l| l.id == id).cloned());
+        let selected_lane = self
+            .selected_lane
+            .as_deref()
+            .and_then(|id| flow.lanes.iter().find(|l| l.id == id).cloned());
         let multi_count = self.selection.len();
         let lane_count = flow.lanes.len();
 
@@ -237,7 +242,9 @@ impl FlowchartEditor {
                 }
             }
 
-            body = body.child(step_section);
+            let font_section =
+                self.render_font_controls(TextFormatTarget::Items(HashSet::from([step_id])), cx);
+            body = body.child(step_section).child(font_section);
         } else if let Some(line) = selected_line {
             let line_id = line.id.clone();
             let from_side = line.from.side;
@@ -385,84 +392,128 @@ impl FlowchartEditor {
                 ));
             }
 
-            body = body.child(line_section);
+            let font_section =
+                self.render_font_controls(TextFormatTarget::Items(HashSet::from([line_id])), cx);
+            body = body.child(line_section).child(font_section);
         } else if multi_count > 1 {
+            let selected_ids = self.selection.clone();
+            let selected_steps = self.selected_step_ids();
+            let mut multi_section = v_flex()
+                .gap(px(SPACE_2))
+                .pb(px(SPACE_3))
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(section_heading(&format!("{multi_count} Selected")))
+                        .child(icon_action_btn(
+                            "btn-del-multi",
+                            ICON_TRASH,
+                            "Delete Selected",
+                            true,
+                            cx.listener(|this, _, window, cx| {
+                                this.action_delete(&DeleteSelected, window, cx);
+                            }),
+                        )),
+                );
+            if !selected_steps.is_empty() {
+                let step_ids_for_kind = selected_steps;
+                multi_section = multi_section
+                    .child(field_label("Change Selected Shapes"))
+                    .child(h_flex().w_full().gap(px(SPACE_1)).children(
+                        StepKind::STENCIL.into_iter().map(|kind| {
+                            let sids = step_ids_for_kind.clone();
+                            let tooltip = kind.label();
+                            div()
+                                .id(SharedString::from(format!("multi-kind-{kind:?}")))
+                                .flex_1()
+                                .h(px(CTRL_MD))
+                                .rounded(px(RADIUS_XS))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .bg(rgb(CARD))
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.apply_edit_and_sync(
+                                        |f| update_steps_kind(f, &sids, kind),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    svg()
+                                        .data(shape_icon_svg(kind).as_bytes())
+                                        .size(px(ICON_STENCIL))
+                                        .text_color(rgb(FOREGROUND)),
+                                )
+                        }),
+                    ));
+            }
+            let font_section = self.render_font_controls(TextFormatTarget::Items(selected_ids), cx);
+            body = body.child(multi_section).child(font_section);
+        } else if let Some(lane) = selected_lane {
+            let lane_id = lane.id.clone();
+            let del_lid = lane_id.clone();
+            let lane_section = v_flex()
+                .gap(px(SPACE_2))
+                .pb(px(SPACE_3))
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(section_heading("Swimlane"))
+                        .child(icon_action_btn(
+                            "btn-del-selected-lane",
+                            ICON_TRASH,
+                            "Delete Swimlane",
+                            lane_count > 1,
+                            cx.listener(move |this, _, window, cx| {
+                                this.selected_lane = None;
+                                this.apply_edit_and_sync(|f| remove_lane(f, &del_lid), window, cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(FOREGROUND))
+                        .child(lane.name),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED_FOREGROUND))
+                        .child("Double-click header to rename, or drag to reorder."),
+                );
+            let font_section = self.render_font_controls(TextFormatTarget::Lane(lane_id), cx);
+            body = body.child(lane_section).child(font_section);
+        } else {
             body = body.child(
-                h_flex()
-                    .w_full()
-                    .pb(px(SPACE_3))
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(section_heading(&format!("{multi_count} Shapes Selected")))
-                    .child(icon_action_btn(
-                        "btn-del-multi",
-                        ICON_TRASH,
-                        "Delete Selected",
-                        true,
+                v_flex()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED_FOREGROUND))
+                            .child("Select one or more shapes, connectors, or a swimlane to change font, size, and properties."),
+                    )
+                    .child(chip_btn(
+                        "btn-props-select-all",
+                        "Select All (Ctrl+A)",
+                        false,
                         cx.listener(|this, _, window, cx| {
-                            this.action_delete(&DeleteSelected, window, cx);
-                        }),
-                    )),
-            );
-        }
-
-        let mut lanes_section = v_flex().gap(px(SPACE_1)).child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(section_heading("Swimlanes"))
-                .child(icon_action_btn(
-                    "btn-add-lane",
-                    ICON_PLUS,
-                    "Insert Swimlane",
-                    true,
-                    cx.listener(|this, _, window, cx| {
-                        this.apply_edit_and_sync(|f| add_lane(f, "Function"), window, cx);
-                    }),
-                )),
-        );
-        for (index, (lane_id, input_state, _)) in self.lane_inputs.iter().enumerate() {
-            let lid = lane_id.clone();
-            let is_sel = self.selected_lane.as_deref() == Some(lane_id.as_str());
-            lanes_section = lanes_section.child(
-                h_flex()
-                    .w_full()
-                    .gap(px(SPACE_1))
-                    .items_center()
-                    .mx(px(-SPACE_1))
-                    .px(px(SPACE_1))
-                    .py(px(2.0))
-                    .rounded(px(RADIUS_XS))
-                    .bg(rgb(if is_sel { ACCENT } else { SIDEBAR }))
-                    .child(div().flex_1().child(Input::new(input_state).small()))
-                    .child(icon_action_btn(
-                        SharedString::from(format!("lane-up-{index}")),
-                        ICON_CHEVRON_UP,
-                        "Move Swimlane Up",
-                        index > 0,
-                        cx.listener(move |this, _, window, cx| {
-                            this.apply_edit_and_sync(|f| move_lane(f, index, -1), window, cx);
-                        }),
-                    ))
-                    .child(icon_action_btn(
-                        SharedString::from(format!("lane-dn-{index}")),
-                        ICON_CHEVRON_DOWN,
-                        "Move Swimlane Down",
-                        index + 1 < lane_count,
-                        cx.listener(move |this, _, window, cx| {
-                            this.apply_edit_and_sync(|f| move_lane(f, index, 1), window, cx);
-                        }),
-                    ))
-                    .child(icon_action_btn(
-                        SharedString::from(format!("lane-rm-{index}")),
-                        ICON_TRASH,
-                        "Delete Swimlane",
-                        lane_count > 1,
-                        cx.listener(move |this, _, window, cx| {
-                            this.apply_edit_and_sync(|f| remove_lane(f, &lid), window, cx);
+                            this.action_select_all(&SelectAll, window, cx);
                         }),
                     )),
             );
@@ -498,12 +549,12 @@ impl FlowchartEditor {
                         }),
                     )),
             )
-            .child(body.child(lanes_section))
+            .child(body)
             .into_any_element()
     }
 }
 
-fn chip_btn(
+pub(super) fn chip_btn(
     id: impl Into<ElementId>,
     label: &'static str,
     active: bool,
@@ -535,7 +586,7 @@ fn chip_btn(
         )
 }
 
-fn icon_action_btn(
+pub(super) fn icon_action_btn(
     id: impl Into<ElementId>,
     icon_data: &'static str,
     tooltip: &'static str,

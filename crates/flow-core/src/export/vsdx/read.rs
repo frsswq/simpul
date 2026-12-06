@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::model::{DocumentStyle, End, Flow, Lane, Line, Rect, Side, StepKind, Waypoint};
+use crate::model::{
+    DocumentStyle, End, Flow, Lane, Line, Rect, Side, StepKind, TextStyle, Waypoint,
+};
 use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, parse_flow_json};
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
@@ -49,6 +51,21 @@ pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
     }
 
     Ok(flow)
+}
+
+fn parse_vsdx_text_style(props: &BTreeMap<String, String>) -> TextStyle {
+    let font = props.get("SimpulFont").cloned();
+    let size = props
+        .get("SimpulFontSize")
+        .and_then(|s| s.trim().parse::<u16>().ok());
+    let bold = props
+        .get("SimpulBold")
+        .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        });
+    TextStyle { font, size, bold }.sanitized()
 }
 
 fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowError> {
@@ -222,6 +239,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         lanes.push(Lane {
             id: "l0".to_owned(),
             name: "Process".to_owned(),
+            style: TextStyle::default(),
         });
         lane_bands.push(("l0".to_owned(), top_y, top_y + template.frame.lane_height));
     } else {
@@ -251,7 +269,12 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             if name.is_empty() {
                 name = format!("Lane {}", idx + 1);
             }
-            lanes.push(Lane { id: lane_id, name });
+            let style = parse_vsdx_text_style(&lane.raw.props);
+            lanes.push(Lane {
+                id: lane_id,
+                name,
+                style,
+            });
         }
     }
 
@@ -331,6 +354,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             document_style,
             explicit_col,
             explicit_track,
+            style: parse_vsdx_text_style(&shape.raw.props),
         });
     }
 
@@ -436,6 +460,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             },
             label,
             via,
+            style: parse_vsdx_text_style(&shape.raw.props),
         });
     }
 

@@ -13,8 +13,8 @@ use crate::pagination::{
 };
 use crate::style::{
     ARROW_SIZE, CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK,
-    LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER,
-    STEP_FONT_SIZE, STROKE, SUBPROCESS_BAR, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
+    LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER, STROKE,
+    SUBPROCESS_BAR, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
 };
 use crate::template::template_for;
 
@@ -183,16 +183,28 @@ fn render_frame(
     }
 
     // Swimlanes
-    for lane in &frame.lanes {
+    for (idx, lane) in frame.lanes.iter().enumerate() {
         write_rect(out, lane.rect, PAPER, FRAME_LINE, FRAME_STROKE);
         write_rect(out, lane.header, PAPER, FRAME_LINE, FRAME_STROKE);
 
         if !lane.name.is_empty() {
             let hx = lane.header.x + lane.header.width / 2.0;
             let hy = lane.header.y + lane.header.height / 2.0;
+            let (font, size, bold) =
+                flow.lanes
+                    .get(idx)
+                    .map_or((LANE_FONT, LANE_FONT_SIZE, true), |l| {
+                        (
+                            l.effective_font(),
+                            l.effective_font_size(),
+                            l.effective_bold(),
+                        )
+                    });
+            let weight = if bold { "700" } else { "400" };
             let _ = writeln!(
                 out,
-                r#"<text x="{hx:.2}" y="{hy:.2}" transform="rotate(-90 {hx:.2} {hy:.2})" fill="{INK}" font-family="{LANE_FONT}, {FONT_FALLBACK_LANE}" font-size="{LANE_FONT_SIZE:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                r#"<text x="{hx:.2}" y="{hy:.2}" transform="rotate(-90 {hx:.2} {hy:.2})" fill="{INK}" font-family="{}, {FONT_FALLBACK_LANE}" font-size="{size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                xml_escape(font),
                 xml_escape(&lane.name)
             );
         }
@@ -236,8 +248,11 @@ fn render_connectors(out: &mut String, flow: &Flow, layout: &ComputedLayout) {
             && !label.trim().is_empty()
             && let Some(pt) = line_label_point(points)
         {
-            let est_w = (label.chars().count() as f64 * LINE_FONT_SIZE * 0.56).max(20.0) + 8.0;
-            let est_h = LINE_FONT_SIZE + 4.0;
+            let font = line.effective_font();
+            let font_size = line.effective_font_size();
+            let weight = if line.effective_bold() { "700" } else { "400" };
+            let est_w = (label.chars().count() as f64 * font_size * 0.56).max(20.0) + 8.0;
+            let est_h = font_size + 4.0;
             let _ = writeln!(
                 out,
                 r#"<rect x="{:.2}" y="{:.2}" width="{est_w:.2}" height="{est_h:.2}" fill="{PAPER}"/>"#,
@@ -246,9 +261,10 @@ fn render_connectors(out: &mut String, flow: &Flow, layout: &ComputedLayout) {
             );
             let _ = writeln!(
                 out,
-                r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{LINE_FONT_SIZE:.2}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+                r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
                 pt.x,
                 pt.y,
+                xml_escape(font),
                 xml_escape(label)
             );
         }
@@ -338,7 +354,14 @@ fn render_step(out: &mut String, step: &Step, rect: Rect) {
             (rect.width - inset_x * 2.0).max(20.0),
             (rect.height - TEXT_SPACING * 2.0).max(14.0),
         );
-        write_wrapped_text(out, text_rect, &step.text, STEP_FONT_SIZE, false);
+        write_wrapped_text(
+            out,
+            text_rect,
+            &step.text,
+            step.effective_font(),
+            step.effective_font_size(),
+            step.effective_bold(),
+        );
     }
 
     // Top-left number badge
@@ -369,7 +392,7 @@ fn render_step(out: &mut String, step: &Step, rect: Rect) {
             (doc.width - TEXT_SPACING * 2.0).max(16.0),
             (doc.height - 11.0).max(12.0),
         );
-        write_wrapped_text(out, text_rect, doc_text, DOCUMENT_FONT_SIZE, false);
+        write_wrapped_text(out, text_rect, doc_text, FONT, DOCUMENT_FONT_SIZE, false);
     }
 }
 
@@ -401,7 +424,14 @@ fn write_rect(out: &mut String, rect: Rect, fill: &str, stroke: &str, stroke_wid
     );
 }
 
-fn write_wrapped_text(out: &mut String, rect: Rect, text: &str, font_size: f64, bold: bool) {
+fn write_wrapped_text(
+    out: &mut String,
+    rect: Rect,
+    text: &str,
+    font: &str,
+    font_size: f64,
+    bold: bool,
+) {
     let max_chars = ((rect.width / (font_size * 0.52)).floor() as usize).max(4);
     let mut lines: Vec<String> = Vec::new();
     for raw_line in text.split('\n') {
@@ -436,7 +466,8 @@ fn write_wrapped_text(out: &mut String, rect: Rect, text: &str, font_size: f64, 
         let y = start_y + (idx as f64) * line_height;
         let _ = writeln!(
             out,
-            r#"<text x="{cx:.2}" y="{y:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            r#"<text x="{cx:.2}" y="{y:.2}" fill="{INK}" font-family="{}, {FONT_FALLBACK_SANS}" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            xml_escape(font),
             xml_escape(line)
         );
     }

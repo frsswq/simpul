@@ -20,8 +20,8 @@ use std::time::Instant;
 
 use flow_core::{
     DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History,
-    OffPageConnector, StepKind, load_flow_bytes, page_break_columns, rename_lane, sample_flow,
-    set_document, set_label, split_flow_pages, update_step_number, update_step_text,
+    OffPageConnector, StepKind, load_flow_bytes, page_break_columns, sample_flow, set_document,
+    set_label, split_flow_pages, update_step_number, update_step_text,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -81,7 +81,6 @@ pub struct FlowchartEditor {
     step_number_input: Entity<InputState>,
     step_doc_input: Entity<InputState>,
     line_label_input: Entity<InputState>,
-    lane_inputs: Vec<(String, Entity<InputState>, Subscription)>,
     syncing_inputs: bool,
     needs_inspector_sync: bool,
 
@@ -315,7 +314,6 @@ impl FlowchartEditor {
             step_number_input,
             step_doc_input,
             line_label_input,
-            lane_inputs: Vec::new(),
             syncing_inputs: false,
             needs_inspector_sync: false,
             current_file,
@@ -572,51 +570,6 @@ impl FlowchartEditor {
                     s.set_value(lbl, window, cx);
                 }
             });
-        }
-
-        // Sync lane inputs to match current lane ids and order.
-        let existing_ids: Vec<&str> = self
-            .lane_inputs
-            .iter()
-            .map(|(id, _, _)| id.as_str())
-            .collect();
-        let target_ids: Vec<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
-        if existing_ids == target_ids {
-            for (lane, (_, input, _)) in flow.lanes.iter().zip(self.lane_inputs.iter()) {
-                let name = lane.name.clone();
-                input.update(cx, |s, cx| {
-                    if s.value().as_ref() != name {
-                        s.set_value(name, window, cx);
-                    }
-                });
-            }
-        } else {
-            let mut next_inputs = Vec::with_capacity(flow.lanes.len());
-            for lane in &flow.lanes {
-                let lane_id = lane.id.clone();
-                let lane_name = lane.name.clone();
-                let input = cx.new(|cx| {
-                    let mut st = InputState::new(window, cx).placeholder("Swimlane name");
-                    st.set_value(lane_name, window, cx);
-                    st
-                });
-                let sub = cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this, state, event: &InputEvent, _window, cx| {
-                        if !this.syncing_inputs && matches!(event, InputEvent::Change) {
-                            let val = state.read(cx).value().to_string();
-                            this.apply_coalesced_edit(
-                                format!("lane:name:{lane_id}"),
-                                |f| rename_lane(f, &lane_id, val.clone()),
-                                cx,
-                            );
-                        }
-                    },
-                );
-                next_inputs.push((lane.id.clone(), input, sub));
-            }
-            self.lane_inputs = next_inputs;
         }
 
         self.syncing_inputs = false;

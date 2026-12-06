@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::logo::decode_logo_png_base64;
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, Lane, Line, Point, Rect, Side, StepKind, Waypoint,
+    DocumentStyle, End, Flow, FlowLogo, Lane, Line, Point, Rect, Side, StepKind, TextStyle,
+    Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
@@ -24,6 +25,21 @@ use super::parse::{ParsedDiagram, RawCell, parse_first_diagram};
 pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
     let diagram = parse_first_diagram(xml)?;
     build_flow_from_diagram(diagram)
+}
+
+fn parse_drawio_text_style(style: &HashMap<String, String>) -> TextStyle {
+    let font = style.get("simpulFont").cloned();
+    let size = style
+        .get("simpulFontSize")
+        .and_then(|s| s.trim().parse::<u16>().ok());
+    let bold = style
+        .get("simpulBold")
+        .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        });
+    TextStyle { font, size, bold }.sanitized()
 }
 
 fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
@@ -310,6 +326,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         lanes.push(Lane {
             id: "l0".to_owned(),
             name: "Process".to_owned(),
+            style: TextStyle::default(),
         });
         lane_bands.push(("l0".to_owned(), top_y, top_y + template.frame.lane_height));
     } else {
@@ -334,6 +351,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 } else {
                     cell.value.clone()
                 },
+                style: parse_drawio_text_style(&cell.style),
             });
         }
     }
@@ -431,6 +449,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             document_style,
             explicit_col,
             explicit_track,
+            style: parse_drawio_text_style(&cell.style),
         });
     }
 
@@ -488,6 +507,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             },
             label,
             via,
+            style: parse_drawio_text_style(&cell.style),
         });
     }
 

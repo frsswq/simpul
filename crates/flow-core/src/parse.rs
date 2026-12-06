@@ -8,7 +8,7 @@ use thiserror::Error;
 use crate::edits::compact_lane_tracks;
 use crate::model::{
     DocumentStyle, End, Flow, FlowLogo, Lane, Line, MAX_LINE_WAYPOINTS, Point, Side, Step,
-    StepKind, Waypoint,
+    StepKind, TextStyle, Waypoint,
 };
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 
@@ -39,6 +39,8 @@ struct WireFlow {
 struct WireLane {
     id: String,
     name: String,
+    #[serde(default)]
+    style: TextStyle,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,6 +69,8 @@ struct WireStep {
     document: Option<String>,
     #[serde(default)]
     document_style: DocumentStyle,
+    #[serde(default)]
+    style: TextStyle,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +95,8 @@ struct WireLine {
     label: Option<String>,
     #[serde(default)]
     via: Vec<WireWaypoint>,
+    #[serde(default)]
+    style: TextStyle,
 }
 
 /// Parse and validate a flowchart JSON document (native grid format or legacy pixel format).
@@ -115,6 +121,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         lanes.push(Lane {
             id: lane.id,
             name: lane.name,
+            style: lane.style.sanitized(),
         });
     }
     let fallback_lane = lanes[0].id.clone();
@@ -175,6 +182,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 col,
                 document,
                 document_style,
+                style: step.style.sanitized(),
             });
         }
         compact_lane_tracks(&mut out);
@@ -218,6 +226,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
                 document_style: step.document_style,
                 explicit_col: step.col,
                 explicit_track: step.track,
+                style: step.style.sanitized(),
             });
         }
         quantize_steps_to_grid(&lanes, raw)
@@ -282,6 +291,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
             },
             label: line.label.filter(|s| !s.is_empty()),
             via,
+            style: line.style.sanitized(),
         });
     }
 

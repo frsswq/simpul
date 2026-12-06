@@ -3,6 +3,73 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+use crate::style::{FONT, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE};
+
+/// Minimum and maximum font sizes in CSS pixels (`96 px/in`, so `12 px == 9 pt` in Visio).
+pub const MIN_FONT_SIZE: u16 = 6;
+pub const MAX_FONT_SIZE: u16 = 72;
+
+/// Curated cross-platform / Visio-compatible font family presets available in Properties.
+pub const FONT_PRESETS: [&str; 6] = [
+    "Arial Narrow",
+    "Arial",
+    "Calibri",
+    "Segoe UI",
+    "Georgia",
+    "Times New Roman",
+];
+
+/// Curated Visio-style font size presets in CSS pixels (`96 px/in`).
+pub const FONT_SIZE_PRESETS: [u16; 7] = [8, 10, 11, 12, 14, 16, 18];
+
+/// Optional per-element typography override (`None` fields inherit template defaults).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct TextStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// Font size in CSS pixels (`96 px/in`), valid in `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+}
+
+impl TextStyle {
+    pub const fn is_default(&self) -> bool {
+        self.font.is_none() && self.size.is_none() && self.bold.is_none()
+    }
+
+    /// Normalize blank fonts to `None` and clamp sizes into `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
+    pub fn sanitized(self) -> Self {
+        Self {
+            font: self
+                .font
+                .map(|f| f.trim().to_owned())
+                .filter(|f| !f.is_empty()),
+            size: self.size.map(|s| s.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)),
+            bold: self.bold,
+        }
+    }
+
+    pub fn check_valid(&self, owner: &str) -> Result<(), String> {
+        if let Some(ref font) = self.font
+            && font.trim().is_empty()
+        {
+            return Err(format!(
+                "ValidTextStyle violated: {owner} has empty font family"
+            ));
+        }
+        if let Some(size) = self.size
+            && !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size)
+        {
+            return Err(format!(
+                "ValidTextStyle violated: {owner} font size {size} outside {MIN_FONT_SIZE}..={MAX_FONT_SIZE}"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Side of a step where a line end attaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -260,6 +327,22 @@ impl Rect {
 pub struct Lane {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "TextStyle::is_default")]
+    pub style: TextStyle,
+}
+
+impl Lane {
+    pub fn effective_font(&self) -> &str {
+        self.style.font.as_deref().unwrap_or(LANE_FONT)
+    }
+
+    pub fn effective_font_size(&self) -> f64 {
+        self.style.size.map_or(LANE_FONT_SIZE, f64::from)
+    }
+
+    pub fn effective_bold(&self) -> bool {
+        self.style.bold.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +365,9 @@ pub struct Step {
     /// Single or stacked multi-document visual icon for the attached document callout.
     #[serde(default, skip_serializing_if = "is_single_doc_style")]
     pub document_style: DocumentStyle,
+    /// Optional per-step font family, size, and weight overrides.
+    #[serde(default, skip_serializing_if = "TextStyle::is_default")]
+    pub style: TextStyle,
 }
 
 impl Step {
@@ -291,6 +377,18 @@ impl Step {
             track: self.track,
             col: self.col,
         }
+    }
+
+    pub fn effective_font(&self) -> &str {
+        self.style.font.as_deref().unwrap_or(FONT)
+    }
+
+    pub fn effective_font_size(&self) -> f64 {
+        self.style.size.map_or(STEP_FONT_SIZE, f64::from)
+    }
+
+    pub fn effective_bold(&self) -> bool {
+        self.style.bold.unwrap_or(false)
     }
 }
 
@@ -399,6 +497,23 @@ pub struct Line {
     /// Optional user-adjusted orthogonal interior waypoints (empty = automatic routing).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<Waypoint>,
+    /// Optional per-connector label font family, size, and weight overrides.
+    #[serde(default, skip_serializing_if = "TextStyle::is_default")]
+    pub style: TextStyle,
+}
+
+impl Line {
+    pub fn effective_font(&self) -> &str {
+        self.style.font.as_deref().unwrap_or(FONT)
+    }
+
+    pub fn effective_font_size(&self) -> f64 {
+        self.style.size.map_or(LINE_FONT_SIZE, f64::from)
+    }
+
+    pub fn effective_bold(&self) -> bool {
+        self.style.bold.unwrap_or(false)
+    }
 }
 
 /// Optional replacement for the top-left flowchart brand mark (`None` uses the template default).
@@ -476,6 +591,7 @@ impl Flow {
             if !lane_ids.insert(lane.id.as_str()) {
                 return Err(format!("duplicate lane id \"{}\"", lane.id));
             }
+            lane.style.check_valid(&format!("lane \"{}\"", lane.id))?;
         }
 
         let mut step_ids = HashSet::with_capacity(self.steps.len());
@@ -527,6 +643,7 @@ impl Flow {
                     step.id
                 ));
             }
+            step.style.check_valid(&format!("step \"{}\"", step.id))?;
         }
 
         for (lane_id, tracks) in &tracks_per_lane {
@@ -584,6 +701,7 @@ impl Flow {
                     line.via.len()
                 ));
             }
+            line.style.check_valid(&format!("line \"{}\"", line.id))?;
         }
 
         Ok(())

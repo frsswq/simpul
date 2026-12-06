@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use flow_core::{
-    DocumentStyle, End, Flow, GridSlot, History, Lane, Side, StepKind, add_line, parse_flow_json,
-    place_step, reconnect_line, remove_lane, renumber, set_document, set_document_style, set_label,
-    set_lanes, toggle_step_number, update_step_kind, update_step_number, update_step_text,
+    DocumentStyle, End, Flow, GridSlot, History, Lane, Side, StepKind, TextStyle, add_line,
+    parse_flow_json, place_step, reconnect_line, remove_lane, renumber, set_document,
+    set_document_style, set_label, set_lanes, toggle_step_number, update_step_kind,
+    update_step_number, update_step_text,
 };
 
 use crate::{check, prop_export, prop_features, prop_layout};
@@ -91,6 +92,7 @@ pub(crate) fn gen_valid_flow(rng: &mut Rng, max_lanes: usize, max_steps: usize) 
             .map(|i| Lane {
                 id: format!("l{i}"),
                 name: format!("Lane {} & Co", i + 1),
+                style: TextStyle::default(),
             })
             .collect(),
         steps: Vec::new(),
@@ -265,10 +267,12 @@ fn prop_set_lanes_and_lane_ops(rng: &mut Rng) -> Result<(), String> {
             Lane {
                 id: "dup".to_owned(),
                 name: "First".to_owned(),
+                style: TextStyle::default(),
             },
             Lane {
                 id: "dup".to_owned(),
                 name: "Second".to_owned(),
+                style: TextStyle::default(),
             },
         ];
         let after_dup = set_lanes(&flow, dup_lanes);

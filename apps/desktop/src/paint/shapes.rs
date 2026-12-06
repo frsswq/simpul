@@ -1,8 +1,7 @@
 //! Step shape, document overlay, resize handles, ports, and `AutoConnect` painting.
 
 use flow_core::style::{
-    DOCUMENT_FONT_SIZE, FONT, NUMBER_FONT_SIZE, STEP_FONT_SIZE, STROKE, SUBPROCESS_BAR,
-    TEXT_SPACING,
+    DOCUMENT_FONT_SIZE, FONT, NUMBER_FONT_SIZE, STROKE, SUBPROCESS_BAR, TEXT_SPACING,
 };
 use flow_core::{
     ComputedLayout, DocumentStyle, Flow, Rect, Side, Step, StepKind, document_box_rect,
@@ -107,12 +106,17 @@ pub(super) fn paint_step(
             ),
         };
         let text_bounds = rect_to_screen(viewport, camera, inset_rect);
+        let weight = if step.effective_bold() {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        };
         paint_wrapped_text(
             text_bounds,
             &step.text,
-            FONT,
-            (STEP_FONT_SIZE * camera.zoom) as f32,
-            FontWeight::NORMAL,
+            step.effective_font(),
+            (step.effective_font_size() * camera.zoom) as f32,
+            weight,
             color_ink(),
             TextAlign::Center,
             window,

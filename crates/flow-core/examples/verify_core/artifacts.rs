@@ -6,8 +6,8 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind, end_point_rect, frame_of,
-    layout_flow, line_hops, parse_flow_json, sample_flow, write_drawio, write_flow_json,
+    DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind, TextStyle, end_point_rect,
+    frame_of, layout_flow, line_hops, parse_flow_json, sample_flow, write_drawio, write_flow_json,
     write_vsdx,
 };
 use quick_xml::escape::resolve_predefined_entity;
@@ -38,6 +38,7 @@ fn stress_flow() -> Flow {
         col,
         document: None,
         document_style: DocumentStyle::Single,
+        style: TextStyle::default(),
     };
 
     let mut s2 = mk_step(
@@ -84,6 +85,7 @@ fn stress_flow() -> Flow {
         },
         label: label.map(ToOwned::to_owned),
         via: Vec::new(),
+        style: TextStyle::default(),
     };
 
     // Line e2 runs horizontally across lane l0 (from s2 col 1 right to s3 col 3 left).
@@ -128,10 +130,12 @@ fn stress_flow() -> Flow {
             Lane {
                 id: "l0".to_owned(),
                 name: "Engineering & R&D".to_owned(),
+                style: TextStyle::default(),
             },
             Lane {
                 id: "l1".to_owned(),
                 name: "QA <Sign-Off>".to_owned(),
+                style: TextStyle::default(),
             },
         ],
         steps,

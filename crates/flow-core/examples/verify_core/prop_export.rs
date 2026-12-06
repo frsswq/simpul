@@ -1,14 +1,16 @@
 //! Generative export and round-trip property tests for `.vsdx`, `.drawio`, `.json`, and `.svg`
 //! covering historical bugs `2b9bacc`, `b642009`, `95ce455`, `7d00cf6`, and `1fa1349`.
 
+use std::collections::HashSet;
 use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    DocumentStyle, End, Flow, Point, Rect, Side, document_box_rect, document_stack_back_rect,
-    drag_path_segment, frame_of, has_manual_routing, layout_flow, load_flow_bytes, new_flow,
-    parse_flow_json, reconnect_line, reset_line_routing, reset_line_via, sample_flow,
-    set_line_sides, set_line_via, write_drawio, write_flow_json, write_svg, write_vsdx,
+    DocumentStyle, End, Flow, Point, Rect, Side, TextStylePatch, apply_text_style_to_items,
+    apply_text_style_to_lane, document_box_rect, document_stack_back_rect, drag_path_segment,
+    frame_of, has_manual_routing, layout_flow, load_flow_bytes, new_flow, parse_flow_json,
+    reconnect_line, reset_line_routing, reset_line_via, sample_flow, set_line_sides, set_line_via,
+    write_drawio, write_flow_json, write_svg, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -478,6 +480,78 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
     check(
         reconnected.lines[0].via.is_empty() && reconnected.lines[0].from.side == Some(Side::Right),
         "reconnect_line did not preserve static/dynamic ends and clear via",
+    )?;
+
+    // 3. Batch single/multi-select and swimlane typography (Font, Size, StepSize, Bold, Reset)
+    // round-trips losslessly across `.json`, `.drawio`, and `.vsdx`.
+    let batch_ids = HashSet::from([
+        sample.steps[1].id.clone(),
+        sample.steps[2].id.clone(),
+        sample.lines[0].id.clone(),
+    ]);
+    let mut styled = apply_text_style_to_items(
+        &sample,
+        &batch_ids,
+        &TextStylePatch::Font(Some("Calibri".to_owned())),
+    );
+    styled = apply_text_style_to_items(&styled, &batch_ids, &TextStylePatch::Size(Some(14)));
+    styled = apply_text_style_to_items(&styled, &batch_ids, &TextStylePatch::StepSize(2));
+    styled = apply_text_style_to_items(&styled, &batch_ids, &TextStylePatch::Bold(Some(true)));
+    styled = apply_text_style_to_lane(
+        &styled,
+        &sample.lanes[0].id,
+        &TextStylePatch::Font(Some("Georgia".to_owned())),
+    );
+    styled = apply_text_style_to_lane(
+        &styled,
+        &sample.lanes[0].id,
+        &TextStylePatch::Size(Some(13)),
+    );
+    styled = apply_text_style_to_lane(
+        &styled,
+        &sample.lanes[0].id,
+        &TextStylePatch::Bold(Some(false)),
+    );
+    styled.check_invariants()?;
+    check(
+        styled.steps[1].effective_font() == "Calibri"
+            && styled.steps[1].effective_font_size() == 16.0
+            && styled.steps[1].effective_bold()
+            && styled.lines[0].effective_font() == "Calibri"
+            && styled.lanes[0].effective_font() == "Georgia"
+            && !styled.lanes[0].effective_bold(),
+        "batch typography patch did not apply to multi-selected items and swimlane",
+    )?;
+
+    let styled_json = write_flow_json(&styled).map_err(|e| format!("styled json: {e}"))?;
+    check(
+        parse_flow_json(&styled_json).map_err(|e| format!("styled parse json: {e}"))? == styled,
+        "TextStyle JSON round-trip mismatch",
+    )?;
+    let styled_drawio = write_drawio(&styled);
+    parse_xml_strict("styled.drawio", &styled_drawio)?;
+    check(
+        load_flow_bytes(styled_drawio.as_bytes()).map_err(|e| format!("styled drawio: {e}"))?
+            == styled,
+        "TextStyle .drawio round-trip mismatch",
+    )?;
+    let styled_vsdx = write_vsdx(&styled).map_err(|e| format!("styled vsdx: {e}"))?;
+    check_vsdx_properties("styled.vsdx", &styled, &styled_vsdx)?;
+    check(
+        load_flow_bytes(&styled_vsdx).map_err(|e| format!("styled load vsdx: {e}"))? == styled,
+        "TextStyle .vsdx round-trip mismatch",
+    )?;
+    let styled_svg = write_svg(&styled);
+    parse_xml_strict("styled.svg", &styled_svg)?;
+    check(
+        styled_svg.contains("Calibri") && styled_svg.contains("Georgia"),
+        "TextStyle SVG did not emit custom font families",
+    )?;
+
+    let reset_items = apply_text_style_to_items(&styled, &batch_ids, &TextStylePatch::Reset);
+    check(
+        reset_items.steps[1].style.is_default() && reset_items.lines[0].style.is_default(),
+        "TextStylePatch::Reset did not clear item overrides",
     )?;
 
     Ok(())

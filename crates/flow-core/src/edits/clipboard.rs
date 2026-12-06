@@ -127,6 +127,7 @@ pub fn paste_clipboard(
             col: placed_col,
             document,
             document_style,
+            style: src.style.clone(),
         });
     }
 
@@ -163,6 +164,7 @@ pub fn paste_clipboard(
             },
             label: src_line.label.clone().filter(|s| !s.is_empty()),
             via: Vec::new(),
+            style: src_line.style.clone(),
         });
     }
 

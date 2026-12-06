@@ -16,11 +16,13 @@ use crate::geometry::{
     ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
     logo_fit_rect, logo_place, number_box_rect, shows_number,
 };
-use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, Waypoint};
+use crate::model::{
+    DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
+};
 use crate::pagination::encode_page_breaks;
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, NUMBER_FONT_SIZE,
-    PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT,
+    PAPER, PX_PER_INCH, STROKE, TEXT_SPACING, TITLE_FONT,
 };
 use crate::svg_path::PathError;
 use crate::template::template_for;
@@ -115,6 +117,22 @@ fn sheet_refs(ids: &[usize]) -> String {
 
 fn sum_depends(clauses: &[String]) -> String {
     format!("SUM({})", clauses.join(","))
+}
+
+fn push_text_style_props<'a>(
+    props: &mut Vec<(&'a str, &'a str)>,
+    style: &'a TextStyle,
+    size_storage: Option<&'a str>,
+) {
+    if let Some(ref font) = style.font {
+        props.push(("SimpulFont", font.as_str()));
+    }
+    if let Some(sz) = size_storage {
+        props.push(("SimpulFontSize", sz));
+    }
+    if let Some(bold) = style.bold {
+        props.push(("SimpulBold", if bold { "1" } else { "0" }));
+    }
 }
 
 /// Export a flowchart to native Visio `.vsdx` bytes using a supplied starter `.vsdx` archive.
@@ -309,6 +327,10 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             clauses.push(format!("DEPENDSON(1,{})", sheet_refs(members)));
         }
         let lane_rel = sum_depends(&clauses);
+        let lane_model = &flow.lanes[idx];
+        let lane_size_s = lane_model.style.size.map(|s| s.to_string());
+        let mut lane_props: Vec<(&str, &str)> = vec![("LaneId", lane.id.as_str())];
+        push_text_style_props(&mut lane_props, &lane_model.style, lane_size_s.as_deref());
         page.swimlane(
             lid,
             body_id,
@@ -317,9 +339,12 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             &lane_master,
             lane.rect,
             lane.header.width,
-            &lane.id,
             &lane.name,
+            lane_model.effective_font(),
+            lane_model.effective_font_size(),
+            lane_model.effective_bold(),
             &lane_rel,
+            &lane_props,
         )?;
         let div_rel =
             format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef(),Sheet.{lid}!SheetRef()))");
@@ -430,6 +455,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
         };
         let via_encoded = Waypoint::encode_list(&line.via, ';');
+        let line_size_s = line.style.size.map(|s| s.to_string());
         let mut props: Vec<(&str, &str)> = vec![("LineId", line.id.as_str())];
         if let Some(side) = line.from.side {
             props.push(("SimpulFromSide", side.as_str()));
@@ -440,6 +466,7 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         if let Some(ref encoded) = via_encoded {
             props.push(("SimpulVia", encoded.as_str()));
         }
+        push_text_style_props(&mut props, &line.style, line_size_s.as_deref());
 
         page.line(
             line_sheet_ids[index],
@@ -454,6 +481,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
             },
             &connector_master,
             line.label.as_deref(),
+            line.effective_font(),
+            line.effective_font_size(),
+            line.effective_bold(),
             Some(&conn_rel),
             &props,
         )?;
@@ -500,13 +530,15 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
         let rel_str = (!rel_clauses.is_empty()).then(|| sum_depends(&rel_clauses));
         let col_s = step.col.to_string();
         let track_s = step.track.to_string();
-        let props = [
+        let step_size_s = step.style.size.map(|s| s.to_string());
+        let mut props: Vec<(&str, &str)> = vec![
             ("StepId", step.id.as_str()),
             ("SimpulKind", kind_tag(step.kind)),
             ("SimpulCol", col_s.as_str()),
             ("SimpulTrack", track_s.as_str()),
             ("SimpulDocStyle", step.document_style.as_str()),
         ];
+        push_text_style_props(&mut props, &step.style, step_size_s.as_deref());
 
         page.master_shape(
             sid,
@@ -517,8 +549,9 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
                 line: Some(INK),
                 weight: STROKE,
                 text: Some(&step.text),
-                font: FONT,
-                size: STEP_FONT_SIZE,
+                font: step.effective_font(),
+                size: step.effective_font_size(),
+                bold: step.effective_bold(),
                 margins: Margins {
                     left: Some(TEXT_SPACING),
                     right: Some(TEXT_SPACING),

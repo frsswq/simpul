@@ -9,8 +9,8 @@ use quick_xml::events::{BytesDecl, Event};
 use crate::logo::Logo;
 use crate::model::{Point, Rect};
 use crate::style::{
-    FONT, FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE,
-    PAPER, PX_PER_INCH, STROKE, TITLE_FONT, TITLE_FONT_SIZE,
+    FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, PAPER, PX_PER_INCH, STROKE, TITLE_FONT,
+    TITLE_FONT_SIZE,
 };
 use crate::svg_path::path_polygons;
 
@@ -249,9 +249,12 @@ impl PageWriter {
         master: &MasterInfo,
         rect: Rect,
         header_width_px: f64,
-        lane_id: &str,
         lane_name: &str,
+        font: &str,
+        font_size: f64,
+        bold: bool,
         relationships: &str,
+        props: &[(&str, &str)],
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
@@ -300,7 +303,7 @@ impl PageWriter {
                         Ok(())
                     })?;
 
-                write_properties(w, &[("LaneId", lane_id)])?;
+                write_properties(w, props)?;
 
                 w.create_element("Shapes").write_inner_content(|w| {
                     w.create_element("Shape")
@@ -342,7 +345,7 @@ impl PageWriter {
                             write_cell_str(w, "LineColor", FRAME_LINE, None)?;
                             write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
                             write_inh_text_box(w, height / 2.0, header_h / 2.0, height, header_h)?;
-                            write_text_style(w, LANE_FONT, LANE_FONT_SIZE, true, INK)?;
+                            write_text_style(w, font, font_size, bold, INK)?;
                             write_paragraph(w, Align::Center)?;
                             write_inh_box_geometry(w, height, header_h)?;
                             write_text_elem(w, Some(lane_name))?;
@@ -597,6 +600,9 @@ impl PageWriter {
         to: Glue,
         master: &MasterInfo,
         label: Option<&str>,
+        font: &str,
+        font_size: f64,
+        bold: bool,
         relationships: Option<&str>,
         props: &[(&str, &str)],
     ) -> Result<(), VsdxError> {
@@ -674,7 +680,7 @@ impl PageWriter {
                 }
 
                 write_properties(w, props)?;
-                write_text_style(w, FONT, LINE_FONT_SIZE, false, INK)?;
+                write_text_style(w, font, font_size, bold, INK)?;
                 w.create_element("Section")
                     .with_attributes([("N", "Geometry"), ("IX", "0")])
                     .write_inner_content(|w| {

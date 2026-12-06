@@ -12,12 +12,13 @@ use crate::geometry::{
     shows_number, step_by_id,
 };
 use crate::logo::{Logo, logo_svg};
-use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind, Waypoint};
+use crate::model::{
+    DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind, TextStyle, Waypoint,
+};
 use crate::pagination::encode_page_breaks;
 use crate::style::{
     CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE,
-    LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, STEP_FONT_SIZE,
-    STROKE, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
+    LANE_DIVIDER, NUMBER_FONT_SIZE, STROKE, TEXT_SPACING, TITLE_FONT, TITLE_FONT_SIZE,
 };
 use crate::template::template_for;
 
@@ -27,8 +28,29 @@ fn box_style() -> String {
     )
 }
 
+fn simpul_text_style_attrs(style: &TextStyle) -> String {
+    let mut out = String::new();
+    if let Some(ref font) = style.font {
+        out.push_str("simpulFont=");
+        out.push_str(font);
+        out.push(';');
+    }
+    if let Some(size) = style.size {
+        out.push_str("simpulFontSize=");
+        out.push_str(&size.to_string());
+        out.push(';');
+    }
+    if let Some(bold) = style.bold {
+        out.push_str(if bold {
+            "simpulBold=1;"
+        } else {
+            "simpulBold=0;"
+        });
+    }
+    out
+}
+
 fn step_style(step: &Step) -> String {
-    let base = box_style();
     let (shape_part, kind_tag) = match step.kind {
         StepKind::Process => ("", "process"),
         StepKind::Decision => ("shape=mxgraph.flowchart.decision;", "decision"),
@@ -41,9 +63,18 @@ fn step_style(step: &Step) -> String {
     } else {
         ""
     };
+    let bold_part = if step.effective_bold() {
+        "fontStyle=1;"
+    } else {
+        ""
+    };
+    let custom_text = simpul_text_style_attrs(&step.style);
     format!(
-        "{base}{shape_part}fontSize={STEP_FONT_SIZE};simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}",
-        step.col, step.track
+        "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={};{shape_part}fontSize={};{bold_part}simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}{custom_text}",
+        step.effective_font(),
+        num(step.effective_font_size()),
+        step.col,
+        step.track
     )
 }
 
@@ -69,7 +100,7 @@ fn document_back_style() -> String {
 
 fn line_style() -> String {
     format!(
-        "edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=0;jettySize=20;endArrow=open;strokeWidth={STROKE};jumpStyle=arc;jumpSize={JUMP_SIZE};fontFamily={FONT};fontSize={LINE_FONT_SIZE};"
+        "edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=0;jettySize=20;endArrow=open;strokeWidth={STROKE};jumpStyle=arc;jumpSize={JUMP_SIZE};"
     )
 }
 
@@ -345,8 +376,16 @@ pub fn write_drawio(flow: &Flow) -> String {
                                         });
                                     let via_override = Waypoint::encode_list(&line.via, '|')
                                         .map_or_else(String::new, |v| format!("simpulVia={v};"));
+                                    let bold_part = if line.effective_bold() {
+                                        "fontStyle=1;"
+                                    } else {
+                                        ""
+                                    };
+                                    let custom_text = simpul_text_style_attrs(&line.style);
                                     let edge_style = format!(
-                                        "{edge_base}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{via_override}",
+                                        "{edge_base}fontFamily={};fontSize={};{bold_part}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{via_override}{custom_text}",
+                                        line.effective_font(),
+                                        num(line.effective_font_size()),
                                         num(exit_x),
                                         num(exit_y),
                                         num(entry_x),
@@ -405,11 +444,16 @@ pub fn write_drawio(flow: &Flow) -> String {
                                 }
 
                                 let mut lane_top: HashMap<&str, f64> = HashMap::new();
-                                for lane in &frame.lanes {
+                                for (lane_idx, lane) in frame.lanes.iter().enumerate() {
                                     lane_top.insert(lane.id.as_str(), lane.rect.y);
+                                    let lane_model = &flow.lanes[lane_idx];
+                                    let bold_val = if lane_model.effective_bold() { "1" } else { "0" };
+                                    let custom_text = simpul_text_style_attrs(&lane_model.style);
                                     let lane_style = format!(
-                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={LANE_FONT};fontStyle=1;fontSize={LANE_FONT_SIZE};simpulRole=lane;",
+                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={};fontStyle={bold_val};fontSize={};simpulRole=lane;{custom_text}",
                                         num(lane.header.width),
+                                        lane_model.effective_font(),
+                                        num(lane_model.effective_font_size()),
                                     );
                                     write_vertex(
                                         w,

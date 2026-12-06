@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind};
+use crate::model::{DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind, TextStyle};
 
 fn make_step(
     id: &str,
@@ -24,6 +24,7 @@ fn make_step(
         col,
         document: document.map(ToOwned::to_owned),
         document_style: DocumentStyle::Single,
+        style: TextStyle::default(),
     }
 }
 
@@ -47,6 +48,7 @@ fn make_line(
         },
         label: label.map(ToOwned::to_owned),
         via: Vec::new(),
+        style: TextStyle::default(),
     }
 }
 
@@ -94,14 +96,17 @@ pub fn sample_flow() -> Flow {
             Lane {
                 id: "l0".to_owned(),
                 name: "Requester".to_owned(),
+                style: TextStyle::default(),
             },
             Lane {
                 id: "l1".to_owned(),
                 name: "Reviewer".to_owned(),
+                style: TextStyle::default(),
             },
             Lane {
                 id: "l2".to_owned(),
                 name: "Approver".to_owned(),
+                style: TextStyle::default(),
             },
         ],
         steps,

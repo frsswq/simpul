@@ -189,7 +189,7 @@ pub(super) fn paint_frame(
     }
 
     // Swimlanes
-    for lane in &frame.lanes {
+    for (idx, lane) in frame.lanes.iter().enumerate() {
         let lane_bounds = rect_to_screen(viewport, camera, lane.rect);
         window.paint_quad(quad(
             lane_bounds,
@@ -213,7 +213,26 @@ pub(super) fn paint_frame(
 
         // Bottom-to-top vertical lane header via rotated SVG (hidden during horizontal inline edit)
         if editing_lane != Some(lane.id.as_str()) && !lane.name.is_empty() {
-            paint_vertical_lane_header(header_bounds, &lane.name, camera.zoom, window, cx);
+            let (font, size, bold) =
+                flow.lanes
+                    .get(idx)
+                    .map_or((LANE_FONT, LANE_FONT_SIZE, true), |l| {
+                        (
+                            l.effective_font(),
+                            l.effective_font_size(),
+                            l.effective_bold(),
+                        )
+                    });
+            paint_vertical_lane_header(
+                header_bounds,
+                &lane.name,
+                font,
+                size,
+                bold,
+                camera.zoom,
+                window,
+                cx,
+            );
         }
 
         // 1 px dashed grey divider at the top of the lane body (Rule A6)
@@ -320,9 +339,13 @@ pub(super) fn paint_swimlane_overlays(
 }
 
 /// Render a lane name reading bottom-to-top using an inline SVG rotated -90 degrees.
+#[allow(clippy::too_many_arguments)]
 fn paint_vertical_lane_header(
     header_bounds: Bounds<Pixels>,
     name: &str,
+    font: &str,
+    base_font_size: f64,
+    bold: bool,
     zoom: f64,
     window: &mut Window,
     cx: &mut App,
@@ -335,12 +358,14 @@ fn paint_vertical_lane_header(
 
     let svg_w = (h_screen - (12.0 * zoom as f32)).max(12.0);
     let svg_h = (w_screen - (8.0 * zoom as f32)).max(12.0);
-    let font_size = (LANE_FONT_SIZE * zoom).clamp(6.0, 36.0);
+    let font_size = (base_font_size * zoom).clamp(6.0, 96.0);
+    let weight = if bold { "700" } else { "400" };
 
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w:.1}" height="{svg_h:.1}" viewBox="0 0 {svg_w:.1} {svg_h:.1}"><text x="{cx:.1}" y="{cy:.1}" fill="black" font-family="{LANE_FONT}, Carlito, DejaVu Sans, sans-serif" font-size="{font_size:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{text}</text></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w:.1}" height="{svg_h:.1}" viewBox="0 0 {svg_w:.1} {svg_h:.1}"><text x="{cx:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{font_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{text}</text></svg>"#,
         cx = svg_w / 2.0,
         cy = svg_h / 2.0,
+        font_esc = xml_escape(font),
         text = xml_escape(name),
     );
 

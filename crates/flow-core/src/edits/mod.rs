@@ -22,7 +22,11 @@ pub use self::ports::{
     reset_line_routing, reset_line_sides, reset_line_via, resolve_all_line_sides, set_line_sides,
     set_line_via,
 };
-use crate::model::{DocumentStyle, End, Flow, FlowLogo, GridSlot, Line, Step, StepKind};
+use crate::model::{
+    DocumentStyle, End, Flow, FlowLogo, GridSlot, Line, MAX_FONT_SIZE, MIN_FONT_SIZE, Step,
+    StepKind, TextStyle,
+};
+use crate::style::{LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE};
 
 pub(super) fn new_id<'a>(prefix: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let used: HashSet<&str> = taken.into_iter().collect();
@@ -217,6 +221,7 @@ pub fn place_step(flow: &Flow, kind: StepKind, slot: GridSlot) -> (Flow, Option<
         col: slot.col,
         document: None,
         document_style: DocumentStyle::Single,
+        style: TextStyle::default(),
     };
     let mut out = flow.clone();
     out.steps.push(step);
@@ -345,6 +350,7 @@ pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
         to,
         label: None,
         via: Vec::new(),
+        style: TextStyle::default(),
     };
     let mut out = flow.clone();
     out.lines.push(line);
@@ -384,6 +390,99 @@ pub fn set_label(flow: &Flow, id: &str, label: Option<String>) -> Flow {
         if line.id == id {
             line.label = clean;
             break;
+        }
+    }
+    out
+}
+
+/// Patch operation applied to one or more items' [`TextStyle`] (supports single and multi-select).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextStylePatch {
+    Font(Option<String>),
+    Size(Option<u16>),
+    Bold(Option<bool>),
+    /// Adjust font size by `delta` (`+1` / `-1`) relative to each item's current effective size.
+    StepSize(i16),
+    Reset,
+}
+
+fn apply_style_patch(style: &mut TextStyle, patch: &TextStylePatch, default_size: f64) {
+    match patch {
+        TextStylePatch::Font(font) => {
+            style.font = font
+                .as_ref()
+                .map(|f| f.trim().to_owned())
+                .filter(|f| !f.is_empty());
+        }
+        TextStylePatch::Size(size) => {
+            style.size = size.map(|s| s.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE));
+        }
+        TextStylePatch::Bold(bold) => {
+            style.bold = *bold;
+        }
+        TextStylePatch::StepSize(delta) => {
+            let current = i32::from(style.size.unwrap_or(default_size.round() as u16));
+            let next = (current + i32::from(*delta))
+                .clamp(i32::from(MIN_FONT_SIZE), i32::from(MAX_FONT_SIZE))
+                as u16;
+            style.size = Some(next);
+        }
+        TextStylePatch::Reset => {
+            *style = TextStyle::default();
+        }
+    }
+}
+
+/// Apply a [`TextStylePatch`] to all selected steps and connectors in `ids` (single or multi-select).
+pub fn apply_text_style_to_items<S: std::hash::BuildHasher>(
+    flow: &Flow,
+    ids: &HashSet<String, S>,
+    patch: &TextStylePatch,
+) -> Flow {
+    if ids.is_empty() {
+        return flow.clone();
+    }
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if ids.contains(&step.id) {
+            apply_style_patch(&mut step.style, patch, STEP_FONT_SIZE);
+        }
+    }
+    for line in &mut out.lines {
+        if ids.contains(&line.id) {
+            apply_style_patch(&mut line.style, patch, LINE_FONT_SIZE);
+        }
+    }
+    out
+}
+
+/// Apply a [`TextStylePatch`] to a swimlane header (`lane_id`).
+pub fn apply_text_style_to_lane(flow: &Flow, lane_id: &str, patch: &TextStylePatch) -> Flow {
+    let mut out = flow.clone();
+    for lane in &mut out.lanes {
+        if lane.id == lane_id {
+            apply_style_patch(&mut lane.style, patch, LANE_FONT_SIZE);
+            break;
+        }
+    }
+    out
+}
+
+/// Change shape kind across all selected steps in `ids` while upholding terminal shape policy.
+pub fn update_steps_kind<S: std::hash::BuildHasher>(
+    flow: &Flow,
+    ids: &HashSet<String, S>,
+    kind: StepKind,
+) -> Flow {
+    let mut out = flow.clone();
+    for step in &mut out.steps {
+        if ids.contains(&step.id) {
+            step.kind = kind;
+            if !kind.allows_document() {
+                step.document = None;
+                step.document_style = DocumentStyle::Single;
+                step.number.clear();
+            }
         }
     }
     out

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::edits::compact_lane_tracks;
-use crate::model::{DocumentStyle, Lane, Step, StepKind};
+use crate::model::{DocumentStyle, Lane, Step, StepKind, TextStyle};
 
 /// Horizontal center clustering tolerance (px) for assigning freeform shapes to shared columns.
 const COLUMN_CLUSTER_TOLERANCE: f64 = 55.0;
@@ -24,6 +24,7 @@ pub struct RawPlacedStep {
     /// Optional explicit grid address saved by Simpul for lossless round-trips.
     pub explicit_col: Option<u16>,
     pub explicit_track: Option<u16>,
+    pub style: TextStyle,
 }
 
 /// Quantize `raw_steps` onto unique `(lane, track, col)` grid slots.
@@ -128,6 +129,7 @@ pub fn quantize_steps_to_grid(lanes: &[Lane], raw_steps: Vec<RawPlacedStep>) -> 
                 col: assigned_col[idx],
                 document,
                 document_style,
+                style: raw.style.sanitized(),
             }
         })
         .collect();
@@ -185,6 +187,7 @@ fn try_restore_explicit_grid(
             col,
             document,
             document_style,
+            style: raw.style.clone().sanitized(),
         });
     }
     compact_lane_tracks(&mut out);
