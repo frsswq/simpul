@@ -7,12 +7,12 @@ use std::path::Path;
 
 use flow_core::{
     DraftStore, End, FlowLogo, FlowPage, GridSlot, OffPageDirection, Rect, StepKind, add_line,
-    compute_opc_layouts, duplicate_steps, extract_clipboard, import_logo_bytes, layout_flow,
-    load_flow_bytes, move_page_break, new_flow, off_page_tag, opc_gutters, page_break_columns,
-    parse_flow_json, paste_clipboard, place_step, read_vsdx, remove_lane, reset_page_breaks,
-    sample_flow, set_label, set_logo, set_page_breaks, split_flow_pages, toggle_page_break,
-    write_drawio, write_file_atomic, write_flow_json, write_pdf_paginated, write_png, write_svg,
-    write_svg_pages, write_vsdx,
+    auto_page_break_columns, compute_opc_layouts, duplicate_steps, enable_auto_page_breaks,
+    extract_clipboard, import_logo_bytes, layout_flow, load_flow_bytes, move_page_break, new_flow,
+    off_page_tag, opc_gutters, page_break_columns, parse_flow_json, paste_clipboard, place_step,
+    read_vsdx, remove_lane, reset_page_breaks, sample_flow, set_label, set_logo, set_page_breaks,
+    split_flow_pages, toggle_page_break, write_drawio, write_file_atomic, write_flow_json,
+    write_pdf_paginated, write_png, write_svg, write_svg_pages, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -149,10 +149,21 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
         flow.check_invariants()?;
 
         let max_cols = 4u16;
+        // Page splitting is OFF by default (`page_breaks == None` stays a single page).
+        check(
+            page_break_columns(&flow, max_cols).is_empty()
+                && split_flow_pages(&flow, max_cols).len() == 1,
+            format!("trial {trial}: expected page splitting OFF by default"),
+        )?;
+
+        // Opting into auto page splitting produces >= 2 pages with paired OPCs.
+        let flow = enable_auto_page_breaks(&flow, max_cols);
         let pages = split_flow_pages(&flow, max_cols);
         let breaks = page_break_columns(&flow, max_cols);
         check(
-            pages.len() >= 2 && breaks.len() + 1 == pages.len(),
+            pages.len() >= 2
+                && breaks == auto_page_break_columns(&flow, max_cols)
+                && breaks.len() + 1 == pages.len(),
             format!("trial {trial}: expected >= 2 pages and matching page breaks"),
         )?;
 
@@ -283,16 +294,16 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
         let forced_one_page = toggle_page_break(&single_break, 3, max_cols);
         forced_one_page.check_invariants()?;
         check(
-            forced_one_page.page_breaks == Some(Vec::new())
+            forced_one_page.page_breaks.is_none()
                 && page_break_columns(&forced_one_page, max_cols).is_empty()
                 && split_flow_pages(&forced_one_page, max_cols).len() == 1,
-            format!("trial {trial}: removing last page break did not force 1 page"),
+            format!("trial {trial}: removing last page break did not disable page splitting"),
         )?;
-        let reset = reset_page_breaks(&forced_one_page);
+        let reset = reset_page_breaks(&custom);
         reset.check_invariants()?;
         check(
-            reset.page_breaks.is_none() && page_break_columns(&reset, max_cols) == breaks,
-            format!("trial {trial}: reset_page_breaks did not restore automatic splits"),
+            reset.page_breaks.is_none() && page_break_columns(&reset, max_cols).is_empty(),
+            format!("trial {trial}: reset_page_breaks did not disable page splitting"),
         )?;
 
         // Verify multi-page PDF 1.4 output on first 3 trials (fast rasterization check).
@@ -615,11 +626,7 @@ pub(crate) fn prop_custom_logo_roundtrip() -> Result<(), String> {
 /// atomic file writes leaving zero temporary files, and `.vsdx` archive safety limits.
 pub(crate) fn prop_page_breaks_atomic_and_zip_limits() -> Result<(), String> {
     let sample = sample_flow();
-    for (label, breaks) in [
-        ("auto", None),
-        ("single-page", Some(Vec::new())),
-        ("manual-cuts", Some(vec![2, 4])),
-    ] {
+    for (label, breaks) in [("off-default", None), ("manual-cuts", Some(vec![2, 4]))] {
         let mut flow = match breaks {
             None => reset_page_breaks(&sample),
             Some(cols) => set_page_breaks(&sample, cols),

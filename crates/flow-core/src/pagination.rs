@@ -74,24 +74,12 @@ pub fn off_page_tag(mut index: usize) -> String {
     chars.into_iter().rev().collect()
 }
 
-/// Column indices where page breaks fall in the full canvas (empty when the flow fits on 1 page).
-///
-/// Honors explicit user-adjusted `flow.page_breaks` (`Some(...)`) when set; otherwise splits
-/// automatically at multiples of `max_cols_per_page`.
-pub fn page_break_columns(flow: &Flow, max_cols_per_page: u16) -> Vec<u16> {
+/// Automatic column break positions every `max_cols_per_page` columns when the user opts into
+/// multi-page splitting (empty when the flowchart fits on 1 page).
+pub fn auto_page_break_columns(flow: &Flow, max_cols_per_page: u16) -> Vec<u16> {
     let Some(max_col) = flow.steps.iter().map(|s| s.col).max() else {
         return Vec::new();
     };
-    if let Some(ref manual) = flow.page_breaks {
-        let mut breaks: Vec<u16> = manual
-            .iter()
-            .copied()
-            .filter(|&col| col > 0 && col <= max_col)
-            .collect();
-        breaks.sort_unstable();
-        breaks.dedup();
-        return breaks;
-    }
     let per_page = max_cols_per_page.max(1);
     let mut breaks = Vec::new();
     let mut boundary = per_page;
@@ -102,6 +90,27 @@ pub fn page_break_columns(flow: &Flow, max_cols_per_page: u16) -> Vec<u16> {
         };
         boundary = next;
     }
+    breaks
+}
+
+/// Active column indices where page breaks fall in the full canvas.
+///
+/// Page splitting is OFF by default (`flow.page_breaks == None` returns an empty list so the
+/// flowchart remains a single unified page until the user enables page splitting or inserts a break).
+pub fn page_break_columns(flow: &Flow, _max_cols_per_page: u16) -> Vec<u16> {
+    let Some(max_col) = flow.steps.iter().map(|s| s.col).max() else {
+        return Vec::new();
+    };
+    let Some(ref manual) = flow.page_breaks else {
+        return Vec::new();
+    };
+    let mut breaks: Vec<u16> = manual
+        .iter()
+        .copied()
+        .filter(|&col| col > 0 && col <= max_col)
+        .collect();
+    breaks.sort_unstable();
+    breaks.dedup();
     breaks
 }
 
@@ -133,7 +142,7 @@ pub(crate) fn decode_page_breaks(raw: &str) -> Option<Vec<u16>> {
         return None;
     }
     if trimmed.eq_ignore_ascii_case("none") {
-        return Some(Vec::new());
+        return None;
     }
     let mut cols = Vec::new();
     for part in trimmed.split(',') {
@@ -293,6 +302,7 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
                 fields: flow.fields.clone(),
                 logo: flow.logo.clone(),
                 page_breaks: None,
+                spacing: flow.spacing,
                 lanes: flow.lanes.clone(),
                 steps,
                 lines: valid_lines,

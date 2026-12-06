@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind, TextStyle};
+use crate::model::{
+    DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step, StepKind, TextStyle,
+};
 
 fn make_step(
     id: &str,
@@ -92,6 +94,7 @@ pub fn sample_flow() -> Flow {
         fields,
         logo: None,
         page_breaks: None,
+        spacing: LayoutSpacing::default(),
         lanes: vec![
             Lane {
                 id: "l0".to_owned(),

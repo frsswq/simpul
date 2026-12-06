@@ -269,6 +269,12 @@ pub fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, V
     if let Some(encoded) = encode_page_breaks(flow.page_breaks.as_deref()) {
         cff_prop_storage.push(("SimpulPageBreaks".to_owned(), encoded));
     }
+    if let Some(h) = flow.spacing.horizontal {
+        cff_prop_storage.push(("SimpulSpacingH".to_owned(), h.to_string()));
+    }
+    if let Some(v) = flow.spacing.vertical {
+        cff_prop_storage.push(("SimpulSpacingV".to_owned(), v.to_string()));
+    }
     for (key, val) in &flow.fields {
         if key != template.title_field && key != template.code_field {
             cff_prop_storage.push((format!("SimpulField_{key}"), val.clone()));

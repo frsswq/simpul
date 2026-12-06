@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::model::{
-    DocumentStyle, End, Flow, Lane, Line, Rect, Side, StepKind, TextStyle, Waypoint,
+    DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::{FlowError, parse_flow_json};
@@ -78,6 +78,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
     let mut flow_id = "imported".to_owned();
     let mut template_id = "sop".to_owned();
     let mut page_breaks: Option<Vec<u16>> = None;
+    let mut spacing = LayoutSpacing::default();
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_sheets: HashSet<usize> = HashSet::new();
     let mut ordered_lane_sheets: Vec<usize> = Vec::new();
@@ -99,6 +100,16 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             }
             if let Some(raw_breaks) = shape.raw.props.get("SimpulPageBreaks") {
                 page_breaks = decode_page_breaks(raw_breaks);
+            }
+            if let Some(raw_h) = shape.raw.props.get("SimpulSpacingH")
+                && let Ok(h) = raw_h.trim().parse::<u16>()
+            {
+                spacing.horizontal = Some(h);
+            }
+            if let Some(raw_v) = shape.raw.props.get("SimpulSpacingV")
+                && let Ok(v) = raw_v.trim().parse::<u16>()
+            {
+                spacing.vertical = Some(v);
             }
             for (k, v) in &shape.raw.props {
                 if let Some(field_key) = k.strip_prefix("SimpulField_") {
@@ -471,6 +482,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         fields,
         logo,
         page_breaks,
+        spacing: spacing.sanitized(),
         lanes,
         steps,
         lines,

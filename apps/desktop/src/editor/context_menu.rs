@@ -536,14 +536,14 @@ impl FlowchartEditor {
                     .child(ctx_divider())
                     .child(ctx_item(
                         "ctx-pb-reset",
-                        "Reset to Automatic Breaks",
+                        "Disable Page Splitting",
                         None,
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.slots
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             this.apply_edit_and_sync(reset_page_breaks, window, cx);
-                            this.set_status("Reset page breaks to automatic.", false, cx);
+                            this.set_status("Page splitting disabled.", false, cx);
                         }),
                     ));
             }
@@ -602,14 +602,14 @@ impl FlowchartEditor {
                 if has_custom_breaks {
                     panel = panel.child(ctx_item(
                         "ctx-empty-reset-pb",
-                        "Reset to Automatic Breaks",
+                        "Disable Page Splitting",
                         None,
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.slots
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             this.apply_edit_and_sync(reset_page_breaks, window, cx);
-                            this.set_status("Reset page breaks to automatic.", false, cx);
+                            this.set_status("Page splitting disabled.", false, cx);
                         }),
                     ));
                 }

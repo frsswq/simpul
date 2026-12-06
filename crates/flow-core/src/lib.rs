@@ -22,13 +22,14 @@ pub use edits::{
     FlowClipboard, TextStylePatch, add_lane, add_line, apply_text_style_to_items,
     apply_text_style_to_lane, best_sides_between, chain_step, chain_step_same_lane, compact_grid,
     compact_lane_tracks, connect_toward, delete_column, drag_path_segment, duplicate_steps,
-    extract_clipboard, has_manual_routing, has_side_override, insert_column, insert_lane_at,
-    lane_at, move_lane, move_page_break, move_step_to_new_column, move_step_to_new_track,
-    move_step_to_slot, move_steps_by_delta, new_flow, next_step_id, paste_clipboard, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
-    rename_lane, renumber, reorder_lane, reset_line_routing, reset_line_sides, reset_line_via,
-    reset_page_breaks, resolve_all_line_sides, set_document, set_document_style, set_field,
-    set_label, set_lanes, set_line_sides, set_line_via, set_logo, set_page_breaks, step_at_slot,
+    enable_auto_page_breaks, extract_clipboard, has_manual_routing, has_side_override,
+    insert_column, insert_lane_at, lane_at, move_lane, move_page_break, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, new_flow, next_step_id,
+    paste_clipboard, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
+    remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_layout_spacing,
+    reset_line_routing, reset_line_sides, reset_line_via, reset_page_breaks,
+    resolve_all_line_sides, set_document, set_document_style, set_field, set_label, set_lanes,
+    set_layout_spacing, set_line_sides, set_line_via, set_logo, set_page_breaks, step_at_slot,
     step_toward, toggle_page_break, toggle_step_number, update_step_kind, update_step_number,
     update_step_text, update_steps_kind,
 };
@@ -54,14 +55,17 @@ pub use logo::{
     Logo, LogoError, BRAND_LOGO, decode_logo_png_base64, import_logo_bytes, logo_svg, png_dimensions,
 };
 pub use model::{
-    DocumentStyle, End, FONT_PRESETS, FONT_SIZE_PRESETS, Flow, FlowLogo, GridSlot, Lane, Line,
-    MAX_FONT_SIZE, MAX_LINE_WAYPOINTS, MIN_FONT_SIZE, Point, Rect, Side, Step, StepKind, TextStyle,
-    Waypoint,
+    DEFAULT_HORIZONTAL_SPACING, DEFAULT_VERTICAL_SPACING, DocumentStyle, End, FONT_PRESETS,
+    FONT_SIZE_PRESETS, Flow, FlowLogo, GridSlot, Lane, LayoutSpacing, Line, MAX_FONT_SIZE,
+    MAX_HORIZONTAL_SPACING, MAX_LINE_WAYPOINTS, MAX_VERTICAL_SPACING, MIN_FONT_SIZE,
+    MIN_HORIZONTAL_SPACING, MIN_VERTICAL_SPACING, Point, Rect, SPACING_PRESETS, Side, Step,
+    StepKind, TextStyle, Waypoint,
 };
 pub use pagination::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowPage, OPC_BADGE_HEIGHT, OPC_BADGE_TIP, OPC_BADGE_WIDTH,
-    OffPageConnector, OffPageDirection, OpcBadgeLayout, compute_opc_layouts, is_opc_on_right,
-    off_page_tag, opc_gutters, page_break_columns, split_flow_pages,
+    OffPageConnector, OffPageDirection, OpcBadgeLayout, auto_page_break_columns,
+    compute_opc_layouts, is_opc_on_right, off_page_tag, opc_gutters, page_break_columns,
+    split_flow_pages,
 };
 pub use parse::{FlowError, load_flow_bytes, parse_flow_json, write_flow_json};
 pub use quantize::{RawPlacedStep, quantize_steps_to_grid};

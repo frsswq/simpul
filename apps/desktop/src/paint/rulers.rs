@@ -2,8 +2,7 @@
 //! insertion guides (`Cell`, `InsertColumn`, `InsertTrack`) shown only during active drags.
 
 use flow_core::{
-    CELL_HEIGHT, CELL_WIDTH, COL_GAP, ComputedLayout, Flow, Frame, Point, Rect, StepKind,
-    template_for,
+    CELL_HEIGHT, CELL_WIDTH, ComputedLayout, Flow, Frame, Point, Rect, StepKind, template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Pixels, TextAlign, Window, fill, point,
@@ -215,7 +214,7 @@ pub(super) fn paint_drop_target_preview(
                 .or_else(|| lane_layout.track_ys.first().copied())
                 .unwrap_or(lane_layout.rect.y + 36.0);
             let ghost_x = if is_append {
-                seam_x + COL_GAP * 0.25
+                seam_x + flow.spacing.col_gap(false) * 0.25
             } else {
                 seam_x - CELL_WIDTH / 2.0
             };

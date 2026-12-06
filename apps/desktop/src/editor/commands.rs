@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, DraftStore, duplicate_steps, extract_clipboard, new_flow,
-    paste_clipboard, remove_items, reset_page_breaks, split_flow_pages,
+    DEFAULT_MAX_COLS_PER_PAGE, DraftStore, duplicate_steps, enable_auto_page_breaks,
+    extract_clipboard, new_flow, page_break_columns, paste_clipboard, remove_items,
+    reset_layout_spacing, reset_page_breaks, split_flow_pages,
 };
 use gpui::{Context, Window};
 use simpul_kernel::{CommandRegistry, CommandSpec};
@@ -172,8 +173,14 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
-            id: "design.reset_page_breaks",
-            title: "Reset Page Breaks to Automatic",
+            id: "design.toggle_page_breaks",
+            title: "Toggle Page Splitting",
+            category: "Design",
+            shortcut: None,
+        },
+        CommandSpec {
+            id: "design.reset_spacing",
+            title: "Reset Horizontal & Vertical Spacing",
             category: "Design",
             shortcut: None,
         },
@@ -210,12 +217,6 @@ pub(super) fn default_command_registry() -> CommandRegistry {
         CommandSpec {
             id: "view.shapes_pane",
             title: "Toggle Shapes Pane",
-            category: "View",
-            shortcut: None,
-        },
-        CommandSpec {
-            id: "view.properties_pane",
-            title: "Toggle Properties Pane",
             category: "View",
             shortcut: None,
         },
@@ -259,9 +260,10 @@ impl FlowchartEditor {
             "design.replace_logo" => self.action_replace_logo(cx),
             "design.reset_logo" => self.action_reset_logo(cx),
             "design.hide_logo" => self.action_hide_logo(cx),
-            "design.reset_page_breaks" => {
-                self.apply_edit_and_sync(reset_page_breaks, window, cx);
-                self.set_status("Reset page breaks to automatic.", false, cx);
+            "design.toggle_page_breaks" => self.toggle_page_splitting(window, cx),
+            "design.reset_spacing" => {
+                self.apply_edit_and_sync(reset_layout_spacing, window, cx);
+                self.set_status("Reset spacing to default (80 x 56 px).", false, cx);
             }
             "view.zoom_in" => self.action_zoom_in(&ZoomIn, window, cx),
             "view.zoom_out" => self.action_zoom_out(&ZoomOut, window, cx),
@@ -273,10 +275,6 @@ impl FlowchartEditor {
             "view.minimap" => self.action_toggle_minimap(&ToggleMinimap, window, cx),
             "view.shapes_pane" => {
                 self.update_chrome(|chrome| chrome.shapes_pane.toggle());
-                cx.notify();
-            }
-            "view.properties_pane" => {
-                self.update_chrome(|chrome| chrome.properties_pane.toggle());
                 cx.notify();
             }
             _ => {}
@@ -634,6 +632,42 @@ impl FlowchartEditor {
             });
             self.refresh_draft_list();
             self.set_status("Deleted draft.", false, cx);
+        }
+    }
+
+    pub(super) fn toggle_page_splitting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
+        if !active.is_empty() {
+            self.apply_edit_and_sync(reset_page_breaks, window, cx);
+            self.set_status("Page splitting disabled.", false, cx);
+            return;
+        }
+        let auto_next = enable_auto_page_breaks(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
+        if auto_next.page_breaks.is_some() {
+            let page_count = split_flow_pages(&auto_next, DEFAULT_MAX_COLS_PER_PAGE).len();
+            self.apply_edit_and_sync(|_| auto_next, window, cx);
+            self.set_status(
+                format!("Page splitting enabled ({page_count} pages)."),
+                false,
+                cx,
+            );
+            return;
+        }
+        let max_col = self.flow().steps.iter().map(|s| s.col).max().unwrap_or(0);
+        if max_col >= 1 {
+            let mid = max_col.div_ceil(2);
+            self.apply_edit_and_sync(|f| flow_core::set_page_breaks(f, vec![mid]), window, cx);
+            self.set_status(
+                format!("Page splitting enabled (cut before Col {}).", mid + 1),
+                false,
+                cx,
+            );
+        } else {
+            self.set_status(
+                "Add at least two columns to split into multiple pages.",
+                false,
+                cx,
+            );
         }
     }
 }

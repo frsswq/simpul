@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use flow_core::{
-    DocumentStyle, End, Flow, GridSlot, History, Lane, Side, StepKind, TextStyle, add_line,
-    parse_flow_json, place_step, reconnect_line, remove_lane, renumber, set_document,
+    DocumentStyle, End, Flow, GridSlot, History, Lane, LayoutSpacing, Side, StepKind, TextStyle,
+    add_line, parse_flow_json, place_step, reconnect_line, remove_lane, renumber, set_document,
     set_document_style, set_label, set_lanes, toggle_step_number, update_step_kind,
     update_step_number, update_step_text,
 };
@@ -88,6 +88,7 @@ pub(crate) fn gen_valid_flow(rng: &mut Rng, max_lanes: usize, max_steps: usize) 
         ]),
         logo: None,
         page_breaks: None,
+        spacing: LayoutSpacing::default(),
         lanes: (0..lane_count)
             .map(|i| Lane {
                 id: format!("l{i}"),

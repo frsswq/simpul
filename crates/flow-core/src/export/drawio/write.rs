@@ -163,9 +163,17 @@ fn write_title_object(
     ]);
 
     let page_breaks_attr = encode_page_breaks(flow.page_breaks.as_deref());
+    let spacing_h_attr = flow.spacing.horizontal.map(|h| h.to_string());
+    let spacing_v_attr = flow.spacing.vertical.map(|v| v.to_string());
     let mut extra_attrs: Vec<(String, &str)> = Vec::new();
     if let Some(ref encoded) = page_breaks_attr {
         extra_attrs.push(("simpulPageBreaks".to_owned(), encoded.as_str()));
+    }
+    if let Some(ref h) = spacing_h_attr {
+        extra_attrs.push(("simpulSpacingH".to_owned(), h.as_str()));
+    }
+    if let Some(ref v) = spacing_v_attr {
+        extra_attrs.push(("simpulSpacingV".to_owned(), v.as_str()));
     }
     for (key, value) in &flow.fields {
         if key == title_field || key == code_field {

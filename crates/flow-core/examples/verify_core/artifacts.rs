@@ -6,9 +6,9 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    DocumentStyle, End, Flow, Lane, Line, Side, Step, StepKind, TextStyle, end_point_rect,
-    frame_of, layout_flow, line_hops, parse_flow_json, sample_flow, write_drawio, write_flow_json,
-    write_vsdx,
+    DocumentStyle, End, Flow, Lane, LayoutSpacing, Line, Side, Step, StepKind, TextStyle,
+    end_point_rect, frame_of, layout_flow, line_hops, parse_flow_json, sample_flow, write_drawio,
+    write_flow_json, write_vsdx,
 };
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
@@ -126,6 +126,7 @@ fn stress_flow() -> Flow {
         fields,
         logo: None,
         page_breaks: None,
+        spacing: LayoutSpacing::default(),
         lanes: vec![
             Lane {
                 id: "l0".to_owned(),

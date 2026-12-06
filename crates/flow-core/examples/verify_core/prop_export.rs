@@ -6,11 +6,12 @@ use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use flow_core::{
-    DocumentStyle, End, Flow, Point, Rect, Side, TextStylePatch, apply_text_style_to_items,
-    apply_text_style_to_lane, document_box_rect, document_stack_back_rect, drag_path_segment,
-    frame_of, has_manual_routing, layout_flow, load_flow_bytes, new_flow, parse_flow_json,
-    reconnect_line, reset_line_routing, reset_line_via, sample_flow, set_line_sides, set_line_via,
-    write_drawio, write_flow_json, write_svg, write_vsdx,
+    DocumentStyle, End, Flow, LayoutSpacing, Point, Rect, Side, TextStylePatch,
+    apply_text_style_to_items, apply_text_style_to_lane, document_box_rect,
+    document_stack_back_rect, drag_path_segment, frame_of, has_manual_routing, layout_flow,
+    load_flow_bytes, new_flow, parse_flow_json, reconnect_line, reset_layout_spacing,
+    reset_line_routing, reset_line_via, sample_flow, set_layout_spacing, set_line_sides,
+    set_line_via, write_drawio, write_flow_json, write_svg, write_vsdx,
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -552,6 +553,60 @@ pub(crate) fn prop_manual_connector_routing_and_doc_obstacles() -> Result<(), St
     check(
         reset_items.steps[1].style.is_default() && reset_items.lines[0].style.is_default(),
         "TextStylePatch::Reset did not clear item overrides",
+    )?;
+
+    // 4. Custom horizontal and vertical margin spacing changes frame geometry and round-trips
+    // losslessly across `.json`, `.drawio`, and `.vsdx`.
+    let base_frame = frame_of(&sample);
+    let compact = set_layout_spacing(
+        &sample,
+        LayoutSpacing {
+            horizontal: Some(48),
+            vertical: Some(32),
+        },
+    );
+    let spacious = set_layout_spacing(
+        &sample,
+        LayoutSpacing {
+            horizontal: Some(120),
+            vertical: Some(88),
+        },
+    );
+    compact.check_invariants()?;
+    spacious.check_invariants()?;
+    let compact_frame = frame_of(&compact);
+    let spacious_frame = frame_of(&spacious);
+    check(
+        compact_frame.width < base_frame.width
+            && compact_frame.height < base_frame.height
+            && spacious_frame.width > base_frame.width
+            && spacious_frame.height > base_frame.height,
+        format!(
+            "LayoutSpacing did not resize frame as expected: compact={compact_frame:?}, base={base_frame:?}, spacious={spacious_frame:?}"
+        ),
+    )?;
+    let sp_json = write_flow_json(&compact).map_err(|e| format!("spacing json: {e}"))?;
+    check(
+        parse_flow_json(&sp_json).map_err(|e| format!("spacing parse json: {e}"))? == compact,
+        "LayoutSpacing JSON round-trip mismatch",
+    )?;
+    let sp_drawio = write_drawio(&compact);
+    parse_xml_strict("spacing.drawio", &sp_drawio)?;
+    check(
+        load_flow_bytes(sp_drawio.as_bytes()).map_err(|e| format!("spacing drawio: {e}"))?
+            == compact,
+        "LayoutSpacing .drawio round-trip mismatch",
+    )?;
+    let sp_vsdx = write_vsdx(&compact).map_err(|e| format!("spacing vsdx: {e}"))?;
+    check_vsdx_properties("spacing.vsdx", &compact, &sp_vsdx)?;
+    check(
+        load_flow_bytes(&sp_vsdx).map_err(|e| format!("spacing load vsdx: {e}"))? == compact,
+        "LayoutSpacing .vsdx round-trip mismatch",
+    )?;
+    let sp_reset = reset_layout_spacing(&compact);
+    check(
+        sp_reset.spacing.is_default() && frame_of(&sp_reset) == base_frame,
+        "reset_layout_spacing did not restore default layout",
     )?;
 
     Ok(())

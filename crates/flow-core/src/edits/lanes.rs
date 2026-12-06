@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{new_id, remove_items};
 use crate::geometry::frame_of;
-use crate::model::{Flow, Lane, Step, TextStyle};
+use crate::model::{Flow, Lane, LayoutSpacing, Step, TextStyle};
 use crate::template::template_for;
 
 /// Find the lane covering vertical page coordinate `y`, or the nearest lane.
@@ -105,6 +105,7 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
         fields: flow.fields.clone(),
         logo: flow.logo.clone(),
         page_breaks: flow.page_breaks.clone(),
+        spacing: flow.spacing,
         lanes,
         steps,
         lines: flow.lines.clone(),
@@ -219,6 +220,7 @@ pub fn new_flow(template_id: &str) -> Flow {
         fields,
         logo: None,
         page_breaks: None,
+        spacing: LayoutSpacing::default(),
         lanes,
         steps: Vec::new(),
         lines: Vec::new(),

@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::logo::decode_logo_png_base64;
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, Lane, Line, Point, Rect, Side, StepKind, TextStyle,
-    Waypoint,
+    DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line, Point, Rect, Side, StepKind,
+    TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
@@ -54,6 +54,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
 
     let mut template_id = "sop".to_owned();
     let mut page_breaks: Option<Vec<u16>> = None;
+    let mut spacing = LayoutSpacing::default();
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let mut chrome_ids: HashSet<&str> = HashSet::new();
     let mut saw_logo_box = false;
@@ -72,6 +73,16 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 }
                 if let Some(raw_breaks) = cell.object_attrs.get("simpulPageBreaks") {
                     page_breaks = decode_page_breaks(raw_breaks);
+                }
+                if let Some(raw_h) = cell.object_attrs.get("simpulSpacingH")
+                    && let Ok(h) = raw_h.trim().parse::<u16>()
+                {
+                    spacing.horizontal = Some(h);
+                }
+                if let Some(raw_v) = cell.object_attrs.get("simpulSpacingV")
+                    && let Ok(v) = raw_v.trim().parse::<u16>()
+                {
+                    spacing.vertical = Some(v);
                 }
                 if !cell.value.is_empty() || is_simpul {
                     fields.insert("title".to_owned(), cell.value.clone());
@@ -524,6 +535,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         fields,
         logo,
         page_breaks,
+        spacing: spacing.sanitized(),
         lanes,
         steps,
         lines,

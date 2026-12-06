@@ -23,8 +23,8 @@ pub use self::ports::{
     set_line_via,
 };
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, GridSlot, Line, MAX_FONT_SIZE, MIN_FONT_SIZE, Step,
-    StepKind, TextStyle,
+    DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, Step, StepKind, TextStyle,
 };
 use crate::style::{LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE};
 
@@ -517,16 +517,23 @@ pub fn set_logo(flow: &Flow, logo: Option<FlowLogo>) -> Flow {
 }
 
 /// Set explicit manual page-break column indices (normalized to strictly increasing values `> 0`).
+/// An empty list disables page splitting (`page_breaks = None`).
 pub fn set_page_breaks(flow: &Flow, breaks: Vec<u16>) -> Flow {
     let mut normalized: Vec<u16> = breaks.into_iter().filter(|&c| c > 0).collect();
     normalized.sort_unstable();
     normalized.dedup();
     let mut out = flow.clone();
-    out.page_breaks = Some(normalized);
+    out.page_breaks = (!normalized.is_empty()).then_some(normalized);
     out
 }
 
-/// Toggle a manual page break before column `col` (materializing automatic breaks first if needed).
+/// Enable automatic page splitting at multiples of `max_cols_per_page` columns.
+pub fn enable_auto_page_breaks(flow: &Flow, max_cols_per_page: u16) -> Flow {
+    let breaks = crate::pagination::auto_page_break_columns(flow, max_cols_per_page);
+    set_page_breaks(flow, breaks)
+}
+
+/// Toggle a manual page break before column `col`.
 pub fn toggle_page_break(flow: &Flow, col: u16, default_max_cols: u16) -> Flow {
     if col == 0 {
         return flow.clone();
@@ -540,7 +547,7 @@ pub fn toggle_page_break(flow: &Flow, col: u16, default_max_cols: u16) -> Flow {
     set_page_breaks(flow, breaks)
 }
 
-/// Move an existing page break from `old_col` to `new_col` (materializing automatic breaks first).
+/// Move an existing page break from `old_col` to `new_col`.
 pub fn move_page_break(flow: &Flow, old_col: u16, new_col: u16, default_max_cols: u16) -> Flow {
     if new_col == 0 || old_col == new_col {
         return flow.clone();
@@ -554,9 +561,21 @@ pub fn move_page_break(flow: &Flow, old_col: u16, new_col: u16, default_max_cols
     set_page_breaks(flow, breaks)
 }
 
-/// Clear manual page breaks and return to automatic splitting every `DEFAULT_MAX_COLS_PER_PAGE`.
+/// Disable page splitting (return to a single unified flowchart canvas).
 pub fn reset_page_breaks(flow: &Flow) -> Flow {
     let mut out = flow.clone();
     out.page_breaks = None;
     out
+}
+
+/// Update diagram-level horizontal and vertical margin/spacing overrides.
+pub fn set_layout_spacing(flow: &Flow, spacing: LayoutSpacing) -> Flow {
+    let mut out = flow.clone();
+    out.spacing = spacing.sanitized();
+    out
+}
+
+/// Reset diagram-level horizontal and vertical spacing back to template defaults.
+pub fn reset_layout_spacing(flow: &Flow) -> Flow {
+    set_layout_spacing(flow, LayoutSpacing::default())
 }

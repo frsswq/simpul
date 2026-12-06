@@ -23,8 +23,8 @@ use crate::theme::{
     ICON_STENCIL, MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PANE_HEADER_HEIGHT, PRIMARY, RADIUS_SM,
     RADIUS_XS, SHAPES_PANE_WIDTH, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
     SIDEBAR_HEADER, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
-    STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_CAPTION, TYPE_NUMERIC, TYPE_PANE_TITLE,
-    TYPE_RIBBON_ITEM, TYPE_SECTION, font_features_tabular, typeset,
+    STATUS_BAR_HEIGHT, STENCIL_BANNER_HEIGHT, TYPE_NUMERIC, TYPE_PANE_TITLE, TYPE_RIBBON_ITEM,
+    TYPE_SECTION, font_features_tabular, typeset,
 };
 
 impl FlowchartEditor {
@@ -343,18 +343,6 @@ impl FlowchartEditor {
                         ),
                 ),
             )
-            .child(
-                div()
-                    .w_full()
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(typeset(
-                        TYPE_CAPTION,
-                        "Drag shapes or Swimlane onto page; double-click headers or lines to edit.",
-                    )),
-            )
             .into_any_element()
     }
 
@@ -363,10 +351,7 @@ impl FlowchartEditor {
         let (msg_text, msg_color) = match self.status() {
             Some(s) if s.is_error => (s.text.clone(), DESTRUCTIVE),
             Some(s) => (s.text.clone(), MUTED_FOREGROUND),
-            None => (
-                "Space+Drag to pan  ·  Scroll to zoom  ·  Double-click shape to edit".to_owned(),
-                MUTED_FOREGROUND,
-            ),
+            None => (String::new(), MUTED_FOREGROUND),
         };
         let counts = format!(
             "{} swimlanes  ·  {} shapes  ·  {} connectors",

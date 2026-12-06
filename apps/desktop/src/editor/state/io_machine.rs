@@ -141,7 +141,6 @@ pub(in crate::editor) struct ChromeState {
     pub toolbar_menu: ToolbarMenu,
     pub page_view: PageViewMode,
     pub shapes_pane: PaneVisibility,
-    pub properties_pane: PaneVisibility,
     pub status: Option<StatusMessage>,
 }
 
@@ -153,12 +152,7 @@ impl Default for ChromeState {
             toolbar_menu: ToolbarMenu::Closed,
             page_view: PageViewMode::All,
             shapes_pane: PaneVisibility::Collapsed,
-            properties_pane: PaneVisibility::Collapsed,
-            status: Some(StatusMessage {
-                text: "Drag shapes to insert columns or rows, or hover any shape for AutoConnect."
-                    .to_owned(),
-                is_error: false,
-            }),
+            status: None,
         }
     }
 }
@@ -486,28 +480,35 @@ pub(in crate::editor) struct StatusMessage {
     pub is_error: bool,
 }
 
-/// Explicit state of the top toolbar dropdown menus (mutually exclusive).
+/// Explicit state of the top ribbon dropdown popovers (mutually exclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::editor) enum ToolbarMenu {
     #[default]
     Closed,
     Export,
     Library,
+    FontFamily,
+    FontSize,
+    SpacingPresets,
+    DocumentCallout,
+    ConnectorPorts,
 }
 
 impl ToolbarMenu {
-    pub(in crate::editor) fn toggle_export(&mut self) {
-        *self = match *self {
-            Self::Export => Self::Closed,
-            Self::Closed | Self::Library => Self::Export,
+    pub(in crate::editor) fn toggle(&mut self, target: Self) {
+        *self = if *self == target {
+            Self::Closed
+        } else {
+            target
         };
     }
 
+    pub(in crate::editor) fn toggle_export(&mut self) {
+        self.toggle(Self::Export);
+    }
+
     pub(in crate::editor) fn toggle_library(&mut self) {
-        *self = match *self {
-            Self::Library => Self::Closed,
-            Self::Closed | Self::Export => Self::Library,
-        };
+        self.toggle(Self::Library);
     }
 }
 

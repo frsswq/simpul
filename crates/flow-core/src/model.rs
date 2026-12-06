@@ -3,72 +3,12 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::style::{
+    DEFAULT_HORIZONTAL_SPACING, DEFAULT_VERTICAL_SPACING, FONT_PRESETS, FONT_SIZE_PRESETS,
+    LayoutSpacing, MAX_FONT_SIZE, MAX_HORIZONTAL_SPACING, MAX_VERTICAL_SPACING, MIN_FONT_SIZE,
+    MIN_HORIZONTAL_SPACING, MIN_VERTICAL_SPACING, SPACING_PRESETS, TextStyle,
+};
 use crate::style::{FONT, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, STEP_FONT_SIZE};
-
-/// Minimum and maximum font sizes in CSS pixels (`96 px/in`, so `12 px == 9 pt` in Visio).
-pub const MIN_FONT_SIZE: u16 = 6;
-pub const MAX_FONT_SIZE: u16 = 72;
-
-/// Curated cross-platform / Visio-compatible font family presets available in Properties.
-pub const FONT_PRESETS: [&str; 6] = [
-    "Arial Narrow",
-    "Arial",
-    "Calibri",
-    "Segoe UI",
-    "Georgia",
-    "Times New Roman",
-];
-
-/// Curated Visio-style font size presets in CSS pixels (`96 px/in`).
-pub const FONT_SIZE_PRESETS: [u16; 7] = [8, 10, 11, 12, 14, 16, 18];
-
-/// Optional per-element typography override (`None` fields inherit template defaults).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub struct TextStyle {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font: Option<String>,
-    /// Font size in CSS pixels (`96 px/in`), valid in `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bold: Option<bool>,
-}
-
-impl TextStyle {
-    pub const fn is_default(&self) -> bool {
-        self.font.is_none() && self.size.is_none() && self.bold.is_none()
-    }
-
-    /// Normalize blank fonts to `None` and clamp sizes into `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
-    pub fn sanitized(self) -> Self {
-        Self {
-            font: self
-                .font
-                .map(|f| f.trim().to_owned())
-                .filter(|f| !f.is_empty()),
-            size: self.size.map(|s| s.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)),
-            bold: self.bold,
-        }
-    }
-
-    pub fn check_valid(&self, owner: &str) -> Result<(), String> {
-        if let Some(ref font) = self.font
-            && font.trim().is_empty()
-        {
-            return Err(format!(
-                "ValidTextStyle violated: {owner} has empty font family"
-            ));
-        }
-        if let Some(size) = self.size
-            && !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size)
-        {
-            return Err(format!(
-                "ValidTextStyle violated: {owner} font size {size} outside {MIN_FONT_SIZE}..={MAX_FONT_SIZE}"
-            ));
-        }
-        Ok(())
-    }
-}
 
 /// Side of a step where a line end attaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -541,11 +481,13 @@ pub struct Flow {
     /// Optional custom or hidden logo overriding the template brand mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<FlowLogo>,
-    /// Optional explicit manual page-break column indices (`None` = automatic splitting every
-    /// `DEFAULT_MAX_COLS_PER_PAGE`; `Some(vec![])` = force 1 page; `Some(cols)` = strictly
-    /// increasing column indices `> 0`).
+    /// Optional explicit manual page-break column indices (`None` or `Some(vec![])` = page
+    /// splitting OFF / single canvas; `Some(cols)` = strictly increasing column indices `> 0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_breaks: Option<Vec<u16>>,
+    /// Optional diagram-level horizontal and vertical margin/spacing overrides.
+    #[serde(default, skip_serializing_if = "LayoutSpacing::is_default")]
+    pub spacing: LayoutSpacing,
     pub lanes: Vec<Lane>,
     pub steps: Vec<Step>,
     pub lines: Vec<Line>,
@@ -581,6 +523,8 @@ impl Flow {
                 }
             }
         }
+
+        self.spacing.check_valid()?;
 
         if self.lanes.is_empty() {
             return Err("AtLeastOneLane violated: flow has no lanes".to_owned());

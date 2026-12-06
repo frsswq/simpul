@@ -118,7 +118,7 @@ pub const SPACE_1_5: f32 = 6.0; // icon-to-label gap, compact button horizontal 
 pub const SPACE_2: f32 = 8.0; // card gutter, pane inner inset, field stack gap
 pub const SPACE_2_5: f32 = 10.0; // standard button horizontal padding, stencil row padding
 pub const SPACE_3: f32 = 12.0; // pane header inset, bar horizontal padding, section rhythm
-pub const SPACE_3_5: f32 = 14.0; // inspector section stack rhythm
+pub const SPACE_3_5: f32 = 14.0; // section stack rhythm
 
 // ============================================================================
 // 4. Unified Control Heights, Icon Scale, and Shell Dimensions
@@ -137,10 +137,10 @@ pub const ICON_APP: f32 = 22.0; // top-left app icon
 pub const ICON_STENCIL: f32 = 22.0; // stencil shape thumbnails
 
 /// Fixed workspace shell dimensions.
-pub const TOOLBAR_HEIGHT: f32 = 44.0;
+pub const TOOLBAR_HEIGHT: f32 = 40.0;
+pub const FORMAT_BAR_HEIGHT: f32 = 38.0;
 pub const SHAPES_PANE_WIDTH: f32 = 216.0;
 pub const SHAPES_RAIL_WIDTH: f32 = 48.0;
-pub const PROPERTIES_PANE_WIDTH: f32 = 276.0;
 pub const PANE_HEADER_HEIGHT: f32 = 36.0;
 pub const STENCIL_BANNER_HEIGHT: f32 = 26.0;
 pub const PAGE_TAB_HEIGHT: f32 = 26.0;
@@ -276,10 +276,6 @@ pub fn shadow_popover() -> Vec<BoxShadow> {
 // ============================================================================
 // 7. Shared UI Primitives
 // ============================================================================
-
-pub fn section_heading(title: &str) -> impl IntoElement {
-    typeset(TYPE_SECTION, title.to_owned())
-}
 
 pub fn field_label(label: &str) -> impl IntoElement {
     typeset(TYPE_LABEL, label.to_owned())

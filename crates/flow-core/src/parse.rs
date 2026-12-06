@@ -7,8 +7,8 @@ use thiserror::Error;
 
 use crate::edits::compact_lane_tracks;
 use crate::model::{
-    DocumentStyle, End, Flow, FlowLogo, Lane, Line, MAX_LINE_WAYPOINTS, Point, Side, Step,
-    StepKind, TextStyle, Waypoint,
+    DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line, MAX_LINE_WAYPOINTS, Point, Side,
+    Step, StepKind, TextStyle, Waypoint,
 };
 use crate::quantize::{RawPlacedStep, quantize_steps_to_grid};
 
@@ -30,6 +30,8 @@ struct WireFlow {
     logo: Option<FlowLogo>,
     #[serde(default)]
     page_breaks: Option<Vec<u16>>,
+    #[serde(default)]
+    spacing: LayoutSpacing,
     lanes: Vec<WireLane>,
     steps: Vec<WireStep>,
     lines: Vec<WireLine>,
@@ -300,7 +302,8 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         template: wire.template,
         fields: wire.fields,
         logo: wire.logo,
-        page_breaks: wire.page_breaks,
+        page_breaks: wire.page_breaks.filter(|b| !b.is_empty()),
+        spacing: wire.spacing.sanitized(),
         lanes,
         steps,
         lines,

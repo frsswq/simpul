@@ -596,7 +596,7 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         }
     }
 
-    // ToolbarMenu exclusivity between Export and Library.
+    // ToolbarMenu exclusivity across Export, Library, and ribbon popovers.
     let mut tm = ToolbarMenu::Closed;
     tm.toggle_export();
     check(
@@ -608,10 +608,25 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         tm == ToolbarMenu::Library,
         "toggle_library did not switch from Export to Library",
     )?;
-    tm.toggle_library();
+    tm.toggle(ToolbarMenu::FontFamily);
+    check(
+        tm == ToolbarMenu::FontFamily,
+        "toggle did not switch from Library to FontFamily",
+    )?;
+    tm.toggle(ToolbarMenu::FontSize);
+    check(
+        tm == ToolbarMenu::FontSize,
+        "toggle did not switch from FontFamily to FontSize",
+    )?;
+    tm.toggle(ToolbarMenu::SpacingPresets);
+    check(
+        tm == ToolbarMenu::SpacingPresets,
+        "toggle did not switch from FontSize to SpacingPresets",
+    )?;
+    tm.toggle(ToolbarMenu::SpacingPresets);
     check(
         tm == ToolbarMenu::Closed,
-        "second toggle_library did not close",
+        "second toggle on active popover did not close",
     )?;
 
     // CommandPaletteState transitions and CommandRegistry uniqueness.

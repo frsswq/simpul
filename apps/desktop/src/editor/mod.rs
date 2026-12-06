@@ -1,12 +1,11 @@
-//! Main GPUI desktop editor view: toolbar, stencil palette, custom `canvas()` viewport,
-//! direct manipulation, `AutoConnect`, inline step editing, and inspector panel.
+//! Main GPUI desktop editor view: two-row Figma-style top ribbon, collapsible stencil palette,
+//! custom `canvas()` viewport, direct manipulation, `AutoConnect`, and inline step editing.
 
 mod actions;
 mod commands;
 mod context_menu;
 mod discard;
 mod icons;
-mod inspector;
 mod io;
 mod palette_ui;
 mod panels;
@@ -19,9 +18,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History,
-    OffPageConnector, StepKind, load_flow_bytes, page_break_columns, sample_flow, set_document,
-    set_label, split_flow_pages, update_step_number, update_step_text,
+    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, History, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, load_flow_bytes, page_break_columns,
+    sample_flow, set_document, set_layout_spacing, split_flow_pages, update_step_number,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -76,11 +75,12 @@ pub struct FlowchartEditor {
     inline_editor: Entity<TextareaState>,
     palette_query_input: Entity<InputState>,
 
-    // Inspector inputs
-    step_text_input: Entity<TextareaState>,
+    // Top ribbon numeric & contextual inputs
+    font_size_input: Entity<InputState>,
+    spacing_h_input: Entity<InputState>,
+    spacing_v_input: Entity<InputState>,
     step_number_input: Entity<InputState>,
     step_doc_input: Entity<InputState>,
-    line_label_input: Entity<InputState>,
     syncing_inputs: bool,
     needs_inspector_sync: bool,
 
@@ -143,12 +143,11 @@ impl FlowchartEditor {
         let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         let palette_query_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type a command or shortcut..."));
-        let step_text_input = cx.new(|cx| TextareaState::new(window, cx).rows(3));
-        let step_number_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 1 or 9a"));
-        let step_doc_input = cx.new(|cx| InputState::new(window, cx).placeholder("None"));
-        let line_label_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Yes or No"));
+        let font_size_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mixed"));
+        let spacing_h_input = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
+        let spacing_v_input = cx.new(|cx| InputState::new(window, cx).placeholder("56"));
+        let step_number_input = cx.new(|cx| InputState::new(window, cx).placeholder("1"));
+        let step_doc_input = cx.new(|cx| InputState::new(window, cx).placeholder("Document name"));
 
         let mut subscriptions = Vec::new();
 
@@ -171,21 +170,85 @@ impl FlowchartEditor {
             },
         ));
 
-        // Selected step inputs
+        // Ribbon font size numeric input (commit on Enter or Blur)
         subscriptions.push(cx.subscribe_in(
-            &step_text_input,
+            &font_size_input,
             window,
-            |this, state, event: &InputEvent, _window, cx| {
+            |this, state, event: &InputEvent, window, cx| {
                 if !this.syncing_inputs
-                    && matches!(event, InputEvent::Change)
-                    && let Some(step_id) = this.single_selected_step_id()
+                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                 {
-                    let val = state.read(cx).value().to_string();
-                    this.apply_coalesced_edit(
-                        format!("step:text:{step_id}"),
-                        |flow| update_step_text(flow, &step_id, val.clone()),
-                        cx,
-                    );
+                    let raw = state.read(cx).value().trim().to_owned();
+                    if let Ok(parsed) = raw.parse::<u16>()
+                        && let Some(target) = this.current_text_target()
+                    {
+                        let clamped = parsed.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+                        this.apply_text_patch(
+                            &target,
+                            TextStylePatch::Size(Some(clamped)),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.sync_inspector_inputs(window, cx);
+                    }
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.focus_handle.focus(window, cx);
+                    }
+                }
+            },
+        ));
+
+        // Ribbon horizontal margin/spacing input (commit on Enter or Blur)
+        subscriptions.push(cx.subscribe_in(
+            &spacing_h_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if !this.syncing_inputs
+                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                {
+                    let raw = state.read(cx).value().trim().to_owned();
+                    if let Ok(parsed) = raw.parse::<u16>() {
+                        let mut next_spacing = this.flow().spacing;
+                        next_spacing.horizontal = Some(parsed);
+                        this.apply_edit_and_sync(
+                            |f| set_layout_spacing(f, next_spacing),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.sync_inspector_inputs(window, cx);
+                    }
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.focus_handle.focus(window, cx);
+                    }
+                }
+            },
+        ));
+
+        // Ribbon vertical margin/spacing input (commit on Enter or Blur)
+        subscriptions.push(cx.subscribe_in(
+            &spacing_v_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if !this.syncing_inputs
+                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                {
+                    let raw = state.read(cx).value().trim().to_owned();
+                    if let Ok(parsed) = raw.parse::<u16>() {
+                        let mut next_spacing = this.flow().spacing;
+                        next_spacing.vertical = Some(parsed);
+                        this.apply_edit_and_sync(
+                            |f| set_layout_spacing(f, next_spacing),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.sync_inspector_inputs(window, cx);
+                    }
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.focus_handle.focus(window, cx);
+                    }
                 }
             },
         ));
@@ -221,26 +284,6 @@ impl FlowchartEditor {
                     this.apply_coalesced_edit(
                         format!("step:doc:{step_id}"),
                         |flow| set_document(flow, &step_id, doc.clone()),
-                        cx,
-                    );
-                }
-            },
-        ));
-
-        // Selected line label input
-        subscriptions.push(cx.subscribe_in(
-            &line_label_input,
-            window,
-            |this, state, event: &InputEvent, _window, cx| {
-                if !this.syncing_inputs
-                    && matches!(event, InputEvent::Change)
-                    && let Some(line_id) = this.single_selected_line_id()
-                {
-                    let val = state.read(cx).value().to_string();
-                    let lbl = (!val.is_empty()).then_some(val);
-                    this.apply_coalesced_edit(
-                        format!("line:label:{line_id}"),
-                        |flow| set_label(flow, &line_id, lbl.clone()),
                         cx,
                     );
                 }
@@ -310,10 +353,11 @@ impl FlowchartEditor {
             focus_handle,
             inline_editor,
             palette_query_input,
-            step_text_input,
+            font_size_input,
+            spacing_h_input,
+            spacing_v_input,
             step_number_input,
             step_doc_input,
-            line_label_input,
             syncing_inputs: false,
             needs_inspector_sync: false,
             current_file,
@@ -405,12 +449,6 @@ impl FlowchartEditor {
         self.slots
             .get(&CHROME_SLOT)
             .map_or(PaneVisibility::Collapsed, |chrome| chrome.shapes_pane)
-    }
-
-    fn properties_pane(&self) -> PaneVisibility {
-        self.slots
-            .get(&CHROME_SLOT)
-            .map_or(PaneVisibility::Collapsed, |chrome| chrome.properties_pane)
     }
 
     fn status(&self) -> Option<&StatusMessage> {
@@ -538,17 +576,36 @@ impl FlowchartEditor {
 
         let flow = self.flow().clone();
 
+        // Sync Figma-style Font Size input (empty -> "Mixed" placeholder when mixed or unselected).
+        let size_text = self
+            .current_text_summary()
+            .and_then(|s| s.size)
+            .map_or_else(String::new, |sz| sz.to_string());
+        self.font_size_input.update(cx, |s, cx| {
+            if s.value().as_ref() != size_text {
+                s.set_value(size_text, window, cx);
+            }
+        });
+
+        // Sync Horizontal & Vertical Margin Spacing inputs.
+        let h_text = flow.spacing.effective_horizontal().to_string();
+        let v_text = flow.spacing.effective_vertical().to_string();
+        self.spacing_h_input.update(cx, |s, cx| {
+            if s.value().as_ref() != h_text {
+                s.set_value(h_text, window, cx);
+            }
+        });
+        self.spacing_v_input.update(cx, |s, cx| {
+            if s.value().as_ref() != v_text {
+                s.set_value(v_text, window, cx);
+            }
+        });
+
         if let Some(step_id) = self.single_selected_step_id()
             && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)
         {
-            let text = step.text.clone();
             let num = step.number.clone();
             let doc = step.document.clone().unwrap_or_default();
-            self.step_text_input.update(cx, |s, cx| {
-                if s.value().as_ref() != text {
-                    s.set_value(text, window, cx);
-                }
-            });
             self.step_number_input.update(cx, |s, cx| {
                 if s.value().as_ref() != num {
                     s.set_value(num, window, cx);
@@ -561,15 +618,19 @@ impl FlowchartEditor {
             });
         }
 
-        if let Some(line_id) = self.single_selected_line_id()
-            && let Some(line) = flow.lines.iter().find(|l| l.id == line_id)
-        {
-            let lbl = line.label.clone().unwrap_or_default();
-            self.line_label_input.update(cx, |s, cx| {
-                if s.value().as_ref() != lbl {
-                    s.set_value(lbl, window, cx);
-                }
-            });
+        // Close contextual ribbon popovers when their selection target is no longer active.
+        let active_menu = self.toolbar_menu();
+        let menu_invalid = match active_menu {
+            ToolbarMenu::FontFamily | ToolbarMenu::FontSize => self.current_text_target().is_none(),
+            ToolbarMenu::DocumentCallout => self.single_selected_step_id().is_none(),
+            ToolbarMenu::ConnectorPorts => self.single_selected_line_id().is_none(),
+            ToolbarMenu::Closed
+            | ToolbarMenu::Export
+            | ToolbarMenu::Library
+            | ToolbarMenu::SpacingPresets => false,
+        };
+        if menu_invalid {
+            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         }
 
         self.syncing_inputs = false;
@@ -655,12 +716,11 @@ impl Render for FlowchartEditor {
                     .w_full()
                     .min_h(px(0.0))
                     .child(self.render_palette(cx))
-                    .child(self.render_canvas_viewport(cx))
-                    .child(self.render_inspector(cx)),
+                    .child(self.render_canvas_viewport(cx)),
             )
             .child(self.render_status_bar(cx));
 
-        if let Some(overlay) = self.render_export_menu(cx) {
+        if let Some(overlay) = self.render_ribbon_menus(cx) {
             root = root.child(overlay);
         }
         if let Some(overlay) = self.render_library_menu(cx) {

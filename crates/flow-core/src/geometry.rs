@@ -115,15 +115,17 @@ impl ComputedLayout {
             return band.x;
         }
         let spec = template_for(&flow.template).frame;
+        let col_gap = flow.spacing.col_gap(false);
+        let pad_left = flow.spacing.pad_left();
         if let Some(last) = self.columns.last() {
             let extra = u32::from(col).saturating_sub(u32::from(last.col));
             if extra == 0 {
                 last.x
             } else {
-                last.x + last.width + last.gap_after + f64::from(extra - 1) * (CELL_WIDTH + COL_GAP)
+                last.x + last.width + last.gap_after + f64::from(extra - 1) * (CELL_WIDTH + col_gap)
             }
         } else {
-            spec.lane_header_width + BODY_PAD_LEFT + f64::from(col) * (CELL_WIDTH + COL_GAP)
+            spec.lane_header_width + pad_left + f64::from(col) * (CELL_WIDTH + col_gap)
         }
     }
 
@@ -340,10 +342,11 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
         }
     }
 
+    let spacing = flow.spacing;
     let mut columns = Vec::with_capacity(col_count);
-    let mut cur_x = spec.lane_header_width + BODY_PAD_LEFT;
+    let mut cur_x = spec.lane_header_width + spacing.pad_left();
     for (idx, &has_doc) in col_has_doc.iter().enumerate() {
-        let gap_after = if has_doc { COL_GAP_WITH_DOC } else { COL_GAP };
+        let gap_after = spacing.col_gap(has_doc);
         columns.push(ColumnBand {
             col: idx as u16,
             x: cur_x,
@@ -376,7 +379,7 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
             .unwrap_or(1)
             .max(1);
         let mut track_ys = Vec::with_capacity(t_count);
-        let mut y_inner = cur_y + LANE_PAD_TOP;
+        let mut y_inner = cur_y + spacing.lane_pad_top();
         for t in 0..t_count {
             track_ys.push(y_inner);
             let has_doc = track_has_doc
@@ -384,22 +387,19 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
                 .copied()
                 .unwrap_or(false);
             if t + 1 < t_count {
-                let gap = if has_doc {
-                    TRACK_GAP_WITH_DOC
-                } else {
-                    TRACK_GAP
-                };
+                let gap = spacing.track_gap(has_doc);
                 y_inner += CELL_HEIGHT + gap;
             } else {
-                let pad_bottom = if has_doc {
-                    LANE_PAD_BOTTOM_WITH_DOC
-                } else {
-                    LANE_PAD_BOTTOM
-                };
+                let pad_bottom = spacing.lane_pad_bottom(has_doc);
                 y_inner += CELL_HEIGHT + pad_bottom;
             }
         }
-        let lane_height = (y_inner - cur_y).max(spec.lane_height);
+        let min_lane_h = if spacing.is_default() {
+            spec.lane_height
+        } else {
+            CELL_HEIGHT + 16.0
+        };
+        let lane_height = (y_inner - cur_y).max(min_lane_h);
         lanes_layout.push(LaneLayout {
             id: lane.id.clone(),
             name: lane.name.clone(),
@@ -489,7 +489,7 @@ pub fn layout_flow(flow: &Flow) -> ComputedLayout {
             right = right.max(point.x);
         }
     }
-    let width = right + spec.margin;
+    let width = right + spacing.margin_right();
 
     let mut frame_lanes = Vec::with_capacity(lanes_layout.len());
     for lane in &mut lanes_layout {
