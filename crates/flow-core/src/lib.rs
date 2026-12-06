@@ -12,6 +12,7 @@ mod library;
 mod logo;
 mod metrics;
 mod model;
+mod opc_layout;
 mod pagination;
 mod parse;
 mod quantize;

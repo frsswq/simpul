@@ -3,9 +3,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::edits::compact_lane_tracks_with_spacing;
-use crate::geometry::ComputedLayout;
-use crate::model::{Flow, Line, Point, Rect, Side, Step, StepKind};
-use crate::route::{orthogonal_path, route_orthogonal_avoiding, segment_hits_any_obstacle};
+use crate::geometry::layout_flow;
+use crate::model::{Flow, Line, MAX_VERTICAL_SPACING, Step};
+pub(crate) use crate::opc_layout::{
+    OPC_BADGE_HEIGHT, OPC_BADGE_TIP, OPC_BADGE_WIDTH, OPC_CAPTION_HEIGHT, OPC_LANE_MARGIN,
+    OPC_STACK_PITCH, RowShortfall, is_opc_on_right, plan_badges,
+};
+pub use crate::opc_layout::{OpcBadgeLayout, compute_opc_layouts, opc_gutters};
 
 /// Default maximum number of grid columns placed on a single printed/exported page.
 ///
@@ -223,7 +227,11 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
 
     let mut page_lines: Vec<Vec<Line>> = vec![Vec::new(); total_pages];
     let mut page_opcs: Vec<Vec<OffPageConnector>> = vec![Vec::new(); total_pages];
-    let mut crossing_idx = 0usize;
+    // One reference tag per destination: every crossing into the same step from the same page
+    // shares a tag, a single incoming marker, and one outgoing marker per source step.
+    let mut dest_tags: HashMap<(&str, usize), String> = HashMap::new();
+    let mut outgoing_at: HashMap<(&str, String), usize> = HashMap::new();
+    let mut incoming_at: HashMap<String, usize> = HashMap::new();
 
     for line in &flow.lines {
         let (Some(&from_p), Some(&to_p)) = (
@@ -240,11 +248,25 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
             page_lines[from_p].push(sliced_line);
             continue;
         }
-        let tag = off_page_tag(crossing_idx);
-        crossing_idx += 1;
+        let (Some(&from_step), Some(&to_step)) = (
+            step_by_id.get(line.from.step.as_str()),
+            step_by_id.get(line.to.step.as_str()),
+        ) else {
+            continue;
+        };
+        let next_tag = off_page_tag(dest_tags.len());
+        let tag = dest_tags
+            .entry((to_step.id.as_str(), from_p))
+            .or_insert(next_tag)
+            .clone();
         let is_forward = to_p > from_p;
+        let track_of = |s: &Step| rebased_track.get(s.id.as_str()).copied().unwrap_or(s.track);
 
-        if let Some(&from_step) = step_by_id.get(line.from.step.as_str()) {
+        let out_key = (from_step.id.as_str(), tag.clone());
+        if let Some(&k) = outgoing_at.get(&out_key) {
+            merge_label(&mut page_opcs[from_p][k].line_label, line.label.as_ref());
+        } else {
+            outgoing_at.insert(out_key, page_opcs[from_p].len());
             page_opcs[from_p].push(OffPageConnector {
                 tag: tag.clone(),
                 direction: OffPageDirection::Outgoing,
@@ -252,14 +274,14 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
                 remote_page: to_p + 1,
                 line_label: line.label.clone(),
                 lane: from_step.lane.clone(),
-                track: rebased_track
-                    .get(from_step.id.as_str())
-                    .copied()
-                    .unwrap_or(from_step.track),
+                track: track_of(from_step),
                 is_forward,
             });
         }
-        if let Some(&to_step) = step_by_id.get(line.to.step.as_str()) {
+        if let Some(&k) = incoming_at.get(&tag) {
+            merge_label(&mut page_opcs[to_p][k].line_label, line.label.as_ref());
+        } else {
+            incoming_at.insert(tag.clone(), page_opcs[to_p].len());
             page_opcs[to_p].push(OffPageConnector {
                 tag,
                 direction: OffPageDirection::Incoming,
@@ -267,10 +289,7 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
                 remote_page: from_p + 1,
                 line_label: line.label.clone(),
                 lane: to_step.lane.clone(),
-                track: rebased_track
-                    .get(to_step.id.as_str())
-                    .copied()
-                    .unwrap_or(to_step.track),
+                track: track_of(to_step),
                 is_forward,
             });
         }
@@ -303,25 +322,28 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
             .map(|(&c, &gap)| (c - col_start, gap))
             .collect();
 
+        let mut page_flow = Flow {
+            id: format!("{}-p{}", flow.id, p_idx + 1),
+            template: flow.template.clone(),
+            fields: flow.fields.clone(),
+            logo: flow.logo.clone(),
+            logo_scale_pct: flow.logo_scale_pct,
+            title_style: flow.title_style.clone(),
+            code_style: flow.code_style.clone(),
+            page_breaks: None,
+            spacing: page_spacing,
+            lanes: flow.lanes.clone(),
+            steps,
+            lines: valid_lines,
+        };
+        grow_lanes_for_markers(&mut page_flow, &opcs);
+
         pages.push(FlowPage {
             page_number: p_idx + 1,
             total_pages,
             col_start,
             col_end,
-            flow: Flow {
-                id: format!("{}-p{}", flow.id, p_idx + 1),
-                template: flow.template.clone(),
-                fields: flow.fields.clone(),
-                logo: flow.logo.clone(),
-                logo_scale_pct: flow.logo_scale_pct,
-                title_style: flow.title_style.clone(),
-                code_style: flow.code_style.clone(),
-                page_breaks: None,
-                spacing: page_spacing,
-                lanes: flow.lanes.clone(),
-                steps,
-                lines: valid_lines,
-            },
+            flow: page_flow,
             off_page_connectors: opcs,
         });
     }
@@ -329,234 +351,100 @@ pub fn split_flow_pages(flow: &Flow, max_cols_per_page: u16) -> Vec<FlowPage> {
     pages
 }
 
-/// World-space geometry for one rendered horizontal Off-Page Reference badge
-/// (home-plate pentagon pointing in the flow direction) and its connecting arrow.
-#[derive(Debug, Clone)]
-pub struct OpcBadgeLayout {
-    pub tag: String,
-    pub page_ref: String,
-    pub line_label: Option<String>,
-    pub badge_rect: Rect,
-    /// Five vertices of the horizontal home-plate pentagon pointing in the flow direction.
-    pub pentagon: [Point; 5],
-    /// Center point for the bold alphabetic tag (`A`, `B`, ...) inside the flat body.
-    pub tag_center: Point,
-    /// Center point for the `"p. N"` caption below the flat bottom edge.
-    pub page_ref_center: Point,
-    /// Routed polyline from source to target (straight horizontal when aligned, zero Z-jog).
-    pub connector_path: Vec<Point>,
-    /// Label anchor above the connector segment when `line_label` is present.
-    pub label_center: Point,
-}
-
-/// Horizontal Off-Page Reference badge dimensions (width, height, pointed nose length).
-pub(crate) const OPC_BADGE_WIDTH: f64 = 34.0;
-pub(crate) const OPC_BADGE_HEIGHT: f64 = 26.0;
-pub(crate) const OPC_BADGE_TIP: f64 = 11.0;
-
-/// Return whether an Off-Page Connector belongs in the right margin (`true`) or left margin (`false`).
-pub(crate) fn is_opc_on_right(opc: &OffPageConnector) -> bool {
-    (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
-        || (opc.direction == OffPageDirection::Incoming && !opc.is_forward)
-}
-
-/// Return `(left_gutter, right_gutter)` world-pixel expansion required by Off-Page Connectors.
-pub fn opc_gutters(connectors: &[OffPageConnector]) -> (f64, f64) {
-    let has_right = connectors.iter().any(is_opc_on_right);
-    let has_left = connectors.iter().any(|opc| !is_opc_on_right(opc));
-    (
-        if has_left { 96.0 } else { 0.0 },
-        if has_right { 96.0 } else { 0.0 },
-    )
-}
-
-/// Compute horizontal flow-direction Off-Page Reference pentagon geometry and straight
-/// horizontal connectors for every badge on a page.
-pub fn compute_opc_layouts(
-    flow: &Flow,
-    layout: &ComputedLayout,
-    connectors: &[OffPageConnector],
-    frame_width: f64,
-    left_gutter: f64,
-) -> Vec<OpcBadgeLayout> {
-    if connectors.is_empty() {
-        return Vec::new();
+/// Keep one label on a merged marker only when every merged connector has the same label.
+fn merge_label(slot: &mut Option<String>, next: Option<&String>) {
+    if slot.as_ref() != next {
+        *slot = None;
     }
-    let badge_w = OPC_BADGE_WIDTH;
-    let badge_h = OPC_BADGE_HEIGHT;
-    let tip = OPC_BADGE_TIP;
-    let port_offset_y = badge_h * 0.5;
-    let stack_pitch = badge_h + 18.0;
+}
 
-    let step_kinds: HashMap<&str, StepKind> =
-        flow.steps.iter().map(|s| (s.id.as_str(), s.kind)).collect();
-
-    let mut group_totals: HashMap<(&str, u16, bool), usize> = HashMap::new();
-    for opc in connectors {
-        let on_right = is_opc_on_right(opc);
-        *group_totals
-            .entry((opc.lane.as_str(), opc.track, on_right))
+/// Add vertical spacing to any swimlane that is too short for the badge stack on one margin,
+/// or whose blocked runs cannot clear their shapes, so every badge stays inside its swimlane.
+fn grow_lanes_for_markers(flow: &mut Flow, opcs: &[OffPageConnector]) {
+    if opcs.is_empty() {
+        return;
+    }
+    let mut counts: HashMap<(&str, bool), usize> = HashMap::new();
+    for opc in opcs {
+        *counts
+            .entry((opc.lane.as_str(), is_opc_on_right(opc)))
             .or_insert(0) += 1;
     }
-    let mut group_seen: HashMap<(&str, u16, bool), usize> = HashMap::new();
-    let lane_header_r = layout
-        .frame
-        .lanes
-        .first()
-        .map_or(128.0, |lane| lane.header.right());
-
-    let mut result = Vec::with_capacity(connectors.len());
-    for opc in connectors {
-        let Some(raw_step_rect) = layout.step_rect(&opc.local_step_id) else {
+    let layout = layout_flow(flow);
+    let mut requests: Vec<RowShortfall> = Vec::new();
+    for ((lane_id, _), n) in counts {
+        let Some(lane) = layout.lanes.iter().find(|l| l.id == lane_id) else {
             continue;
         };
-        let step_rect = Rect::new(
-            raw_step_rect.x + left_gutter,
-            raw_step_rect.y,
-            raw_step_rect.width,
-            raw_step_rect.height,
-        );
-        let on_right = is_opc_on_right(opc);
-        let key = (opc.lane.as_str(), opc.track, on_right);
-        let total = group_totals.get(&key).copied().unwrap_or(1);
-        let stack_idx = {
-            let entry = group_seen.entry(key).or_insert(0);
-            let cur = *entry;
-            *entry += 1;
-            cur
-        };
-
-        let is_diamond = matches!(
-            step_kinds.get(opc.local_step_id.as_str()),
-            Some(StepKind::Decision)
-        );
-        let can_dual_straight = !is_diamond && step_rect.height >= 60.0;
-
-        let bx = if on_right {
-            frame_width - badge_w - 18.0
-        } else {
-            lane_header_r + 18.0
-        };
-
-        let (port_y, by) = if total == 1 {
-            let py = step_rect.center().y;
-            (py, py - port_offset_y)
-        } else if total == 2 && can_dual_straight {
-            let py = if stack_idx == 0 {
-                step_rect.y + 22.0
-            } else {
-                step_rect.bottom() - 15.0
-            };
-            (py, py - port_offset_y)
-        } else {
-            let stack_offset = ((stack_idx as f64) - (total as f64 - 1.0) / 2.0) * stack_pitch;
-            let by = step_rect.center().y + stack_offset - port_offset_y;
-            let py = if is_diamond {
-                step_rect.center().y
-            } else {
-                let frac = (stack_idx as f64 + 1.0) / (total as f64 + 1.0);
-                step_rect.y + step_rect.height * frac
-            };
-            (py, by)
-        };
-
-        let badge_rect = Rect::new(bx, by, badge_w, badge_h);
-        let badge_port_y = by + port_offset_y;
-        let step_port = Point::new(
-            if on_right {
-                step_rect.right()
-            } else {
-                step_rect.x
-            },
-            port_y,
-        );
-        let badge_port = Point::new(
-            if on_right {
-                badge_rect.x
-            } else {
-                badge_rect.right()
-            },
-            badge_port_y,
-        );
-
-        let (start_pt, from_side, end_pt, to_side) = match (opc.direction, on_right) {
-            (OffPageDirection::Outgoing, true) => (step_port, Side::Right, badge_port, Side::Left),
-            (OffPageDirection::Outgoing, false) => (step_port, Side::Left, badge_port, Side::Right),
-            (OffPageDirection::Incoming, false) => (badge_port, Side::Right, step_port, Side::Left),
-            (OffPageDirection::Incoming, true) => (badge_port, Side::Left, step_port, Side::Right),
-        };
-        let other_obstacles: Vec<Rect> = flow
-            .steps
-            .iter()
-            .filter(|s| s.id != opc.local_step_id)
-            .filter_map(|s| layout.step_rect(&s.id))
-            .map(|r| Rect::new(r.x + left_gutter, r.y, r.width, r.height))
-            .collect();
-        let direct_path = if (start_pt.y - end_pt.y).abs() < 0.5 {
-            vec![start_pt, end_pt]
-        } else {
-            orthogonal_path(start_pt, from_side, end_pt, to_side, None)
-        };
-        let blocked = direct_path.windows(2).any(|pair| {
-            segment_hits_any_obstacle(pair[0], pair[1], &other_obstacles, false, false)
-        });
-        let connector_path = if blocked {
-            route_orthogonal_avoiding(start_pt, from_side, end_pt, to_side, &other_obstacles, &[])
-        } else {
-            direct_path
-        };
-
-        let x0 = badge_rect.x;
-        let y0 = badge_rect.y;
-        let x1 = badge_rect.right();
-        let y1 = badge_rect.bottom();
-        let cy = badge_rect.center().y;
-        // Horizontal home-plate pentagon pointing in the flow direction:
-        // forward (`is_forward`) points right `[A>`; return (`!is_forward`) points left `<B]`.
-        let pentagon = if opc.is_forward {
-            [
-                Point::new(x0, y0),
-                Point::new(x1 - tip, y0),
-                Point::new(x1, cy),
-                Point::new(x1 - tip, y1),
-                Point::new(x0, y1),
-            ]
-        } else {
-            [
-                Point::new(x0 + tip, y0),
-                Point::new(x1, y0),
-                Point::new(x1, y1),
-                Point::new(x0 + tip, y1),
-                Point::new(x0, cy),
-            ]
-        };
-        let tag_cx = if opc.is_forward {
-            x0 + (badge_w - tip * 0.65) * 0.5
-        } else {
-            x1 - (badge_w - tip * 0.65) * 0.5
-        };
-
-        let horiz_gap = (badge_port.x - step_port.x).abs();
-        let label_x = if horiz_gap <= 110.0 {
-            f64::midpoint(step_port.x, badge_port.x)
-        } else if on_right {
-            badge_port.x - 44.0
-        } else {
-            badge_port.x + 44.0
-        };
-        let label_center = Point::new(label_x, badge_port_y - 9.0);
-
-        result.push(OpcBadgeLayout {
-            tag: opc.tag.clone(),
-            page_ref: format!("p. {}", opc.remote_page),
-            line_label: opc.line_label.clone(),
-            badge_rect,
-            pentagon,
-            tag_center: Point::new(tag_cx, cy),
-            page_ref_center: Point::new(badge_rect.center().x, y1 + 7.5),
-            connector_path,
-            label_center,
-        });
+        let needed = (n as f64 - 1.0) * OPC_STACK_PITCH
+            + OPC_BADGE_HEIGHT
+            + OPC_CAPTION_HEIGHT
+            + 2.0 * OPC_LANE_MARGIN;
+        let deficit = needed - lane.rect.height;
+        if deficit > 0.0 {
+            let last = lane
+                .track_ys
+                .len()
+                .saturating_sub(1)
+                .min(usize::from(u16::MAX)) as u16;
+            requests.push(RowShortfall {
+                lane_id: lane_id.to_owned(),
+                track: last,
+                px: deficit,
+            });
+        }
     }
-    result
+    apply_row_growth(flow, &requests);
+    // Blocked runs may still lack room; grow those rows and re-plan a few times.
+    for _ in 0..3 {
+        let layout = layout_flow(flow);
+        let (lg, rg) = opc_gutters(opcs);
+        let (_, shortfalls) = plan_badges(flow, &layout, opcs, layout.frame.width + lg + rg, lg);
+        if shortfalls.is_empty() || !apply_row_growth(flow, &shortfalls) {
+            break;
+        }
+    }
+}
+
+/// Grow the space below each requested row (largest request per row). Returns `false` when no
+/// row could grow any further.
+fn apply_row_growth(flow: &mut Flow, requests: &[RowShortfall]) -> bool {
+    let mut merged: Vec<RowShortfall> = Vec::new();
+    for r in requests {
+        match merged
+            .iter_mut()
+            .find(|m| m.lane_id == r.lane_id && m.track == r.track)
+        {
+            Some(m) => m.px = m.px.max(r.px),
+            None => merged.push(r.clone()),
+        }
+    }
+    let layout = layout_flow(flow);
+    let mut grew = false;
+    for r in merged {
+        let Some(lane) = layout.lanes.iter().find(|l| l.id == r.lane_id) else {
+            continue;
+        };
+        let last = lane.track_ys.len().saturating_sub(1);
+        let cur = f64::from(flow.spacing.effective_row_gap_px(&r.lane_id, r.track));
+        let next = if usize::from(r.track) < last {
+            cur + r.px.ceil()
+        } else {
+            // The last row grows through the lane bottom padding (36/56 of the gap, max 140 px).
+            let pad = (cur * 36.0 / 56.0).round().clamp(16.0, 140.0);
+            let target = (pad + r.px).min(140.0);
+            (target * 56.0 / 36.0).ceil()
+        };
+        // Row gaps stay inside the valid spacing range of the model.
+        let next = next.min(f64::from(MAX_VERTICAL_SPACING));
+        if next > cur + 0.5 {
+            grew = true;
+            flow.spacing
+                .row_gaps
+                .entry(r.lane_id.clone())
+                .or_default()
+                .insert(r.track, next as u16);
+        }
+    }
+    grew
 }

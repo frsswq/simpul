@@ -170,8 +170,6 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
         // Every step appears on exactly one page; every page is a valid Flow.
         let mut seen_steps = HashSet::new();
         let mut step_page: HashMap<String, usize> = HashMap::new();
-        let mut outgoing_by_tag: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut incoming_by_tag: HashMap<String, (usize, usize)> = HashMap::new();
 
         for (idx, page) in pages.iter().enumerate() {
             page.flow.check_invariants()?;
@@ -191,16 +189,6 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
                     page.flow.steps.iter().any(|s| s.id == opc.local_step_id),
                     format!("trial {trial}: OPC references missing local step"),
                 )?;
-                match opc.direction {
-                    OffPageDirection::Outgoing => {
-                        outgoing_by_tag
-                            .insert(opc.tag.clone(), (page.page_number, opc.remote_page));
-                    }
-                    OffPageDirection::Incoming => {
-                        incoming_by_tag
-                            .insert(opc.tag.clone(), (page.page_number, opc.remote_page));
-                    }
-                }
             }
         }
         check(
@@ -208,26 +196,64 @@ pub(crate) fn prop_pagination_and_multipage_exports(rng: &mut Rng) -> Result<(),
             format!("trial {trial}: step count lost during split"),
         )?;
 
-        // Every cross-page line produced an exact reciprocal (Outgoing, Incoming) OPC pair.
-        let expected_crossings = flow
-            .lines
-            .iter()
-            .filter(|l| step_page.get(&l.from.step) != step_page.get(&l.to.step))
-            .count();
-        check(
-            outgoing_by_tag.len() == expected_crossings
-                && incoming_by_tag.len() == expected_crossings,
-            format!("trial {trial}: OPC pair count mismatch"),
-        )?;
-        for (tag, (from_p, to_p)) in &outgoing_by_tag {
-            let Some(&(inc_p, back_p)) = incoming_by_tag.get(tag) else {
-                return Err(format!("trial {trial}: missing Incoming OPC for tag {tag}"));
-            };
-            check(
-                inc_p == *to_p && back_p == *from_p,
-                format!("trial {trial}: non-reciprocal OPC pages for tag {tag}"),
-            )?;
+        // One reference tag per destination step and source page: exactly one Incoming marker
+        // per tag, one Outgoing marker per (source step, tag), and reciprocal page numbers.
+        let mut incoming: HashMap<(String, usize, usize), String> = HashMap::new();
+        let mut outgoing: HashSet<(String, String, usize, usize)> = HashSet::new();
+        for page in &pages {
+            for opc in &page.off_page_connectors {
+                match opc.direction {
+                    OffPageDirection::Incoming => {
+                        let key = (opc.local_step_id.clone(), page.page_number, opc.remote_page);
+                        check(
+                            incoming.insert(key, opc.tag.clone()).is_none(),
+                            format!("trial {trial}: duplicate Incoming marker for one destination"),
+                        )?;
+                    }
+                    OffPageDirection::Outgoing => {
+                        check(
+                            outgoing.insert((
+                                opc.tag.clone(),
+                                opc.local_step_id.clone(),
+                                page.page_number,
+                                opc.remote_page,
+                            )),
+                            format!("trial {trial}: duplicate Outgoing marker {}", opc.tag),
+                        )?;
+                    }
+                }
+            }
         }
+        let mut used_outgoing: HashSet<(String, String, usize, usize)> = HashSet::new();
+        for line in &flow.lines {
+            let (Some(&fp), Some(&tp)) =
+                (step_page.get(&line.from.step), step_page.get(&line.to.step))
+            else {
+                continue;
+            };
+            if fp == tp {
+                continue;
+            }
+            let Some(tag) = incoming.get(&(line.to.step.clone(), tp, fp)) else {
+                return Err(format!(
+                    "trial {trial}: crossing line {} has no Incoming marker",
+                    line.id
+                ));
+            };
+            let out_key = (tag.clone(), line.from.step.clone(), fp, tp);
+            check(
+                outgoing.contains(&out_key),
+                format!(
+                    "trial {trial}: crossing line {} has no Outgoing marker {tag}",
+                    line.id
+                ),
+            )?;
+            used_outgoing.insert(out_key);
+        }
+        check(
+            used_outgoing.len() == outgoing.len(),
+            format!("trial {trial}: Outgoing marker without a crossing line"),
+        )?;
 
         // Verify SVG pages are valid XML with left/right OPC clearance and no badge collisions.
         let svgs = write_svg_pages(&flow, max_cols);
@@ -420,31 +446,9 @@ fn verify_svg_opc_clearance(
         badge_layouts.len() == page.off_page_connectors.len(),
         format!("{label}: compute_opc_layouts count mismatch"),
     )?;
-    let mut group_counts: HashMap<(&str, u16, bool), usize> = HashMap::new();
-    for opc in &page.off_page_connectors {
-        let on_right = (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
-            || (opc.direction == OffPageDirection::Incoming && !opc.is_forward);
-        *group_counts
-            .entry((opc.lane.as_str(), opc.track, on_right))
-            .or_insert(0) += 1;
-    }
-    let step_map: HashMap<&str, &flow_core::Step> =
-        page.flow.steps.iter().map(|s| (s.id.as_str(), s)).collect();
-    for (opc, badge) in page.off_page_connectors.iter().zip(badge_layouts.iter()) {
-        let on_right = (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
-            || (opc.direction == OffPageDirection::Incoming && !opc.is_forward);
-        let group_total = group_counts
-            .get(&(opc.lane.as_str(), opc.track, on_right))
-            .copied()
-            .unwrap_or(1);
-        let can_straight = group_total == 1
-            || (group_total == 2
-                && step_map
-                    .get(opc.local_step_id.as_str())
-                    .is_some_and(|s| s.kind != StepKind::Decision)
-                && layout
-                    .step_rect(&opc.local_step_id)
-                    .is_some_and(|r| r.height >= 60.0));
+    let lanes_top = layout.lanes.first().map_or(0.0, |l| l.rect.y);
+    let lanes_bottom = layout.lanes.last().map_or(0.0, |l| l.rect.bottom());
+    for badge in &badge_layouts {
         check(
             crate::is_orthogonal(&badge.connector_path),
             format!(
@@ -452,29 +456,14 @@ fn verify_svg_opc_clearance(
                 badge.tag, badge.connector_path
             ),
         )?;
-        let start = badge.connector_path[0];
-        let end = badge.connector_path[badge.connector_path.len() - 1];
-        let straight_blocked = page.flow.steps.iter().any(|other| {
-            other.id != opc.local_step_id
-                && layout.step_rect(&other.id).is_some_and(|raw| {
-                    let r = Rect::new(raw.x + lg, raw.y, raw.width, raw.height);
-                    let lo_x = start.x.min(end.x);
-                    let hi_x = start.x.max(end.x);
-                    start.y > r.y - 4.0
-                        && start.y < r.bottom() + 4.0
-                        && hi_x > r.x - 4.0
-                        && lo_x < r.right() + 4.0
-                })
-        });
-        if can_straight && !straight_blocked {
-            check(
-                badge.connector_path.len() == 2 && (start.y - end.y).abs() < 0.5,
-                format!(
-                    "{label}: OPC '{}' expected straight horizontal connector when unobstructed, got {:?}",
-                    badge.tag, badge.connector_path
-                ),
-            )?;
-        }
+        check(
+            badge.badge_rect.y >= lanes_top - 0.5
+                && badge.badge_rect.bottom() + 12.0 <= lanes_bottom + 0.5,
+            format!(
+                "{label}: OPC '{}' badge {:?} leaves the swimlane area",
+                badge.tag, badge.badge_rect
+            ),
+        )?;
     }
 
     for b in &opc_boxes {

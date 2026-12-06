@@ -602,8 +602,12 @@ fn prop_pagination_opc_bijectivity_and_routing() -> Result<(), String> {
                 flow.steps.len()
             ),
         )?;
+        // Markers share one tag per destination: every tag has exactly one Incoming marker and
+        // at least one Outgoing marker between the same two pages.
+        let out_keys: HashSet<&(String, usize, usize)> = outgoing.keys().collect();
+        let in_keys: HashSet<&(String, usize, usize)> = incoming.keys().collect();
         check(
-            outgoing == incoming,
+            out_keys == in_keys && incoming.values().all(|&n| n == 1),
             format!(
                 "trial {trial}: OPC Outgoing/Incoming mismatch: out={outgoing:?} in={incoming:?}"
             ),

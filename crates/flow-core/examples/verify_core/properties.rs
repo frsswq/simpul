@@ -12,7 +12,7 @@ use flow_core::{
     update_step_number, update_step_text,
 };
 
-use crate::{check, prop_export, prop_features, prop_layout, prop_regressions};
+use crate::{check, prop_export, prop_features, prop_layout, prop_opc, prop_regressions};
 
 /// Deterministic `SplitMix64` PRNG for reproducible property generation without extra dependencies.
 pub(crate) struct Rng {
@@ -606,6 +606,7 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_export::prop_manual_connector_routing_and_doc_obstacles()?;
     prop_features::prop_clipboard_and_duplicate(&mut rng)?;
     prop_features::prop_pagination_and_multipage_exports(&mut rng)?;
+    prop_opc::prop_opc_crowded_pages(&mut rng)?;
     prop_features::prop_draft_library_persistence()?;
     prop_features::prop_custom_logo_roundtrip()?;
     prop_features::prop_page_breaks_atomic_and_zip_limits()?;

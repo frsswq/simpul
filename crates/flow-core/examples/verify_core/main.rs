@@ -8,6 +8,7 @@ mod perf_budget;
 mod prop_export;
 mod prop_features;
 mod prop_layout;
+mod prop_opc;
 mod prop_regressions;
 mod prop_span;
 mod properties;
