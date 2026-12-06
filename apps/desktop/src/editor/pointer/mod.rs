@@ -322,19 +322,23 @@ impl FlowchartEditor {
                 return;
             }
             CanvasHit::StepSpanHandle { step_id, bottom } => {
-                let span_info = self
-                    .flow()
-                    .steps
-                    .iter()
-                    .find(|s| s.id == step_id)
-                    .map(|s| (s.lane.clone(), s.end_lane.clone()));
-                if let Some((start_lane, end_lane)) = span_info {
+                let span_info = self.flow().steps.iter().find(|s| s.id == step_id).map(|s| {
+                    (
+                        s.lane.clone(),
+                        s.track,
+                        s.effective_end_lane().to_owned(),
+                        s.effective_end_track(),
+                    )
+                });
+                if let Some((start_lane, start_track, end_lane, end_track)) = span_info {
                     self.selected_lane = None;
                     self.mode = EditorMode::ResizingStepSpan {
                         step_id,
                         dragging_bottom: bottom,
                         start_lane,
+                        start_track,
                         end_lane,
+                        end_track,
                         moved: false,
                     };
                     self.dispatch_hover(HoverEvent::Clear, cx);
@@ -342,11 +346,16 @@ impl FlowchartEditor {
                 }
                 return;
             }
-            CanvasHit::ConnectionPoint { step_id, side } => {
+            CanvasHit::ConnectionPoint {
+                step_id,
+                side,
+                anchor,
+            } => {
                 self.selected_lane = None;
                 self.mode = EditorMode::ConnectingLine {
                     from_step: step_id,
                     from_side: Some(side),
+                    from_anchor: anchor,
                     cursor_world: world_pt,
                 };
                 cx.notify();

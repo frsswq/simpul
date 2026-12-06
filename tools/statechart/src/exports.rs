@@ -43,6 +43,11 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
         "ColumnBand",
         "ComputedLayout::columns element type",
     ),
+    (
+        "flow_core",
+        "ConnectionPort",
+        "step_connection_ports return element type",
+    ),
     ("flow_core", "DraftRecord", "DraftStore::load return type"),
     ("flow_core", "FlowError", "load_workbook_bytes error type"),
     (
@@ -123,13 +128,13 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     (
         "flow_core",
-        "delete_column",
-        "FlowDocument.tla conformance and verify_core grid hook",
+        "end_point_rect",
+        "verify_core layout endpoint verification hook",
     ),
     (
         "flow_core",
-        "insert_column",
-        "FlowDocument.tla conformance and verify_core grid hook",
+        "expand_step_lane_span",
+        "verify_core multi-lane span verification hook",
     ),
     (
         "flow_core",
@@ -188,6 +193,16 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     (
         "flow_core",
+        "set_step_end_lane",
+        "FlowDocument.tla conformance and verify_core multi-lane hook",
+    ),
+    (
+        "flow_core",
+        "set_step_lane_span",
+        "verify_core multi-lane span verification hook",
+    ),
+    (
+        "flow_core",
         "simplify",
         "verify_core polyline simplification verification hook",
     ),
@@ -210,11 +225,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
         "flow_core",
         "write_pdf_paginated",
         "verify_core paginated PDF export hook",
-    ),
-    (
-        "flow_core",
-        "write_svg",
-        "verify_core and export_sample SVG export hook",
     ),
     (
         "flow_core",

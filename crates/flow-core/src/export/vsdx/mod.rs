@@ -14,11 +14,9 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::geometry::{end_point_rect, layout_flow, shows_number};
+use crate::geometry::{layout_flow, shows_number};
 use crate::header_layout::logo_fit_rect_scaled;
-use crate::model::{
-    DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
-};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Rect, Side, StepKind, TextStyle, Waypoint};
 use crate::pagination::{DEFAULT_MAX_COLS_PER_PAGE, split_flow_pages};
 use crate::style::{FRAME_LINE, FRAME_STROKE, INK, PAPER, PX_PER_INCH, STROKE, TEXT_SPACING};
 use crate::template::SOP_TEMPLATE;
@@ -30,10 +28,6 @@ use package::{
     update_windows_xml, zip_parts,
 };
 use page::{Align, Glue, GlueTarget, Margins, PageWriter, ShapeStyle};
-
-/// Canonical 4 midpoint connection points emitted on every exported step shape so users
-/// editing in Visio can snap connectors to any side.
-const ALL_CONNECTION_SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
 
 const fn connection_row(side: Side) -> usize {
     match side {
@@ -544,6 +538,7 @@ fn build_vsdx_page_xml(
 
     // 5. Emit native `Dynamic connector` shapes BEFORE steps, badges, and Document callouts
     // so connectors render behind shapes and document callouts in Visio (1:1 with GPUI and SVG).
+    let conn_table = span::StepConnectionTable::build(flow, &layout);
     let paths = &layout.line_paths;
     for (index, line) in flow.lines.iter().enumerate() {
         let (Some(&from_sheet), Some(&to_sheet)) = (
@@ -557,11 +552,26 @@ fn build_vsdx_page_xml(
             .get(index)
             .copied()
             .unwrap_or((Side::Right, Side::Left));
-        let glue_target = |explicit: Option<Side>, resolved: Side| -> GlueTarget {
-            if explicit.is_none() && line.via.is_empty() {
+        let (from_frac, to_frac) = layout
+            .resolved_anchors
+            .get(index)
+            .copied()
+            .unwrap_or((0.5, 0.5));
+        let glue_target = |step_id: &str,
+                           explicit_side: Option<Side>,
+                           explicit_anchor: Option<u16>,
+                           resolved_side: Side,
+                           resolved_frac: f64|
+         -> GlueTarget {
+            let permille = crate::anchors::frac_to_anchor_permille(resolved_frac);
+            if explicit_side.is_none()
+                && explicit_anchor.is_none()
+                && line.via.is_empty()
+                && permille == crate::model::DEFAULT_ANCHOR_PERMILLE
+            {
                 GlueTarget::Dynamic
             } else {
-                GlueTarget::ConnectionRow(connection_row(resolved))
+                GlueTarget::ConnectionRow(conn_table.row_for(step_id, resolved_side, permille))
             }
         };
         let same_lane_sheet = match (
@@ -581,6 +591,8 @@ fn build_vsdx_page_xml(
             None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
         };
         let via_encoded = Waypoint::encode_list(&line.via, ';');
+        let from_anchor_s = line.from.anchor.map(|a| a.to_string());
+        let to_anchor_s = line.to.anchor.map(|a| a.to_string());
         let line_size_s = line.style.size.map(|s| s.to_string());
         let mut props: Vec<(&str, &str)> = vec![("LineId", line.id.as_str())];
         if let Some(side) = line.from.side {
@@ -588,6 +600,12 @@ fn build_vsdx_page_xml(
         }
         if let Some(side) = line.to.side {
             props.push(("SimpulToSide", side.as_str()));
+        }
+        if let Some(ref a) = from_anchor_s {
+            props.push(("SimpulFromAnchor", a.as_str()));
+        }
+        if let Some(ref a) = to_anchor_s {
+            props.push(("SimpulToAnchor", a.as_str()));
         }
         if let Some(ref encoded) = via_encoded {
             props.push(("SimpulVia", encoded.as_str()));
@@ -599,11 +617,23 @@ fn build_vsdx_page_xml(
             &paths[index],
             Glue {
                 sheet: from_sheet,
-                target: glue_target(line.from.side, from_side),
+                target: glue_target(
+                    &line.from.step,
+                    line.from.side,
+                    line.from.anchor,
+                    from_side,
+                    from_frac,
+                ),
             },
             Glue {
                 sheet: to_sheet,
-                target: glue_target(line.to.side, to_side),
+                target: glue_target(
+                    &line.to.step,
+                    line.to.side,
+                    line.to.anchor,
+                    to_side,
+                    to_frac,
+                ),
             },
             &connector_master,
             line.label.as_deref(),
@@ -622,9 +652,7 @@ fn build_vsdx_page_xml(
         };
         let sid = step_sheet_ids[idx];
         let master = step_master(masters, step.kind)?;
-        let local_rect = Rect::new(0.0, 0.0, rect.width, rect.height);
-        let connections: [Point; 4] =
-            ALL_CONNECTION_SIDES.map(|side| end_point_rect(local_rect, side));
+        let connections = conn_table.points_for(&step.id);
         let name = if step.number.is_empty() {
             format!("Step {}", step.id)
         } else {
@@ -674,6 +702,7 @@ fn build_vsdx_page_xml(
         let rel_str = (!rel_clauses.is_empty()).then(|| sum_depends(&rel_clauses));
         let col_s = step.col.to_string();
         let track_s = step.track.to_string();
+        let end_track_s = step.end_track.map(|et| et.to_string());
         let step_size_s = step.style.size.map(|s| s.to_string());
         let mut props: Vec<(&str, &str)> = vec![
             ("StepId", step.id.as_str()),
@@ -685,6 +714,9 @@ fn build_vsdx_page_xml(
         if let Some(ref end_lane_id) = step.end_lane {
             props.push(("SimpulLane", step.lane.as_str()));
             props.push(("SimpulEndLane", end_lane_id.as_str()));
+        }
+        if let Some(ref et) = end_track_s {
+            props.push(("SimpulEndTrack", et.as_str()));
         }
         push_text_style_props(&mut props, &step.style, step_size_s.as_deref());
 

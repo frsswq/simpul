@@ -6,4 +6,5 @@ Exec=simpul %f
 Icon=simpul
 Terminal=false
 Categories=Office;Graphics;FlowChart;
+MimeType=application/vnd.ms-visio.drawing.main+xml;application/xml;
 StartupWMClass=io.github.frsswq.simpul

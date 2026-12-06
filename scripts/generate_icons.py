@@ -421,7 +421,7 @@ def main() -> None:
     print("Rendering master icon from", master_svg.relative_to(ROOT))
     master_1024 = render_svg_rgba(chrome, master_svg, 1024)
 
-    for sz in (64, 256, 512):
+    for sz in (64, 512):
         out_png = ICONS_DIR / f"simpul-{sz}.png"
         master_1024.resize((sz, sz), Image.Resampling.LANCZOS).save(
             out_png, format="PNG", optimize=True

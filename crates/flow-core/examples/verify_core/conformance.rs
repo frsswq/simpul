@@ -28,15 +28,16 @@ pub(crate) fn write_core_traces(traces_dir: &Path) -> Result<(), String> {
     record_step_policy(&traces_dir.join("StepPolicy.jsonl"))?;
     record_undo_history(&traces_dir.join("UndoHistory.jsonl"))?;
     record_flow_document(&traces_dir.join("FlowDocument.jsonl"))?;
+    crate::conformance_multilane::record_multi_lane_grid(&traces_dir.join("MultiLaneGrid.jsonl"))?;
     Ok(())
 }
 
-struct TraceWriter {
+pub(crate) struct TraceWriter {
     writer: BufWriter<File>,
 }
 
 impl TraceWriter {
-    fn create(path: &Path) -> Result<Self, String> {
+    pub(crate) fn create(path: &Path) -> Result<Self, String> {
         let file = File::create(path)
             .map_err(|e| format!("failed creating trace {}: {e}", path.display()))?;
         Ok(Self {
@@ -44,12 +45,12 @@ impl TraceWriter {
         })
     }
 
-    fn init(&mut self, state: Value) -> Result<(), String> {
+    pub(crate) fn init(&mut self, state: Value) -> Result<(), String> {
         let line = json!({ "state": state });
         self.write_value(&line)
     }
 
-    fn step(
+    pub(crate) fn step(
         &mut self,
         action: &str,
         params: Option<Vec<Value>>,
@@ -72,7 +73,7 @@ impl TraceWriter {
             .map_err(|e| format!("failed writing trace newline: {e}"))
     }
 
-    fn finish(mut self) -> Result<(), String> {
+    pub(crate) fn finish(mut self) -> Result<(), String> {
         self.writer
             .flush()
             .map_err(|e| format!("failed flushing trace: {e}"))
@@ -551,6 +552,7 @@ fn record_flow_document(path: &Path) -> Result<(), String> {
                 lane: "l1".to_owned(),
                 end_lane: None,
                 track: 0,
+                end_track: None,
                 col: 0,
                 document: None,
                 document_style: DocumentStyle::Single,
@@ -564,6 +566,7 @@ fn record_flow_document(path: &Path) -> Result<(), String> {
                 lane: "l2".to_owned(),
                 end_lane: None,
                 track: 0,
+                end_track: None,
                 col: 1,
                 document: None,
                 document_style: DocumentStyle::Single,

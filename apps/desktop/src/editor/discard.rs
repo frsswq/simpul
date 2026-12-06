@@ -1,5 +1,4 @@
-//! Unsaved-changes confirmation prompts for `New`, `Open`, dropped files, draft switches,
-//! and window close.
+//! Unsaved-changes confirmation prompts for `New`, `Open`, dropped files, and window close.
 //!
 //! All transitions flow through [`DiscardPromptState`] so prompts never re-enter GPUI and
 //! stale answers cannot discard edits made while the prompt was open.
@@ -71,16 +70,13 @@ impl FlowchartEditor {
         let detail = if has_file {
             "Your current file has unsaved changes."
         } else {
-            "Your edits are kept in the Draft Library, but have not been saved to a file yet."
+            "Your edits are kept in local autosave, but have not been saved to a file yet."
         };
         let message = match intent {
-            DiscardIntent::NewFlow | DiscardIntent::CreateNewDraft => {
-                "Start a new flowchart without saving?"
-            }
+            DiscardIntent::NewFlow => "Start a new flowchart without saving?",
             DiscardIntent::OpenFlow | DiscardIntent::OpenPath(_) => {
                 "Open another flowchart without saving?"
             }
-            DiscardIntent::OpenDraft(_) => "Switch to another draft without saving?",
             DiscardIntent::CloseWindow => "Close Simpul without saving?",
         };
         let save_label = if has_file { "Save" } else { "Save As..." };
@@ -153,8 +149,6 @@ impl FlowchartEditor {
             DiscardIntent::NewFlow => self.execute_new_flow(window, cx),
             DiscardIntent::OpenFlow => self.begin_open_flow(cx),
             DiscardIntent::OpenPath(path) => self.execute_open_path(path, window, cx),
-            DiscardIntent::OpenDraft(id) => self.execute_open_draft_by_id(&id, window, cx),
-            DiscardIntent::CreateNewDraft => self.execute_create_new_draft(window, cx),
             DiscardIntent::CloseWindow => {
                 if self.draft_autosave.has_pending_work() {
                     self.flush_active_draft_sync();

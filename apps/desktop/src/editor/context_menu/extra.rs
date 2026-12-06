@@ -1,9 +1,10 @@
 //! Context menu builders for Logo (including size scaling), attached Document callouts,
-//! bottom Visio Sheet tabs, and shared context-menu row widgets.
+//! bottom Visio Sheet tabs, empty canvas (shapes, columns, page breaks), and shared row widgets.
 
 use flow_core::{
-    DEFAULT_LOGO_SCALE_PCT, DocumentStyle, LOGO_SCALE_STEP_PCT, MAX_LOGO_SCALE_PCT,
-    MIN_LOGO_SCALE_PCT, set_document, set_document_style,
+    DEFAULT_LOGO_SCALE_PCT, DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, LOGO_SCALE_STEP_PCT,
+    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, StepKind, delete_column, insert_column,
+    page_break_columns, reset_page_breaks, set_document, set_document_style, toggle_page_break,
 };
 use gpui::{
     Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -12,12 +13,27 @@ use gpui::{
 use gpui_component::h_flex;
 
 use super::super::FlowchartEditor;
+use super::super::actions::{PasteClipboard, ZoomFit};
+use super::super::pointer::nearest_page_break_column;
 use super::super::state::{CONTEXT_MENU_SLOT, ContextMenuState};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE, FOREGROUND,
     HOVER, MUTED_FOREGROUND, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, TYPE_CONTROL, TYPE_LABEL,
     font_features_tabular,
 };
+
+macro_rules! mod_key {
+    ($suffix:literal) => {{
+        #[cfg(target_os = "macos")]
+        {
+            concat!("Cmd+", $suffix)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            concat!("Ctrl+", $suffix)
+        }
+    }};
+}
 
 impl FlowchartEditor {
     pub(super) fn populate_logo_menu(
@@ -288,6 +304,156 @@ impl FlowchartEditor {
         }
 
         panel
+    }
+
+    pub(super) fn populate_empty_menu(
+        &self,
+        mut panel: Stateful<Div>,
+        world_pt: Point,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let cached = self.cached_full_layout();
+        let layout = &*cached.layout;
+        let nearest_col = nearest_page_break_column(layout, world_pt.x);
+        let active_breaks = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
+        let has_custom_breaks = self.flow().page_breaks.is_some();
+        let clicked_col: Option<u16> = layout
+            .columns
+            .iter()
+            .enumerate()
+            .find(|(_, band)| world_pt.x >= band.x && world_pt.x <= band.right())
+            .and_then(|(idx, _)| u16::try_from(idx).ok());
+
+        panel = panel
+            .child(ctx_section_label("Add Shape Here"))
+            .children(StepKind::STENCIL.into_iter().map(|kind| {
+                ctx_item(
+                    format!("ctx-add-{kind:?}"),
+                    format!("Add {}", kind.label()),
+                    None,
+                    false,
+                    cx.listener(move |this, _, window, cx| {
+                        this.place_shape_from_context_menu(kind, world_pt, window, cx);
+                    }),
+                )
+            }))
+            .child(ctx_divider());
+
+        let insert_col_at = clicked_col.or(nearest_col);
+        if let Some(col_at) = insert_col_at {
+            let col_display = usize::from(col_at) + 1;
+            panel = panel.child(ctx_item(
+                "ctx-empty-insert-col",
+                format!("Insert Column Before Col {col_display}"),
+                None,
+                false,
+                cx.listener(move |this, _, window, cx| {
+                    this.slots
+                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                    this.apply_edit_and_sync(|flow| insert_column(flow, col_at), window, cx);
+                    this.set_status(
+                        format!("Inserted empty column before column {col_display}."),
+                        false,
+                        cx,
+                    );
+                }),
+            ));
+        }
+        if let Some(del_col) = clicked_col
+            && layout.columns.len() > 1
+        {
+            let col_display = usize::from(del_col) + 1;
+            panel = panel.child(ctx_item(
+                "ctx-empty-delete-col",
+                format!("Delete Column {col_display}"),
+                None,
+                true,
+                cx.listener(move |this, _, window, cx| {
+                    this.slots
+                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                    this.apply_edit_and_sync(|flow| delete_column(flow, del_col), window, cx);
+                    this.set_status(format!("Deleted column {col_display}."), false, cx);
+                }),
+            ));
+        }
+        if insert_col_at.is_some() {
+            panel = panel.child(ctx_divider());
+        }
+
+        if let Some(seam_col) = nearest_col {
+            let col_display = usize::from(seam_col) + 1;
+            let exists = active_breaks.contains(&seam_col);
+            let label = if exists {
+                format!("Remove Page Break (Col {col_display})")
+            } else {
+                format!("Insert Page Break Before Col {col_display}")
+            };
+            panel = panel.child(ctx_item(
+                "ctx-empty-toggle-pb",
+                label,
+                None,
+                false,
+                cx.listener(move |this, _, window, cx| {
+                    this.slots
+                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                    this.apply_edit_and_sync(
+                        |flow| toggle_page_break(flow, seam_col, DEFAULT_MAX_COLS_PER_PAGE),
+                        window,
+                        cx,
+                    );
+                    this.set_status(
+                        if exists {
+                            format!("Removed page break before column {col_display}.")
+                        } else {
+                            format!("Inserted page break before column {col_display}.")
+                        },
+                        false,
+                        cx,
+                    );
+                }),
+            ));
+        }
+        if has_custom_breaks {
+            panel = panel.child(ctx_item(
+                "ctx-empty-reset-pb",
+                "Disable Page Splitting",
+                None,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.slots
+                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                    this.apply_edit_and_sync(reset_page_breaks, window, cx);
+                    this.set_status("Page splitting disabled.", false, cx);
+                }),
+            ));
+        }
+        if nearest_col.is_some() || has_custom_breaks {
+            panel = panel.child(ctx_divider());
+        }
+        if self.has_clipboard(cx) {
+            panel = panel.child(ctx_item(
+                "ctx-empty-paste",
+                "Paste",
+                Some(mod_key!("V")),
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.slots
+                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                    this.action_paste(&PasteClipboard, window, cx);
+                }),
+            ));
+        }
+        panel.child(ctx_item(
+            "ctx-empty-fit",
+            "Fit to Window",
+            Some(mod_key!("0")),
+            false,
+            cx.listener(|this, _, window, cx| {
+                this.slots
+                    .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                this.action_zoom_fit(&ZoomFit, window, cx);
+            }),
+        ))
     }
 }
 

@@ -3,7 +3,7 @@
 use flow_core::{
     ComputedLayout, DOCUMENT_FONT_SIZE, DocumentStyle, FONT, Flow, NUMBER_FONT_SIZE, Rect, STROKE,
     SUBPROCESS_BAR, Side, Step, StepKind, TEXT_SPACING, document_box_rect,
-    document_stack_back_rect, end_point_rect, number_box_rect, shows_number,
+    document_stack_back_rect, number_box_rect, shows_number, step_connection_ports,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels, TextAlign,
@@ -34,6 +34,8 @@ pub(super) struct StepPaintFlags {
 pub(super) fn paint_step(
     viewport: Bounds<Pixels>,
     camera: Camera,
+    flow: &Flow,
+    layout: &ComputedLayout,
     step: &Step,
     rect: Rect,
     flags: StepPaintFlags,
@@ -193,11 +195,10 @@ pub(super) fn paint_step(
         }
     }
 
-    // 4 midpoint connection dots when hovered, selected, or connecting
+    // Connection port dots (4 midpoints + per-row ports on multi-row shapes)
     if show_ports && !editing {
-        for side in Side::ALL {
-            let pt = end_point_rect(rect, side);
-            let sp = to_screen(viewport, camera, pt);
+        for port in step_connection_ports(flow, layout, step) {
+            let sp = to_screen(viewport, camera, port.point);
             let r = px(4.0);
             window.paint_quad(quad(
                 Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
@@ -227,7 +228,6 @@ pub(super) fn paint_step(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_shape_outline(
     viewport: Bounds<Pixels>,
     camera: Camera,
@@ -359,7 +359,6 @@ fn paint_document_shape(viewport: Bounds<Pixels>, camera: Camera, doc: Rect, win
 
 /// Paint Visio `AutoConnect` hover arrows around `step` on available sides, plus the floating
 /// shape mini menu on `active_side` (including a `Same lane` row on Top/Bottom when an adjacent lane exists).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_autoconnect(
     viewport: Bounds<Pixels>,
     camera: Camera,

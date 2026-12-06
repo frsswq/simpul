@@ -29,6 +29,7 @@ pub(super) fn make_step(
         lane: format!("l{lane}"),
         end_lane: None,
         track,
+        end_track: None,
         col,
         document: document.map(ToOwned::to_owned),
         document_style: DocumentStyle::Single,
@@ -49,10 +50,12 @@ pub(super) fn make_line(
         from: End {
             step: from_step.to_owned(),
             side: from_side,
+            anchor: None,
         },
         to: End {
             step: to_step.to_owned(),
             side: to_side,
+            anchor: None,
         },
         label: label.map(ToOwned::to_owned),
         via: Vec::new(),

@@ -13,9 +13,9 @@ use simpul_kernel::Slot;
 use super::super::FlowchartEditor;
 use super::super::state::{EditorMode, HorizontalGap, HoveredGap, PageViewMode};
 use crate::canvas_geom::{
-    autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
+    autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_port,
     hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
-    hit_step_span_handle, is_side_occupied,
+    hit_step_span_handle, is_side_occupied, total_layout_rows,
 };
 use crate::paint::minimap_bounds;
 
@@ -53,6 +53,7 @@ pub(in crate::editor) enum CanvasHit {
     ConnectionPoint {
         step_id: String,
         side: Side,
+        anchor: Option<u16>,
     },
     StepSpanHandle {
         step_id: String,
@@ -241,8 +242,8 @@ impl FlowchartEditor {
             }
         }
 
-        // 3b. Top/bottom vertical lane-span resize handles on a single selected non-terminal step.
-        if flow.lanes.len() >= 2
+        // 3b. Top/bottom vertical row-span resize handles on a single selected non-terminal step.
+        if total_layout_rows(layout) >= 2
             && self.selection.len() == 1
             && let Some(sel_id) = self.selection.iter().next()
             && let Some(step) = flow.steps.iter().find(|s| s.id == *sel_id)
@@ -256,17 +257,18 @@ impl FlowchartEditor {
             };
         }
 
-        // 4. Visible connection points start a new connector.
+        // 4. Visible connection points (and multi-row edges) start a new connector.
         for step in flow.steps.iter().rev() {
             let show_ports =
                 self.selection.contains(&step.id) || self.hover.step_id() == Some(step.id.as_str());
             if show_ports
-                && let Some(rect) = layout.step_rect(&step.id)
-                && let Some(side) = hit_connection_point(rect, world_pt, zoom)
+                && let Some((side, anchor)) =
+                    hit_connection_port(flow, layout, step, world_pt, zoom)
             {
                 return CanvasHit::ConnectionPoint {
                     step_id: step.id.clone(),
                     side,
+                    anchor,
                 };
             }
         }

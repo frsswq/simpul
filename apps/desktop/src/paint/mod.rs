@@ -242,7 +242,7 @@ pub(crate) fn paint_canvas(
     window.paint_quad(fill(viewport, color_canvas_bg()));
     paint_page_sheet(viewport, state.camera, frame, window);
 
-    // 2. Template frame (title bar, logo box, vector logo, code, swimlanes, vertical headers)
+    // 2. Template frame (title bar, optional custom logo box, code, swimlanes, vertical headers)
     paint_frame(
         viewport,
         state.camera,
@@ -367,14 +367,17 @@ pub(crate) fn paint_canvas(
             || state.connection_preview.is_some()
             || state.connect_source_step.is_some();
 
+        let total_rows: usize = layout.lanes.iter().map(|l| l.track_ys.len()).sum();
         let show_span_handles = selected
             && state.selection.len() == 1
             && step.kind.allows_document()
-            && state.flow.lanes.len() >= 2;
+            && total_rows >= 2;
 
         paint_step(
             viewport,
             content_camera,
+            state.flow,
+            layout,
             step,
             rect,
             StepPaintFlags {
@@ -562,7 +565,6 @@ fn paint_minimap(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_wrapped_text(
     bounds: Bounds<Pixels>,
     text: &str,

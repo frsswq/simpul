@@ -96,8 +96,11 @@ fn step_style(step: &Step) -> String {
     let span_part = step.end_lane.as_deref().map_or_else(String::new, |el| {
         format!("simpulLane={};simpulEndLane={el};", step.lane)
     });
+    let end_track_part = step
+        .end_track
+        .map_or_else(String::new, |et| format!("simpulEndTrack={et};"));
     format!(
-        "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={};{shape_part}fontSize={};{bold_part}simpulKind={kind_tag};simpulCol={};simpulTrack={};{doc_style_part}{span_part}{custom_text}",
+        "whiteSpace=wrap;rounded=0;dashed=0;strokeWidth={STROKE};spacingLeft={TEXT_SPACING};spacingRight={TEXT_SPACING};fontFamily={};{shape_part}fontSize={};{bold_part}simpulKind={kind_tag};simpulCol={};simpulTrack={};{end_track_part}{doc_style_part}{span_part}{custom_text}",
         safe_drawio_display_font(step.effective_font()),
         num(step.effective_font_size()),
         step.col,
@@ -507,8 +510,15 @@ fn write_diagram_element(
                                         .get(index)
                                         .copied()
                                         .unwrap_or((Side::Right, Side::Left));
-                                    let (exit_x, exit_y) = fraction(from_side, 0.5);
-                                    let (entry_x, entry_y) = fraction(to_side, 0.5);
+                                    let (from_frac, to_frac) = layout
+                                        .resolved_anchors
+                                        .get(index)
+                                        .copied()
+                                        .unwrap_or((0.5, 0.5));
+                                    let (exit_x, exit_y) =
+                                        step_fraction(from.kind, from_side, from_frac);
+                                    let (entry_x, entry_y) =
+                                        step_fraction(to.kind, to_side, to_frac);
                                     let from_override = line
                                         .from
                                         .side
@@ -521,6 +531,18 @@ fn write_diagram_element(
                                         .map_or_else(String::new, |s| {
                                             format!("simpulToSide={};", s.as_str())
                                         });
+                                    let from_anchor_attr = line
+                                        .from
+                                        .anchor
+                                        .map_or_else(String::new, |a| {
+                                            format!("simpulFromAnchor={a};")
+                                        });
+                                    let to_anchor_attr = line
+                                        .to
+                                        .anchor
+                                        .map_or_else(String::new, |a| {
+                                            format!("simpulToAnchor={a};")
+                                        });
                                     let via_override = Waypoint::encode_list(&line.via, '|')
                                         .map_or_else(String::new, |v| format!("simpulVia={v};"));
                                     let bold_part = if line.effective_bold() {
@@ -530,7 +552,7 @@ fn write_diagram_element(
                                     };
                                     let custom_text = simpul_text_style_attrs(&line.style);
                                     let edge_style = format!(
-                                        "{edge_base}fontFamily={};fontSize={};{bold_part}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{via_override}{custom_text}",
+                                        "{edge_base}fontFamily={};fontSize={};{bold_part}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{from_anchor_attr}{to_anchor_attr}{via_override}{custom_text}",
                                         safe_drawio_display_font(line.effective_font()),
                                         num(line.effective_font_size()),
                                         num(exit_x),
@@ -596,13 +618,30 @@ fn write_diagram_element(
                                 }
 
                                 let mut lane_top: HashMap<&str, f64> = HashMap::new();
+                                let pool_top = frame.lanes.first().map_or(0.0, |l| l.rect.y);
+                                let pool_height: f64 =
+                                    frame.lanes.iter().map(|l| l.rect.height).sum();
+                                if !frame.lanes.is_empty() {
+                                    let pool_style = "swimlane;childLayout=stackLayout;resizeParent=1;resizeParentMax=0;horizontal=0;startSize=0;horizontalStack=0;collapsible=0;marginBottom=0;fillColor=none;strokeColor=none;simpulRole=pool;";
+                                    write_vertex(
+                                        w,
+                                        "pool",
+                                        "1",
+                                        "",
+                                        pool_style,
+                                        0.0,
+                                        pool_top,
+                                        frame.width,
+                                        pool_height,
+                                    )?;
+                                }
                                 for (lane_idx, lane) in frame.lanes.iter().enumerate() {
                                     lane_top.insert(lane.id.as_str(), lane.rect.y);
                                     let lane_model = &flow.lanes[lane_idx];
                                     let bold_val = if lane_model.effective_bold() { "1" } else { "0" };
                                     let custom_text = simpul_text_style_attrs(&lane_model.style);
                                     let lane_style = format!(
-                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};fontFamily={};fontStyle={bold_val};fontSize={};simpulRole=lane;{custom_text}",
+                                        "swimlane;whiteSpace=wrap;rounded=0;strokeColor={FRAME_LINE};dashed=0;horizontal=0;startSize={};strokeWidth={FRAME_STROKE};spacingLeft=8;spacingRight=8;separatorColor={LANE_DIVIDER};collapsible=0;fontFamily={};fontStyle={bold_val};fontSize={};simpulRole=lane;{custom_text}",
                                         num(lane.header.width),
                                         safe_drawio_display_font(lane_model.effective_font()),
                                         num(lane_model.effective_font_size()),
@@ -610,11 +649,11 @@ fn write_diagram_element(
                                     write_vertex(
                                         w,
                                         &format!("lane-{}", lane.id),
-                                        "1",
+                                        "pool",
                                         &lane.name,
                                         &lane_style,
                                         0.0,
-                                        lane.rect.y,
+                                        lane.rect.y - pool_top,
                                         lane.rect.width,
                                         lane.rect.height,
                                     )?;
@@ -737,6 +776,19 @@ pub(super) const fn fraction(side: Side, at: f64) -> (f64, f64) {
         Side::Right => (1.0, at),
         Side::Top => (at, 0.0),
         Side::Bottom => (at, 1.0),
+    }
+}
+
+fn step_fraction(kind: StepKind, side: Side, at: f64) -> (f64, f64) {
+    if kind != StepKind::Decision {
+        return fraction(side, at);
+    }
+    let off = (0.5 - at).abs();
+    match side {
+        Side::Left => (off, at),
+        Side::Right => (1.0 - off, at),
+        Side::Top => (at, off),
+        Side::Bottom => (at, 1.0 - off),
     }
 }
 

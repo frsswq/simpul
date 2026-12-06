@@ -16,7 +16,7 @@ use crate::template::Template;
 use super::VsdxError;
 use super::geometry::{
     Align, Glue, GlueTarget, Margins, RowKind, ShapeStyle, write_common_style, write_connections,
-    write_paragraph, write_properties, write_text_block, write_text_elem, write_text_style,
+    write_properties, write_text_elem,
 };
 use super::package::{MasterInfo, XmlWriter, write_cell_num, write_cell_str};
 use super::page::PageWriter;
@@ -124,7 +124,6 @@ pub(super) fn build_cff_props(
 
 /// Emit native Visio Off-Page Reference pentagon shapes, `"p. N"` target-page captions,
 /// and glued `Dynamic connector` arrows for a split page.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_vsdx_off_page_connectors(
     page: &mut PageWriter,
     flow: &Flow,
@@ -208,7 +207,13 @@ pub(super) fn emit_vsdx_off_page_connectors(
             &[("SimpulRole", "off-page-edge")],
         )?;
 
-        page.pentagon_shape(opc_sheet, badge.badge_rect, &badge.pentagon, &badge.tag)?;
+        page.pentagon_shape(
+            opc_sheet,
+            badge.badge_rect,
+            &badge.pentagon,
+            &badge.tag,
+            opc.is_forward,
+        )?;
 
         page.box_shape(
             ref_sheet,
@@ -223,7 +228,7 @@ pub(super) fn emit_vsdx_off_page_connectors(
                 line: None,
                 text: Some(&badge.page_ref),
                 font: FONT,
-                size: 9.0,
+                size: 8.5,
                 bold: false,
                 align: Align::Center,
                 margins: Margins::default(),
@@ -243,22 +248,38 @@ pub(super) fn write_pentagon_shape(
     id: usize,
     rect: Rect,
     pentagon: &[Point; 5],
-    pin_x: f64,
-    pin_y: f64,
+    pin: Point,
     tag: &str,
+    is_forward: bool,
 ) -> Result<(), VsdxError> {
     let width = rect.width / PX_PER_INCH;
     let height = rect.height / PX_PER_INCH;
     let id_s = id.to_string();
+    let margins = if is_forward {
+        Margins {
+            left: Some(0.0),
+            right: Some(7.0),
+            top: Some(0.0),
+            bottom: Some(0.0),
+        }
+    } else {
+        Margins {
+            left: Some(7.0),
+            right: Some(0.0),
+            top: Some(0.0),
+            bottom: Some(0.0),
+        }
+    };
     let style = ShapeStyle {
         fill: Some(PAPER),
         line: Some(INK),
         weight: STROKE,
         text: Some(tag),
         font: FONT,
-        size: 11.0,
+        size: 10.0,
         bold: true,
         align: Align::Center,
+        margins,
         props: &[("SimpulRole", "off-page-connector")],
         ..ShapeStyle::default()
     };
@@ -275,18 +296,15 @@ pub(super) fn write_pentagon_shape(
             ("Type", "Shape"),
         ])
         .write_inner_content(|w| {
-            write_cell_num(w, "PinX", pin_x, None)?;
-            write_cell_num(w, "PinY", pin_y, None)?;
+            write_cell_num(w, "PinX", pin.x, None)?;
+            write_cell_num(w, "PinY", pin.y, None)?;
             write_cell_num(w, "Width", width, None)?;
             write_cell_num(w, "Height", height, None)?;
             write_cell_num(w, "LocPinX", width / 2.0, None)?;
             write_cell_num(w, "LocPinY", height / 2.0, None)?;
             write_common_style(w, &style)?;
-            write_text_block(w, &style)?;
             write_cell_str(w, "LayerMember", "0", None)?;
             write_properties(w, style.props)?;
-            write_text_style(w, style.font, style.size, style.bold, INK)?;
-            write_paragraph(w, style.align)?;
             write_connections(w, rect, width, height, &connections)?;
             w.create_element("Section")
                 .with_attributes([("N", "Geometry"), ("IX", "0")])

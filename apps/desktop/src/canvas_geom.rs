@@ -2,7 +2,7 @@
 
 use flow_core::{
     CELL_HEIGHT, ComputedLayout, Flow, GridSlot, Point, Rect, SOP_TEMPLATE, Side, Step, StepKind,
-    document_box_rect, end_point_rect,
+    document_box_rect, nearest_multi_lane_edge_anchor, step_connection_ports,
 };
 
 /// Spatial target on the strict swimlane-column grid when dragging or dropping a shape.
@@ -374,16 +374,49 @@ pub(crate) fn hit_step<'a>(
     })
 }
 
-/// Hit-test the 4 midpoint connection points on a step's sides.
-pub(crate) fn hit_connection_point(step_rect: Rect, world_pt: Point, zoom: f64) -> Option<Side> {
+/// Hit-test all visible connection ports on `step` (4 canonical side midpoints, plus per-row
+/// ports and free edge snapping along tall multi-row steps' `Left`/`Right` edges).
+pub(crate) fn hit_connection_port(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    step: &Step,
+    world_pt: Point,
+    zoom: f64,
+) -> Option<(Side, Option<u16>)> {
     let radius = 8.0 / zoom;
-    for side in Side::ALL {
-        let pt = end_point_rect(step_rect, side);
-        if pt.distance(world_pt) <= radius {
-            return Some(side);
+    let ports = step_connection_ports(flow, layout, step);
+    let mut best: Option<(f64, Side, Option<u16>)> = None;
+    for port in ports {
+        let d = port.point.distance(world_pt);
+        if d <= radius && best.is_none_or(|(bd, _, _)| d < bd) {
+            best = Some((d, port.side, port.anchor));
         }
     }
-    None
+    if let Some((_, side, anchor)) = best {
+        return Some((side, anchor));
+    }
+    let rect = layout.step_rect(&step.id)?;
+    nearest_multi_lane_edge_anchor(step, rect, world_pt, radius)
+}
+
+/// Resolve the nearest `(lane_id, track)` grid row to `world_y` across all swimlanes.
+pub(crate) fn row_at_world_y(layout: &ComputedLayout, world_y: f64) -> Option<(String, u16)> {
+    let mut best: Option<(f64, &str, u16)> = None;
+    for lane in &layout.lanes {
+        for (idx, &ty) in lane.track_ys.iter().enumerate() {
+            let cy = ty + CELL_HEIGHT * 0.5;
+            let dist = (world_y - cy).abs();
+            if best.is_none_or(|(bd, _, _)| dist < bd) {
+                best = Some((dist, lane.id.as_str(), idx as u16));
+            }
+        }
+    }
+    best.map(|(_, lid, t)| (lid.to_owned(), t))
+}
+
+/// Total number of vertical grid rows across all swimlanes in `layout`.
+pub(crate) fn total_layout_rows(layout: &ComputedLayout) -> usize {
+    layout.lanes.iter().map(|l| l.track_ys.len()).sum()
 }
 
 /// Hit-test a connector line within `tolerance_px` screen pixels.

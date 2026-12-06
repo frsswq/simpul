@@ -95,7 +95,6 @@ pub(super) fn opc_gutters(connectors: &[OffPageConnector]) -> (f64, f64) {
 
 /// Paint ISO 5807 / Visio Off-Page Reference downward home-plate pentagons (`A` + `p. N`),
 /// straight horizontal connectors, arrowheads, and labels on a single split page.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_off_page_connectors(
     viewport: Bounds<Pixels>,
     camera: Camera,

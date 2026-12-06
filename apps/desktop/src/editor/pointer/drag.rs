@@ -3,12 +3,11 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, MAX_VERTICAL_SPACING, MIN_VERTICAL_SPACING,
-    Point, Rect, Side, add_line, drag_path_segment, insert_lane_at, move_page_break,
-    move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
-    nearest_side_rect, place_step, place_step_in_new_column, place_step_in_new_track,
-    reconnect_line, reorder_lane, set_document, set_line_via, set_row_gap, set_step_lane_span,
-    step_at_slot,
+    DEFAULT_MAX_COLS_PER_PAGE, End, MAX_VERTICAL_SPACING, MIN_VERTICAL_SPACING, Point, Rect, Side,
+    add_line, drag_path_segment, insert_lane_at, move_page_break, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, ordered_flow_rows, place_step,
+    place_step_in_new_column, place_step_in_new_track, reconnect_line, reorder_lane, set_document,
+    set_line_via, set_row_gap, set_step_row_span, step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, Window};
 
@@ -16,14 +15,18 @@ use super::super::FlowchartEditor;
 use super::super::state::EditorMode;
 use super::hit::nearest_page_break_column;
 use crate::canvas_geom::{
-    GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_connection_point, hit_drop_target,
-    hit_step, is_side_occupied, lane_insert_index_at, lane_reorder_target_index,
+    GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
+    is_side_occupied, lane_insert_index_at, lane_reorder_target_index, row_at_world_y,
 };
 
 /// Visio-style drop classification for connector drawing and reconnecting.
 pub(super) enum DropTarget {
-    /// Dropped directly on a connection point: locks to that port (Visio static glue).
-    StaticPort { step_id: String, side: Side },
+    /// Dropped directly on a connection point or multi-row edge: locks to that port (static glue).
+    StaticPort {
+        step_id: String,
+        side: Side,
+        anchor: Option<u16>,
+    },
     /// Dropped on a shape body: resolves port dynamically (Visio dynamic glue).
     DynamicBody { step_id: String, preview_side: Side },
 }
@@ -31,7 +34,11 @@ pub(super) enum DropTarget {
 impl DropTarget {
     fn into_end(self) -> End {
         match self {
-            Self::StaticPort { step_id, side } => End::with_side(step_id, side),
+            Self::StaticPort {
+                step_id,
+                side,
+                anchor,
+            } => End::with_side_and_anchor(step_id, side, anchor),
             Self::DynamicBody { step_id, .. } => End::auto(step_id),
         }
     }
@@ -229,37 +236,42 @@ impl FlowchartEditor {
                 step_id,
                 dragging_bottom,
                 start_lane,
+                start_track,
                 end_lane,
+                end_track,
                 moved,
             } => {
                 let flow = self.sheets[self.active_sheet].history.current();
                 if let Some(step) = flow.steps.iter().find(|s| s.id == *step_id)
-                    && let Some((orig_start, orig_end)) = step.spanned_lane_range(&flow.lanes)
+                    && let Some((hover_lane, hover_track)) = row_at_world_y(layout, world_pt.y)
                 {
-                    let hover_lane_idx = layout
-                        .lanes
-                        .iter()
-                        .position(|l| world_pt.y >= l.rect.y && world_pt.y <= l.rect.bottom())
-                        .unwrap_or_else(|| {
-                            if layout.lanes.first().is_some_and(|l| world_pt.y < l.rect.y) {
-                                0
-                            } else {
-                                layout.lanes.len().saturating_sub(1)
-                            }
-                        });
-                    let (next_start_idx, next_end_idx) = if *dragging_bottom {
-                        (orig_start, hover_lane_idx.max(orig_start))
-                    } else {
-                        (hover_lane_idx.min(orig_end), orig_end)
-                    };
-                    let next_start = flow.lanes[next_start_idx].id.clone();
-                    let next_end = (next_end_idx > next_start_idx)
-                        .then(|| flow.lanes[next_end_idx].id.clone());
-                    if *start_lane != next_start || *end_lane != next_end {
-                        *start_lane = next_start;
-                        *end_lane = next_end;
-                        *moved = true;
-                        cx.notify();
+                    let rows = ordered_flow_rows(flow);
+                    let pos_of =
+                        |lid: &str, t: u16| rows.iter().position(|(l, tr)| l == lid && *tr == t);
+                    if let (Some(orig_s), Some(orig_e), Some(hover_p)) = (
+                        pos_of(&step.lane, step.track),
+                        pos_of(step.effective_end_lane(), step.effective_end_track()),
+                        pos_of(&hover_lane, hover_track),
+                    ) {
+                        let (next_s, next_e) = if *dragging_bottom {
+                            (orig_s, hover_p.max(orig_s))
+                        } else {
+                            (hover_p.min(orig_e), orig_e)
+                        };
+                        let (ns_lane, ns_track) = &rows[next_s];
+                        let (ne_lane, ne_track) = &rows[next_e];
+                        if *start_lane != *ns_lane
+                            || *start_track != *ns_track
+                            || *end_lane != *ne_lane
+                            || *end_track != *ne_track
+                        {
+                            start_lane.clone_from(ns_lane);
+                            *start_track = *ns_track;
+                            end_lane.clone_from(ne_lane);
+                            *end_track = *ne_track;
+                            *moved = true;
+                            cx.notify();
+                        }
                     }
                 }
             }
@@ -444,13 +456,14 @@ impl FlowchartEditor {
             EditorMode::ConnectingLine {
                 from_step,
                 from_side,
+                from_anchor,
                 ..
             } => {
                 let cached = self.cached_full_layout();
                 if let Some(target) = self.resolve_drop_target(&cached.layout, world_pt, &from_step)
                 {
                     let from_end = match from_side {
-                        Some(side) => End::with_side(&from_step, side),
+                        Some(side) => End::with_side_and_anchor(&from_step, side, from_anchor),
                         None => End::auto(&from_step),
                     };
                     let to_end = target.into_end();
@@ -711,7 +724,9 @@ impl FlowchartEditor {
             EditorMode::ResizingStepSpan {
                 step_id,
                 start_lane,
+                start_track,
                 end_lane,
+                end_track,
                 moved,
                 ..
             } => {
@@ -721,13 +736,13 @@ impl FlowchartEditor {
                     let el = end_lane.clone();
                     let before = self.flow().clone();
                     self.apply_edit_and_sync(
-                        |f| set_step_lane_span(f, &sid, &sl, el.as_deref()),
+                        |f| set_step_row_span(f, &sid, &sl, start_track, &el, end_track),
                         window,
                         cx,
                     );
                     if self.flow() == &before {
                         self.set_status(
-                            "Cannot span lanes: another shape occupies that column.",
+                            "Cannot span rows: another shape occupies that column.",
                             false,
                             cx,
                         );
@@ -736,38 +751,5 @@ impl FlowchartEditor {
             }
         }
         cx.notify();
-    }
-
-    pub(super) fn resolve_drop_target(
-        &self,
-        layout: &ComputedLayout,
-        world_pt: Point,
-        excluded_step: &str,
-    ) -> Option<DropTarget> {
-        let flow = self.flow();
-        for step in flow.steps.iter().rev() {
-            if step.id == excluded_step {
-                continue;
-            }
-            if let Some(rect) = layout.step_rect(&step.id)
-                && let Some(side) = hit_connection_point(rect, world_pt, self.camera.zoom)
-            {
-                return Some(DropTarget::StaticPort {
-                    step_id: step.id.clone(),
-                    side,
-                });
-            }
-        }
-        if let Some(step) = hit_step(flow, layout, world_pt)
-            && step.id != excluded_step
-            && let Some(rect) = layout.step_rect(&step.id)
-        {
-            let preview_side = nearest_side_rect(rect, world_pt);
-            return Some(DropTarget::DynamicBody {
-                step_id: step.id.clone(),
-                preview_side,
-            });
-        }
-        None
     }
 }

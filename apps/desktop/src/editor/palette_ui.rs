@@ -14,8 +14,8 @@ use super::icons::{ICON_SEARCH, svg_icon};
 use super::state::{COMMAND_PALETTE_SLOT, CommandPaletteState};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD, FOREGROUND,
-    HOVER, ICON_MD, MUTED_FOREGROUND, RADIUS_MD, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, SPACE_2_5,
-    TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL, shadow_popover,
+    HOVER, ICON_MD, MUTED_FOREGROUND, OVERLAY_BACKDROP, RADIUS_MD, RADIUS_SM, SPACE_0_5, SPACE_1,
+    SPACE_2, SPACE_2_5, TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL, shadow_popover,
 };
 
 impl FlowchartEditor {
@@ -247,7 +247,7 @@ impl FlowchartEditor {
                 .id("command-palette-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(rgba(0x0F172A33))
+                .bg(rgba(OVERLAY_BACKDROP))
                 .flex()
                 .justify_center()
                 .items_start()

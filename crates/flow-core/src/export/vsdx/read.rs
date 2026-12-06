@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, Lane, LayoutSpacing, Line,
-    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Rect, Side, StepKind, TextStyle, Waypoint,
+    MAX_ANCHOR_PERMILLE, MAX_LOGO_SCALE_PCT, MIN_ANCHOR_PERMILLE, MIN_LOGO_SCALE_PCT, Rect, Side,
+    StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
@@ -436,6 +437,11 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             .props
             .get("SimpulTrack")
             .and_then(|v| v.parse::<u16>().ok());
+        let explicit_end_track = shape
+            .raw
+            .props
+            .get("SimpulEndTrack")
+            .and_then(|v| v.parse::<u16>().ok());
         let document_style = shape
             .raw
             .props
@@ -461,6 +467,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             document_style,
             explicit_col,
             explicit_track,
+            explicit_end_track,
             style: parse_vsdx_text_style(&shape.raw.props),
         });
     }
@@ -538,6 +545,18 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             .props
             .get("SimpulToSide")
             .and_then(|s| Side::parse_str(s));
+        let from_anchor = shape
+            .raw
+            .props
+            .get("SimpulFromAnchor")
+            .and_then(|s| s.parse::<u16>().ok())
+            .map(|a| a.clamp(MIN_ANCHOR_PERMILLE, MAX_ANCHOR_PERMILLE));
+        let to_anchor = shape
+            .raw
+            .props
+            .get("SimpulToAnchor")
+            .and_then(|s| s.parse::<u16>().ok())
+            .map(|a| a.clamp(MIN_ANCHOR_PERMILLE, MAX_ANCHOR_PERMILLE));
 
         let base_id = shape
             .raw
@@ -560,10 +579,12 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             from: End {
                 step: from_id.clone(),
                 side: from_side,
+                anchor: from_anchor,
             },
             to: End {
                 step: to_id.clone(),
                 side: to_side,
+                anchor: to_anchor,
             },
             label,
             via,

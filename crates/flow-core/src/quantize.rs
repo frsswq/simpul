@@ -29,6 +29,7 @@ pub struct RawPlacedStep {
     /// Optional explicit grid address saved by Simpul for lossless round-trips.
     pub explicit_col: Option<u16>,
     pub explicit_track: Option<u16>,
+    pub explicit_end_track: Option<u16>,
     pub style: TextStyle,
 }
 
@@ -164,13 +165,31 @@ pub fn quantize_steps_to_grid(lanes: &[Lane], raw_steps: Vec<RawPlacedStep>) -> 
         let mut col = assigned_col[idx];
         let mut track = assigned_track[idx];
 
-        if span_conflicts(lanes, &out, &lane, end_lane.as_deref(), track, col, None) {
+        if span_conflicts(
+            lanes,
+            &out,
+            &lane,
+            end_lane.as_deref(),
+            track,
+            None,
+            col,
+            None,
+        ) {
             // Try advancing to the next free column while preserving the multi-lane span.
             let mut placed = false;
             let mut probe_col = col;
             while let Some(next_col) = probe_col.checked_add(1) {
                 probe_col = next_col;
-                if !span_conflicts(lanes, &out, &lane, end_lane.as_deref(), 0, probe_col, None) {
+                if !span_conflicts(
+                    lanes,
+                    &out,
+                    &lane,
+                    end_lane.as_deref(),
+                    0,
+                    None,
+                    probe_col,
+                    None,
+                ) {
                     col = probe_col;
                     track = 0;
                     placed = true;
@@ -180,7 +199,7 @@ pub fn quantize_steps_to_grid(lanes: &[Lane], raw_steps: Vec<RawPlacedStep>) -> 
             if !placed {
                 end_lane = None;
                 let mut t = 0u16;
-                while span_conflicts(lanes, &out, &lane, None, t, col, None) {
+                while span_conflicts(lanes, &out, &lane, None, t, None, col, None) {
                     t = t.saturating_add(1);
                     if t == u16::MAX {
                         break;
@@ -213,6 +232,7 @@ pub fn quantize_steps_to_grid(lanes: &[Lane], raw_steps: Vec<RawPlacedStep>) -> 
             lane,
             end_lane,
             track,
+            end_track: None,
             col,
             document,
             document_style,
@@ -246,7 +266,21 @@ fn try_restore_explicit_grid(
         let col = raw.explicit_col?;
         let track = raw.explicit_track?;
         let end_lane = sanitize_end_lane(lanes, lane, raw.end_lane.as_deref(), raw.kind);
-        if span_conflicts(lanes, &out, lane, end_lane.as_deref(), track, col, None) {
+        let end_track = if raw.kind.allows_document() {
+            Step::normalize_end_track(end_lane.is_some(), track, raw.explicit_end_track)
+        } else {
+            None
+        };
+        if span_conflicts(
+            lanes,
+            &out,
+            lane,
+            end_lane.as_deref(),
+            track,
+            end_track,
+            col,
+            None,
+        ) {
             return None;
         }
         let allows_doc = raw.kind.allows_document();
@@ -272,6 +306,7 @@ fn try_restore_explicit_grid(
             lane: lane.to_owned(),
             end_lane,
             track,
+            end_track,
             col,
             document,
             document_style,

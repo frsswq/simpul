@@ -1,10 +1,11 @@
-//! Async file open, drag-and-drop open, save, and `.drawio` / `.vsdx` / `.pdf` / `.png` exports.
+//! Async file open, drag-and-drop open, save, and `.drawio` / `.vsdx` / `.pdf` / `.svg` / `.png` exports.
 
 use std::path::{Path, PathBuf};
 
 use flow_core::{
     SOP_TEMPLATE, Workbook, import_logo_bytes, load_workbook_bytes, set_logo, set_logo_scale_pct,
-    write_file_atomic, write_png, write_workbook_drawio, write_workbook_pdf, write_workbook_vsdx,
+    write_file_atomic, write_png, write_svg, write_workbook_drawio, write_workbook_pdf,
+    write_workbook_vsdx,
 };
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use simpul_kernel::Token;
@@ -13,7 +14,8 @@ use super::state::{
     DRAFT_SLOT, DiscardIntent, OpenEffect, OpenEvent, SaveEffect, SaveEvent, ToolbarMenu,
 };
 use super::{
-    ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow, SaveFlowAs,
+    ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow,
+    SaveFlowAs,
 };
 
 impl FlowchartEditor {
@@ -410,6 +412,25 @@ impl FlowchartEditor {
             "pdf",
             "PDF",
             |wb| write_workbook_pdf(wb).map_err(|e| format!("Failed to render PDF: {e}")),
+            cx,
+        );
+    }
+
+    pub(super) fn action_export_svg(
+        &mut self,
+        _: &ExportSvg,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_export_prompt(
+            "svg",
+            "SVG",
+            |wb| {
+                let flow = wb
+                    .active_flow()
+                    .ok_or_else(|| "Workbook has no active sheet".to_owned())?;
+                Ok(write_svg(flow).into_bytes())
+            },
             cx,
         );
     }

@@ -5,7 +5,8 @@ use std::sync::OnceLock;
 
 use flow_core::{
     DocumentStyle, FONT_PRESETS, FONT_SIZE_PRESETS, Side, TextStylePatch, has_manual_routing,
-    reset_line_routing, set_document, set_document_style, set_line_sides, shows_number,
+    reset_line_routing, set_document, set_document_style, set_line_anchors, set_line_sides,
+    shows_number,
 };
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -22,7 +23,7 @@ use crate::editor::icons::{
     svg_icon,
 };
 use crate::editor::state::ToolbarMenu;
-use crate::editor::{ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor};
+use crate::editor::{ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, FlowchartEditor};
 use crate::theme::{
     ACCENT, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, FOREGROUND, FORMAT_BAR_HEIGHT, HOVER,
     ICON_MD, ICON_SM, MUTED_FOREGROUND, RADIUS_MD, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, SPACE_3,
@@ -118,7 +119,7 @@ impl FlowchartEditor {
                             let fonts = cached_installed_fonts(cx);
                             if let Some(first) = filter_fonts(fonts, &query).first() {
                                 let chosen = first.to_string();
-                                this.close_font_family_menu(window, cx);
+                                this.close_ribbon_menu(window, cx);
                                 this.apply_text_patch(
                                     &target,
                                     TextStylePatch::Font(Some(chosen)),
@@ -163,11 +164,11 @@ impl FlowchartEditor {
             }
             cx.notify();
         } else {
-            self.close_font_family_menu(window, cx);
+            self.close_ribbon_menu(window, cx);
         }
     }
 
-    pub(super) fn close_font_family_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_ribbon_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         if let Some(picker) = self.slots.get_mut(&FONT_PICKER_SLOT) {
             picker.query.clear();
@@ -198,7 +199,7 @@ impl FlowchartEditor {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        this.close_font_family_menu(window, cx);
+                        this.close_ribbon_menu(window, cx);
                     }),
                 )
                 .child(menu)
@@ -236,6 +237,15 @@ impl FlowchartEditor {
                 ".pdf",
                 cx.listener(|this, _, window, cx| {
                     this.action_export_pdf(&ExportPdf, window, cx);
+                }),
+            ))
+            .child(export_menu_item(
+                "exp-svg",
+                ICON_IMAGE,
+                "SVG Vector",
+                ".svg",
+                cx.listener(|this, _, window, cx| {
+                    this.action_export_svg(&ExportSvg, window, cx);
                 }),
             ))
             .child(export_menu_item(
@@ -297,7 +307,7 @@ impl FlowchartEditor {
                         .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_font_family_menu(window, cx);
+                            this.close_ribbon_menu(window, cx);
                             this.apply_text_patch(
                                 &t,
                                 TextStylePatch::Font(Some(font_value.clone())),
@@ -356,7 +366,7 @@ impl FlowchartEditor {
             .left(px(SPACE_3))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.close_font_family_menu(window, cx);
+                    this.close_ribbon_menu(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -377,7 +387,7 @@ impl FlowchartEditor {
                     .hover(|s| s.bg(rgb(HOVER)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_font_family_menu(window, cx);
+                        this.close_ribbon_menu(window, cx);
                         this.apply_text_patch(&t_reset, TextStylePatch::Reset, window, cx);
                     }))
                     .child(svg_icon(ICON_ROTATE_CCW, ICON_SM, MUTED_FOREGROUND))
@@ -473,6 +483,12 @@ impl FlowchartEditor {
             .left(px(left_x))
             .p(px(SPACE_2))
             .gap(px(SPACE_2))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_ribbon_menu(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(field_label("Document Callout"))
             .child(Textarea::new(&self.step_doc_input).small().h(px(112.0)));
 
@@ -527,15 +543,34 @@ impl FlowchartEditor {
 
     fn build_connector_ports_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line_id = self.single_selected_line_id()?;
-        let line = self.flow().lines.iter().find(|l| l.id == line_id)?.clone();
+        let flow = self.flow();
+        let line = flow.lines.iter().find(|l| l.id == line_id)?.clone();
         let from_side = line.from.side;
         let to_side = line.to.side;
+        let from_anchor = line.from.anchor;
+        let to_anchor = line.to.anchor;
+        let from_multi = flow
+            .steps
+            .iter()
+            .find(|s| s.id == line.from.step)
+            .is_some_and(flow_core::Step::is_multi_row);
+        let to_multi = flow
+            .steps
+            .iter()
+            .find(|s| s.id == line.to.step)
+            .is_some_and(flow_core::Step::is_multi_row);
         let side_choices: [(Option<Side>, &'static str); 5] = [
             (None, "Auto"),
             (Some(Side::Top), "T"),
             (Some(Side::Right), "R"),
             (Some(Side::Bottom), "B"),
             (Some(Side::Left), "L"),
+        ];
+        let anchor_choices: [(Option<u16>, &'static str); 4] = [
+            (None, "Auto"),
+            (Some(250), "Top"),
+            (Some(500), "Mid"),
+            (Some(750), "Bot"),
         ];
         let spacing_reset_w = self.spacing_reset_btn_width();
         let popover_w = 228.0_f32;
@@ -600,6 +635,51 @@ impl FlowchartEditor {
                         ))
                     })),
             );
+
+        if from_multi {
+            panel = panel.child(field_label("Start Glue Position")).child(
+                h_flex()
+                    .w_full()
+                    .gap(px(SPACE_1))
+                    .children(anchor_choices.into_iter().map(|(choice, text)| {
+                        let lid = line_id.clone();
+                        div().flex_1().child(ribbon_chip_btn(
+                            SharedString::from(format!("pop-from-anc-{text}")),
+                            text,
+                            from_anchor == choice,
+                            cx.listener(move |this, _, window, cx| {
+                                this.apply_edit_and_sync(
+                                    |f| set_line_anchors(f, &lid, choice, to_anchor),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })),
+            );
+        }
+        if to_multi {
+            panel = panel.child(field_label("End Glue Position")).child(
+                h_flex()
+                    .w_full()
+                    .gap(px(SPACE_1))
+                    .children(anchor_choices.into_iter().map(|(choice, text)| {
+                        let lid = line_id.clone();
+                        div().flex_1().child(ribbon_chip_btn(
+                            SharedString::from(format!("pop-to-anc-{text}")),
+                            text,
+                            to_anchor == choice,
+                            cx.listener(move |this, _, window, cx| {
+                                this.apply_edit_and_sync(
+                                    |f| set_line_anchors(f, &lid, from_anchor, choice),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })),
+            );
+        }
 
         if has_manual_routing(&line) {
             let lid_rst = line_id;

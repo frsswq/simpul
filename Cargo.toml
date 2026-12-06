@@ -18,7 +18,6 @@ flow-core = { path = "crates/flow-core" }
 simpul-kernel = { path = "crates/simpul-kernel" }
 
 # Shared external crates.
-anyhow = "1"
 base64 = "0.22"
 flate2 = "1"
 gpui = { package = "gpui-pre", version = "=0.3.15" }

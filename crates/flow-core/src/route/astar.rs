@@ -304,7 +304,6 @@ impl AstarScratch {
     }
 
     /// Return `(base_penalty_without_overlap, overlap_px)` for a horizontal grid edge.
-    #[allow(clippy::too_many_arguments)]
     fn horiz_edge_info(
         &mut self,
         stamp: u32,
@@ -384,7 +383,6 @@ impl AstarScratch {
     }
 
     /// Return `(base_penalty_without_overlap, overlap_px)` for a vertical grid edge.
-    #[allow(clippy::too_many_arguments)]
     fn vert_edge_info(
         &mut self,
         stamp: u32,
@@ -482,7 +480,6 @@ fn segments_properly_cross(a1: Point, a2: Point, b1: Point, b2: Point) -> bool {
     v1.x > hx0 + 0.5 && v1.x < hx1 - 0.5 && h1.y > vy0 + 0.5 && h1.y < vy1 - 0.5
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn astar_channel_search(
     scratch: &mut AstarScratch,
     start_anchor: Point,

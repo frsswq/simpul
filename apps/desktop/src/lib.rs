@@ -37,10 +37,10 @@ fn linux_window_icon() -> Option<Arc<image::RgbaImage>> {
 
 use crate::editor::{
     CancelAction, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
-    ExportDrawio, ExportPdf, ExportPng, ExportVsdx, FlowchartEditor, NewFlow, OpenCommandPalette,
-    OpenFlow, PasteClipboard, PerfConfig, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs,
-    SelectAll, StartConnectMode, StartupInspectOptions, TogglePerfHud, Undo, ZoomFit, ZoomIn,
-    ZoomOut, emit_launch_mark,
+    ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, FlowchartEditor, NewFlow,
+    OpenCommandPalette, OpenFlow, PasteClipboard, PerfConfig, Quit, Redo, RenumberSteps, SaveFlow,
+    SaveFlowAs, SelectAll, StartConnectMode, StartupInspectOptions, TogglePerfHud, Undo, ZoomFit,
+    ZoomIn, ZoomOut, emit_launch_mark,
 };
 pub use crate::editor::{
     StartupDocument, StartupOverlay, verify_desktop_state_machines,
@@ -151,6 +151,7 @@ fn register_app_menus(cx: &mut gpui::App) {
                 MenuItem::action("draw.io (.drawio)...", ExportDrawio),
                 MenuItem::Separator,
                 MenuItem::action("PDF Document (.pdf)...", ExportPdf),
+                MenuItem::action("SVG Vector (.svg)...", ExportSvg),
                 MenuItem::action("PNG Image (.png)...", ExportPng),
             ])),
         ]),
@@ -238,29 +239,6 @@ fn wall_clock_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-/// Launch the native Simpul desktop window with the built-in sample or latest draft.
-pub fn run_native() {
-    run_native_with_options(None, false);
-}
-
-/// Launch the native Simpul desktop window, optionally opening `initial_file` on startup.
-pub fn run_native_with_path(initial_file: Option<PathBuf>) {
-    run_native_with_options(initial_file, false);
-}
-
-/// Launch the native Simpul desktop window with explicit startup options.
-pub fn run_native_with_options(initial_file: Option<PathBuf>, force_sample: bool) {
-    let startup_document = match initial_file {
-        Some(path) => StartupDocument::File(path),
-        None if force_sample => StartupDocument::Sample,
-        None => StartupDocument::RestoreDraftOrSample,
-    };
-    run_native_with_launch_options(LaunchOptions {
-        startup_document,
-        ..LaunchOptions::default()
-    });
 }
 
 /// Launch the native Simpul desktop window with full startup and performance options.

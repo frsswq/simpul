@@ -217,7 +217,6 @@ pub(crate) fn route_orthogonal_avoiding_with_metrics(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn route_orthogonal_avoiding_with_scratch(
     start: Point,
     from_side: Side,

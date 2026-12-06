@@ -1,32 +1,41 @@
 //! Pure functional strict-grid flowchart edits returning new `Flow` values for undo/redo.
 
 mod clipboard;
+mod columns;
 mod grid;
 mod lanes;
 mod ports;
 mod span;
+mod vias;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub use self::clipboard::{FlowClipboard, duplicate_steps, extract_clipboard, paste_clipboard};
+pub use self::columns::{compact_grid, delete_column, insert_column};
 pub use self::grid::{
-    chain_step, chain_step_same_lane, compact_grid, connect_toward, delete_column, insert_column,
-    move_step_to_new_column, move_step_to_new_track, move_step_to_slot, move_steps_by_delta,
-    place_step_in_new_column, place_step_in_new_track, step_toward,
+    chain_step, chain_step_same_lane, connect_toward, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, place_step_in_new_column,
+    place_step_in_new_track, step_toward,
 };
 pub(crate) use self::lanes::compact_lane_tracks;
 pub use self::lanes::{
     add_lane, insert_lane_at, new_flow, remove_lane, rename_lane, reorder_lane, set_lanes,
 };
 pub(crate) use self::lanes::{compact_lane_tracks_with_spacing, prune_spacing_for_flow};
+pub(crate) use self::ports::resolve_all_line_sides_with_geometry;
 pub use self::ports::{
-    best_sides_between, drag_path_segment, has_manual_routing, has_side_override,
-    reset_line_routing, reset_line_sides, reset_line_via, resolve_all_line_sides, set_line_sides,
-    set_line_via,
+    best_sides_between, has_manual_routing, has_side_override, reset_line_routing,
+    reset_line_sides, resolve_all_line_sides, set_line_anchors, set_line_sides,
 };
-pub(crate) use self::ports::{reconcile_line_vias, resolve_all_line_sides_with_geometry};
-pub use self::span::{expand_step_lane_span, set_step_end_lane, set_step_lane_span};
-pub(crate) use self::span::{normalize_spans_for_lanes, span_conflicts, step_vertical_interval};
+pub use self::span::{
+    expand_step_lane_span, expand_step_row_span, ordered_flow_rows, set_step_end_lane,
+    set_step_lane_span, set_step_row_span,
+};
+pub(crate) use self::span::{
+    lane_max_tracks, normalize_spans_for_lanes, span_conflicts, step_vertical_interval,
+};
+pub(crate) use self::vias::reconcile_line_vias;
+pub use self::vias::{drag_path_segment, reset_line_via, set_line_via};
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line,
     MAX_FONT_SIZE, MAX_LOGO_SCALE_PCT, MIN_FONT_SIZE, MIN_LOGO_SCALE_PCT, Step, StepKind,
@@ -104,7 +113,7 @@ pub(super) fn has_step(flow: &Flow, step_id: &str) -> bool {
     flow.steps.iter().any(|step| step.id == step_id)
 }
 
-/// Find the step currently occupying `slot` (including any multi-lane step spanning `slot`).
+/// Find the step currently occupying `slot` (including any multi-row step spanning `slot`).
 pub fn step_at_slot<'a>(flow: &'a Flow, slot: &GridSlot) -> Option<&'a Step> {
     let target_lo = flow
         .lanes
@@ -113,13 +122,19 @@ pub fn step_at_slot<'a>(flow: &'a Flow, slot: &GridSlot) -> Option<&'a Step> {
         .map(|i| (i, slot.track))?;
     flow.steps.iter().find(|s| {
         s.col == slot.col
-            && step_vertical_interval(&flow.lanes, &s.lane, s.end_lane.as_deref(), s.track)
-                .is_some_and(|(lo, hi)| target_lo >= lo && target_lo <= hi)
+            && step_vertical_interval(
+                &flow.lanes,
+                &s.lane,
+                s.end_lane.as_deref(),
+                s.track,
+                s.end_track,
+            )
+            .is_some_and(|(lo, hi)| target_lo >= lo && target_lo <= hi)
     })
 }
 
 pub(super) fn is_slot_occupied(flow: &Flow, lane: &str, track: u16, col: u16) -> bool {
-    span_conflicts(&flow.lanes, &flow.steps, lane, None, track, col, None)
+    span_conflicts(&flow.lanes, &flow.steps, lane, None, track, None, col, None)
 }
 
 pub(super) fn first_free_track(flow: &Flow, lane: &str, col: u16) -> Option<u16> {
@@ -232,6 +247,7 @@ pub fn place_step(flow: &Flow, kind: StepKind, slot: GridSlot) -> (Flow, Option<
         lane: slot.lane,
         end_lane: None,
         track: slot.track,
+        end_track: None,
         col: slot.col,
         document: None,
         document_style: DocumentStyle::Single,
@@ -291,6 +307,7 @@ pub fn toggle_step_number(flow: &Flow, id: &str) -> Flow {
 
 pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
     let mut out = flow.clone();
+    let mut cleared_span = false;
     for step in &mut out.steps {
         if step.id == id {
             step.kind = kind;
@@ -298,10 +315,18 @@ pub fn update_step_kind(flow: &Flow, id: &str, kind: StepKind) -> Flow {
                 step.document = None;
                 step.document_style = DocumentStyle::Single;
                 step.number.clear();
-                step.end_lane = None;
+                if step.is_multi_row() {
+                    step.end_lane = None;
+                    step.end_track = None;
+                    cleared_span = true;
+                }
             }
             break;
         }
+    }
+    if cleared_span {
+        compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
+        prune_spacing_for_flow(&out.lanes, &out.steps, &mut out.spacing);
     }
     reconcile_line_vias(flow, &mut out);
     out
@@ -513,6 +538,7 @@ pub fn update_steps_kind<S: std::hash::BuildHasher>(
     kind: StepKind,
 ) -> Flow {
     let mut out = flow.clone();
+    let mut cleared_span = false;
     for step in &mut out.steps {
         if ids.contains(&step.id) {
             step.kind = kind;
@@ -520,9 +546,17 @@ pub fn update_steps_kind<S: std::hash::BuildHasher>(
                 step.document = None;
                 step.document_style = DocumentStyle::Single;
                 step.number.clear();
-                step.end_lane = None;
+                if step.is_multi_row() {
+                    step.end_lane = None;
+                    step.end_track = None;
+                    cleared_span = true;
+                }
             }
         }
+    }
+    if cleared_span {
+        compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
+        prune_spacing_for_flow(&out.lanes, &out.steps, &mut out.spacing);
     }
     reconcile_line_vias(flow, &mut out);
     out
@@ -540,6 +574,7 @@ pub fn remove_items<S: std::hash::BuildHasher>(flow: &Flow, ids: &HashSet<String
             && kept.contains(line.to.step.as_str())
     });
     compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
+    prune_spacing_for_flow(&out.lanes, &out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     out
 }

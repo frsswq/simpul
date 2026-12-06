@@ -169,8 +169,6 @@ pub(super) fn prop_discard_prompt_fencing(rng: &mut Rng) -> Result<(), String> {
         DiscardIntent::NewFlow,
         DiscardIntent::OpenFlow,
         DiscardIntent::OpenPath(PathBuf::from("dropped.vsdx")),
-        DiscardIntent::OpenDraft("draft-1".to_owned()),
-        DiscardIntent::CreateNewDraft,
         DiscardIntent::CloseWindow,
     ];
     for trial in 0..200 {

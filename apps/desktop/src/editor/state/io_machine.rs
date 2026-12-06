@@ -359,8 +359,6 @@ pub(in crate::editor) enum DiscardIntent {
     NewFlow,
     OpenFlow,
     OpenPath(PathBuf),
-    OpenDraft(String),
-    CreateNewDraft,
     CloseWindow,
 }
 

@@ -6,11 +6,11 @@ mod extra;
 use std::collections::HashSet;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, expand_step_lane_span, frame_of, has_side_override,
-    insert_lane_at, page_break_columns, place_step, place_step_in_new_column,
+    DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, expand_step_row_span, frame_of, has_side_override,
+    insert_lane_at, ordered_flow_rows, place_step, place_step_in_new_column,
     place_step_in_new_track, remove_items, remove_lane, reset_line_routing, reset_line_sides,
-    reset_line_via, reset_page_breaks, set_step_end_lane, step_at_slot, toggle_page_break,
-    update_step_kind,
+    reset_line_via, reset_page_breaks, set_document, set_step_row_span, step_at_slot,
+    toggle_page_break, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -20,16 +20,29 @@ use gpui_component::v_flex;
 
 use self::extra::{ctx_divider, ctx_item, ctx_kind_item, ctx_section_label};
 use super::FlowchartEditor;
-use super::actions::{CopySelected, DuplicateSelected, PasteClipboard, StartConnectMode, ZoomFit};
-use super::pointer::{CanvasHit, nearest_page_break_column};
+use super::actions::{CopySelected, CutSelected, DuplicateSelected, StartConnectMode};
+use super::pointer::CanvasHit;
 use super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, HeaderSelection, PageViewMode,
-    ToolbarMenu,
+    CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, ContextMenuVertical, HeaderSelection,
+    PageViewMode, ToolbarMenu, compute_context_menu_placement,
 };
 use crate::canvas_geom::{GridDropTarget, hit_drop_target};
 use crate::theme::{BORDER, CARD, RADIUS_MD, SPACE_0_5, SPACE_1, shadow_popover};
 
-const MENU_WIDTH: f32 = 216.0;
+const MENU_WIDTH: f32 = 224.0;
+
+macro_rules! mod_key {
+    ($suffix:literal) => {{
+        #[cfg(target_os = "macos")]
+        {
+            concat!("Cmd+", $suffix)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            concat!("Ctrl+", $suffix)
+        }
+    }};
+}
 
 impl FlowchartEditor {
     /// Open the compact Logo menu anchored cleanly under the top-left header logo box.
@@ -74,7 +87,7 @@ impl FlowchartEditor {
         self.slots.insert(
             &CONTEXT_MENU_SLOT,
             ContextMenuState::Open {
-                screen_pos: Point::new(f64::from(screen.x), f64::from(screen.y) - 150.0),
+                screen_pos: Point::new(f64::from(screen.x), f64::from(screen.y)),
                 target: ContextMenuTarget::SheetTab { index },
             },
         );
@@ -178,7 +191,7 @@ impl FlowchartEditor {
     }
 
     /// Place a new shape at a world point triggered from the empty-canvas context menu.
-    fn place_shape_from_context_menu(
+    pub(super) fn place_shape_from_context_menu(
         &mut self,
         kind: StepKind,
         world_pt: Point,
@@ -227,28 +240,52 @@ impl FlowchartEditor {
     }
 
     /// Render the floating canvas context menu overlay when open.
-    pub(super) fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_context_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let ContextMenuState::Open { screen_pos, target } =
             self.slots.get(&CONTEXT_MENU_SLOT).cloned()?
         else {
             return None;
         };
 
-        let max_x = (f32::from(self.canvas_bounds.origin.x + self.canvas_bounds.size.width)
-            - MENU_WIDTH
-            - 12.0)
-            .max(12.0);
-        let max_y = (f32::from(self.canvas_bounds.origin.y + self.canvas_bounds.size.height)
-            - 260.0)
-            .max(52.0);
-        let menu_x = (screen_pos.x as f32).clamp(12.0, max_x);
-        let menu_y = (screen_pos.y as f32).clamp(48.0, max_y);
+        let est_height = match &target {
+            ContextMenuTarget::Step(step_id) => {
+                let flow = self.flow();
+                let rows = ordered_flow_rows(flow);
+                let has_span = flow
+                    .steps
+                    .iter()
+                    .find(|s| s.id == *step_id)
+                    .is_some_and(|s| {
+                        s.is_multi_row() || (s.kind.allows_document() && rows.len() >= 2)
+                    });
+                if has_span { 480.0 } else { 380.0 }
+            }
+            ContextMenuTarget::Empty { .. } => 380.0,
+            ContextMenuTarget::Line(_) | ContextMenuTarget::Lane { .. } => 210.0,
+            ContextMenuTarget::StepDocument(_) => 190.0,
+            ContextMenuTarget::Logo => 160.0,
+            ContextMenuTarget::SheetTab { .. } => 112.0,
+            ContextMenuTarget::PageBreak { .. } => 108.0,
+        };
+        let viewport = window.viewport_size();
+        let placement = compute_context_menu_placement(
+            screen_pos.x as f32,
+            screen_pos.y as f32,
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            MENU_WIDTH,
+            est_height,
+            matches!(target, ContextMenuTarget::SheetTab { .. }),
+        );
 
         let mut panel = v_flex()
             .id("canvas-context-menu")
             .absolute()
-            .left(px(menu_x))
-            .top(px(menu_y))
+            .left(px(placement.left))
             .w(px(MENU_WIDTH))
             .p(px(SPACE_1))
             .bg(rgb(CARD))
@@ -263,19 +300,32 @@ impl FlowchartEditor {
             .on_mouse_down(MouseButton::Right, |_, _, cx| {
                 cx.stop_propagation();
             });
+        panel = match placement.vertical {
+            ContextMenuVertical::Bottom(bottom_offset) => panel.bottom(px(bottom_offset)),
+            ContextMenuVertical::Top(top_offset) => panel.top(px(top_offset)),
+        };
 
         match target {
             ContextMenuTarget::Step(step_id) => {
                 let flow = self.flow();
                 let step_ref = flow.steps.iter().find(|s| s.id == step_id);
                 let current_kind = step_ref.map(|s| s.kind);
+                let allows_doc = step_ref.is_some_and(|s| s.kind.allows_document());
+                let has_doc = step_ref.is_some_and(|s| s.document.is_some());
+                let rows = ordered_flow_rows(flow);
                 let can_expand_span = step_ref.is_some_and(|s| {
                     s.kind.allows_document()
-                        && s.spanned_lane_range(&flow.lanes)
-                            .is_some_and(|(_, e)| e + 1 < flow.lanes.len())
+                        && rows
+                            .iter()
+                            .position(|(l, t)| {
+                                l == s.effective_end_lane() && *t == s.effective_end_track()
+                            })
+                            .is_some_and(|end_pos| end_pos + 1 < rows.len())
                 });
-                let is_multi_lane = step_ref.is_some_and(flow_core::Step::is_multi_lane);
+                let is_multi_row = step_ref.is_some_and(flow_core::Step::is_multi_row);
+                let step_origin = step_ref.map(|s| (s.lane.clone(), s.track));
                 let id_edit = step_id.clone();
+                let id_doc = step_id.clone();
                 let id_del = step_id.clone();
                 panel = panel
                     .child(ctx_item(
@@ -292,14 +342,40 @@ impl FlowchartEditor {
                     .child(ctx_item(
                         "ctx-step-connect",
                         "Connect to Shape",
-                        Some("Ctrl+3"),
+                        Some(mod_key!("3")),
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.slots
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                             this.action_start_connect(&StartConnectMode, window, cx);
                         }),
-                    ))
+                    ));
+                if allows_doc {
+                    panel = panel.child(ctx_item(
+                        "ctx-step-doc",
+                        if has_doc {
+                            "Edit Document Callout"
+                        } else {
+                            "Add Document Callout"
+                        },
+                        None,
+                        false,
+                        cx.listener(move |this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            if !has_doc {
+                                let sid = id_doc.clone();
+                                this.apply_edit_and_sync(
+                                    |f| set_document(f, &sid, Some("Document".to_owned())),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            this.begin_inline_document_edit(&id_doc, window, cx);
+                        }),
+                    ));
+                }
+                panel = panel
                     .child(ctx_divider())
                     .child(ctx_section_label("Change Shape"))
                     .children(StepKind::STENCIL.into_iter().map(|kind| {
@@ -321,13 +397,13 @@ impl FlowchartEditor {
                         )
                     }))
                     .child(ctx_divider());
-                if can_expand_span || is_multi_lane {
-                    panel = panel.child(ctx_section_label("Swimlane Span"));
+                if can_expand_span || is_multi_row {
+                    panel = panel.child(ctx_section_label("Vertical Span"));
                     if can_expand_span {
                         let id_exp = step_id.clone();
                         panel = panel.child(ctx_item(
                             "ctx-step-span-expand",
-                            "Extend to Next Lane",
+                            "Extend Down 1 Row",
                             None,
                             false,
                             cx.listener(move |this, _, window, cx| {
@@ -335,13 +411,13 @@ impl FlowchartEditor {
                                     .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                                 let before = this.flow().clone();
                                 this.apply_edit_and_sync(
-                                    |flow| expand_step_lane_span(flow, &id_exp, 1),
+                                    |flow| expand_step_row_span(flow, &id_exp, 1),
                                     window,
                                     cx,
                                 );
                                 if this.flow() == &before {
                                     this.set_status(
-                                        "Cannot extend span: another shape occupies the next lane in this column.",
+                                        "Cannot extend span: another shape occupies the next row in this column.",
                                         false,
                                         cx,
                                     );
@@ -349,48 +425,65 @@ impl FlowchartEditor {
                             }),
                         ));
                     }
-                    if is_multi_lane {
+                    if is_multi_row {
                         let id_shk = step_id.clone();
                         let id_rst = step_id.clone();
-                        panel = panel
-                            .child(ctx_item(
-                                "ctx-step-span-shrink",
-                                "Shrink Lane Span",
-                                None,
-                                false,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.slots
-                                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                                    this.apply_edit_and_sync(
-                                        |flow| expand_step_lane_span(flow, &id_shk, -1),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ))
-                            .child(ctx_item(
+                        panel = panel.child(ctx_item(
+                            "ctx-step-span-shrink",
+                            "Shrink 1 Row",
+                            None,
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                this.slots
+                                    .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                                this.apply_edit_and_sync(
+                                    |flow| expand_step_row_span(flow, &id_shk, -1),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ));
+                        if let Some((orig_lane, orig_track)) = step_origin {
+                            panel = panel.child(ctx_item(
                                 "ctx-step-span-reset",
-                                "Reset to Single Lane",
+                                "Reset to Single Row",
                                 None,
                                 false,
                                 cx.listener(move |this, _, window, cx| {
                                     this.slots
                                         .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
                                     this.apply_edit_and_sync(
-                                        |flow| set_step_end_lane(flow, &id_rst, None),
+                                        |flow| {
+                                            set_step_row_span(
+                                                flow, &id_rst, &orig_lane, orig_track, &orig_lane,
+                                                orig_track,
+                                            )
+                                        },
                                         window,
                                         cx,
                                     );
                                 }),
                             ));
+                        }
                     }
                     panel = panel.child(ctx_divider());
                 }
                 panel = panel
                     .child(ctx_item(
+                        "ctx-step-cut",
+                        "Cut",
+                        Some(mod_key!("X")),
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.action_cut(&CutSelected, window, cx);
+                        }),
+                    ))
+                    .child(ctx_item(
                         "ctx-step-copy",
                         "Copy",
-                        Some("Ctrl+C"),
+                        Some(mod_key!("C")),
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.slots
@@ -401,7 +494,7 @@ impl FlowchartEditor {
                     .child(ctx_item(
                         "ctx-step-dup",
                         "Duplicate",
-                        Some("Ctrl+D"),
+                        Some(mod_key!("D")),
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.slots
@@ -538,8 +631,8 @@ impl FlowchartEditor {
                         cx.listener(move |this, _, window, cx| {
                             this.slots
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                            let (next, new_lane_id) =
-                                insert_lane_at(this.flow(), index, "New Role");
+                            let label = format!("Function {}", this.flow().lanes.len() + 1);
+                            let (next, new_lane_id) = insert_lane_at(this.flow(), index, &label);
                             if this.history_mut().push(next) {
                                 this.selection.clear();
                                 this.selected_lane = Some(new_lane_id.clone());
@@ -557,8 +650,9 @@ impl FlowchartEditor {
                         cx.listener(move |this, _, window, cx| {
                             this.slots
                                 .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            let label = format!("Function {}", this.flow().lanes.len() + 1);
                             let (next, new_lane_id) =
-                                insert_lane_at(this.flow(), index + 1, "New Role");
+                                insert_lane_at(this.flow(), index + 1, &label);
                             if this.history_mut().push(next) {
                                 this.selection.clear();
                                 this.selected_lane = Some(new_lane_id.clone());
@@ -631,98 +725,7 @@ impl FlowchartEditor {
                     ));
             }
             ContextMenuTarget::Empty { world_pt } => {
-                let cached = self.cached_full_layout();
-                let nearest_col = nearest_page_break_column(&cached.layout, world_pt.x);
-                let active_breaks = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
-                let has_custom_breaks = self.flow().page_breaks.is_some();
-                panel = panel
-                    .child(ctx_section_label("Add Shape Here"))
-                    .children(StepKind::STENCIL.into_iter().map(|kind| {
-                        ctx_item(
-                            format!("ctx-add-{kind:?}"),
-                            format!("Add {}", kind.label()),
-                            None,
-                            false,
-                            cx.listener(move |this, _, window, cx| {
-                                this.place_shape_from_context_menu(kind, world_pt, window, cx);
-                            }),
-                        )
-                    }))
-                    .child(ctx_divider());
-                if let Some(seam_col) = nearest_col {
-                    let col_display = usize::from(seam_col) + 1;
-                    let exists = active_breaks.contains(&seam_col);
-                    let label = if exists {
-                        format!("Remove Page Break (Col {col_display})")
-                    } else {
-                        format!("Insert Page Break Before Col {col_display}")
-                    };
-                    panel = panel.child(ctx_item(
-                        "ctx-empty-toggle-pb",
-                        label,
-                        None,
-                        false,
-                        cx.listener(move |this, _, window, cx| {
-                            this.slots
-                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                            this.apply_edit_and_sync(
-                                |flow| toggle_page_break(flow, seam_col, DEFAULT_MAX_COLS_PER_PAGE),
-                                window,
-                                cx,
-                            );
-                            this.set_status(
-                                if exists {
-                                    format!("Removed page break before column {col_display}.")
-                                } else {
-                                    format!("Inserted page break before column {col_display}.")
-                                },
-                                false,
-                                cx,
-                            );
-                        }),
-                    ));
-                }
-                if has_custom_breaks {
-                    panel = panel.child(ctx_item(
-                        "ctx-empty-reset-pb",
-                        "Disable Page Splitting",
-                        None,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.slots
-                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                            this.apply_edit_and_sync(reset_page_breaks, window, cx);
-                            this.set_status("Page splitting disabled.", false, cx);
-                        }),
-                    ));
-                }
-                if nearest_col.is_some() || has_custom_breaks {
-                    panel = panel.child(ctx_divider());
-                }
-                if self.has_clipboard() {
-                    panel = panel.child(ctx_item(
-                        "ctx-empty-paste",
-                        "Paste",
-                        Some("Ctrl+V"),
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.slots
-                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                            this.action_paste(&PasteClipboard, window, cx);
-                        }),
-                    ));
-                }
-                panel = panel.child(ctx_item(
-                    "ctx-empty-fit",
-                    "Fit to Window",
-                    Some("Ctrl+0"),
-                    false,
-                    cx.listener(|this, _, window, cx| {
-                        this.slots
-                            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                        this.action_zoom_fit(&ZoomFit, window, cx);
-                    }),
-                ));
+                panel = self.populate_empty_menu(panel, world_pt, cx);
             }
         }
 

@@ -310,6 +310,14 @@ pub struct Step {
     /// Sub-row index inside the owning swimlane (0 by default).
     #[serde(default)]
     pub track: u16,
+    /// Optional bottom sub-row index inside the bottom spanned swimlane (`end_lane.unwrap_or(&lane)`).
+    ///
+    /// Canonical form:
+    /// - Same-lane (`end_lane == None`): `Some(et)` with `et > track` spans `track..=et`; `None` is single-row.
+    /// - Cross-lane (`end_lane == Some(_)`): `None` spans down to row `0` of `end_lane`; `Some(et)` with
+    ///   `et > 0` spans down to row `et` of `end_lane`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_track: Option<u16>,
     /// Global column index shared across all swimlanes (0-based).
     pub col: u16,
     /// Optional document produced by the step, rendered at its bottom-right corner.
@@ -336,6 +344,39 @@ impl Step {
         self.end_lane.is_some()
     }
 
+    /// True when this step spans more than one grid row (either within its own lane or across lanes).
+    pub const fn is_multi_row(&self) -> bool {
+        self.end_lane.is_some() || self.end_track.is_some()
+    }
+
+    /// Bottom swimlane ID spanned by this step (`end_lane` if cross-lane, otherwise `lane`).
+    pub fn effective_end_lane(&self) -> &str {
+        self.end_lane.as_deref().unwrap_or(&self.lane)
+    }
+
+    /// Bottom sub-row index inside [`Self::effective_end_lane`].
+    pub const fn effective_end_track(&self) -> u16 {
+        match (&self.end_lane, self.end_track) {
+            (_, Some(et)) => et,
+            (Some(_), None) => 0,
+            (None, None) => self.track,
+        }
+    }
+
+    /// Canonicalize an `end_track` value for a given `(has_end_lane, track)` pair.
+    pub const fn normalize_end_track(
+        has_end_lane: bool,
+        track: u16,
+        end_track: Option<u16>,
+    ) -> Option<u16> {
+        match (has_end_lane, end_track) {
+            (true, Some(0) | None) => None,
+            (true, Some(et)) => Some(et),
+            (false, Some(et)) if et > track => Some(et),
+            (false, _) => None,
+        }
+    }
+
     /// Inclusive `(start_idx, end_idx)` indices into `lanes` spanned by this step.
     pub fn spanned_lane_range(&self, lanes: &[Lane]) -> Option<(usize, usize)> {
         let start = lanes.iter().position(|l| l.id == self.lane)?;
@@ -344,6 +385,16 @@ impl Step {
             None => start,
         };
         (end >= start).then_some((start, end))
+    }
+
+    /// Inclusive `((start_lane_idx, start_track), (end_lane_idx, end_track))` vertical interval.
+    pub fn spanned_row_range(&self, lanes: &[Lane]) -> Option<((usize, u16), (usize, u16))> {
+        let (start_idx, end_idx) = self.spanned_lane_range(lanes)?;
+        let end_t = self.effective_end_track();
+        if end_idx == start_idx && end_t < self.track {
+            return None;
+        }
+        Some(((start_idx, self.track), (end_idx, end_t)))
     }
 
     /// True if `self` spans `lane_id` (either as its owning lane or within its multi-lane range).
@@ -368,14 +419,25 @@ impl Step {
     }
 }
 
-/// One end of a connector line glued to a step, with an optional manual side override.
+/// Minimum fractional connector anchor position along a side (permille, 5%).
+pub(crate) const MIN_ANCHOR_PERMILLE: u16 = 50;
+/// Default midpoint connector anchor position along a side (permille, 50%).
+pub(crate) const DEFAULT_ANCHOR_PERMILLE: u16 = 500;
+/// Maximum fractional connector anchor position along a side (permille, 95%).
+pub(crate) const MAX_ANCHOR_PERMILLE: u16 = 950;
+
+/// One end of a connector line glued to a step, with an optional manual side and anchor override.
 ///
 /// When `side` is `None`, layout and routing pick the cleanest side automatically.
+/// When `anchor` is `None`, layout attaches at the midpoint (or aligns automatically along tall
+/// multi-lane shapes' `Left`/`Right` edges to match the connected step).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct End {
     pub step: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<u16>,
 }
 
 impl End {
@@ -383,6 +445,7 @@ impl End {
         Self {
             step: step.into(),
             side: None,
+            anchor: None,
         }
     }
 
@@ -390,6 +453,15 @@ impl End {
         Self {
             step: step.into(),
             side: Some(side),
+            anchor: None,
+        }
+    }
+
+    pub fn with_side_and_anchor(step: impl Into<String>, side: Side, anchor: Option<u16>) -> Self {
+        Self {
+            step: step.into(),
+            side: Some(side),
+            anchor: anchor.map(|a| a.clamp(MIN_ANCHOR_PERMILLE, MAX_ANCHOR_PERMILLE)),
         }
     }
 }
@@ -533,7 +605,7 @@ pub struct Flow {
     /// Values of template fields, such as title, code, and version.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
-    /// Optional custom or hidden logo overriding the template brand mark.
+    /// Optional custom logo placed in the top-left header box (`None` leaves the box blank).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<FlowLogo>,
     /// Optional brand logo scale percentage (`MIN_LOGO_SCALE_PCT..=MAX_LOGO_SCALE_PCT`, default `100`).

@@ -393,7 +393,6 @@ impl PageWriter {
     /// Bound via `GUARD(...)` `ShapeSheet` formulas to the owning `Swimlane` (`lane_sheet_id`) and
     /// `Swimlane List` (`list_sheet_id`) so resizing or moving a swimlane in Visio keeps its
     /// dashed top border aligned automatically.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn lane_divider(
         &mut self,
         id: usize,
@@ -680,6 +679,7 @@ impl PageWriter {
         rect: Rect,
         pentagon: &[Point; 5],
         tag: &str,
+        is_forward: bool,
     ) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;
         let height = rect.height / PX_PER_INCH;
@@ -690,9 +690,9 @@ impl PageWriter {
             id,
             rect,
             pentagon,
-            pin_x,
-            pin_y,
+            Point::new(pin_x, pin_y),
             tag,
+            is_forward,
         )
     }
 

@@ -10,7 +10,6 @@ use super::{color_accent, color_ink, color_paper, paint_wrapped_text, to_screen}
 use crate::camera::Camera;
 use crate::canvas_geom::line_segment_handles;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_connector(
     viewport: Bounds<Pixels>,
     camera: Camera,
@@ -125,7 +124,6 @@ pub(super) fn paint_connector(
 
 /// Paint a connector's opaque white label pill and multi-line text in a second pass after all
 /// connector strokes so crossing lines never slice through label text.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_connector_label(
     viewport: Bounds<Pixels>,
     camera: Camera,

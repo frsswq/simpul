@@ -16,15 +16,15 @@ use super::icons::{
     ICON_DOCUMENT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS, ICON_PLUS, shape_icon_svg,
     svg_icon,
 };
-use super::state::{EditorMode, PageViewMode};
+use super::state::{CONTEXT_MENU_SLOT, EditorMode, PageViewMode, should_show_sheet_tab_tooltips};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
     CARD_FOREGROUND, CTRL_MD, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL,
     MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS, RING, SHAPES_RAIL_WIDTH,
     SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_1, SPACE_1_5, SPACE_2,
-    SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM, font_features_tabular,
-    typeset,
+    SPACE_2_5, SPACE_3, SPACE_3_5, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM,
+    font_features_tabular, typeset,
 };
 
 impl FlowchartEditor {
@@ -229,6 +229,7 @@ impl FlowchartEditor {
         };
 
         let editing_tab = self.mode.editing_sheet_tab();
+        let show_tab_tooltips = should_show_sheet_tab_tooltips(self.slots.get(&CONTEXT_MENU_SLOT));
         let mut tab_strip = h_flex()
             .id("sheet-tabs-scroll")
             .flex_1()
@@ -269,6 +270,7 @@ impl FlowchartEditor {
                     format!("sheet-tab-{idx}"),
                     sheet.name.clone(),
                     is_active,
+                    show_tab_tooltips,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         if event.click_count >= 2 {
                             this.switch_sheet(idx, window, cx);
@@ -338,7 +340,7 @@ impl FlowchartEditor {
             }
         }
 
-        let mut tab_bar_row = h_flex()
+        let tab_bar_row = h_flex()
             .w_full()
             .h(px(PAGE_TAB_HEIGHT))
             .px(px(SPACE_2_5))
@@ -350,21 +352,19 @@ impl FlowchartEditor {
             .child(tab_strip)
             .child(pinned_controls);
 
-        if !msg_text.is_empty() {
-            tab_bar_row = tab_bar_row.child(
-                div()
-                    .flex_shrink_0()
-                    .max_w(px(260.0))
-                    .pl(px(SPACE_2))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(TYPE_RIBBON_ITEM.size))
-                    .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                    .text_color(rgb(msg_color))
-                    .child(msg_text),
-            );
-        }
+        let status_msg_el = (!msg_text.is_empty()).then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(SPACE_3))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(TYPE_RIBBON_ITEM.size))
+                .line_height(px(TYPE_RIBBON_ITEM.line_height))
+                .text_color(rgb(msg_color))
+                .child(msg_text)
+        });
 
         v_flex()
             .w_full()
@@ -382,13 +382,16 @@ impl FlowchartEditor {
                     .border_color(rgb(BORDER_SUBTLE))
                     .child(
                         h_flex()
-                            .gap(px(SPACE_3_5_PX))
+                            .flex_shrink_0()
+                            .gap(px(SPACE_3_5))
                             .items_center()
                             .child(typeset(TYPE_NUMERIC, page_indicator))
                             .child(typeset(TYPE_NUMERIC, counts)),
                     )
+                    .children(status_msg_el)
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap(px(SPACE_1_5))
                             .items_center()
                             .child(
@@ -582,8 +585,6 @@ impl FlowchartEditor {
     }
 }
 
-const SPACE_3_5_PX: f32 = crate::theme::SPACE_3_5;
-
 fn plural_count(n: usize, singular: &str, plural: &str) -> String {
     if n == 1 {
         format!("1 {singular}")
@@ -596,12 +597,13 @@ fn sheet_tab_item(
     id: impl Into<SharedString>,
     label: String,
     active: bool,
+    show_tooltip: bool,
     on_left_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_right_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let tooltip_text =
         format!("{label} · Click to switch · Double-click to rename · Right-click for options");
-    v_flex()
+    let mut tab = v_flex()
         .id(ElementId::Name(id.into()))
         .flex_shrink_0()
         .max_w(px(180.0))
@@ -616,7 +618,6 @@ fn sheet_tab_item(
         .pt(px(3.0))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(if active { CARD } else { HOVER })))
-        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
         .on_mouse_down(MouseButton::Left, on_left_down)
         .on_mouse_down(MouseButton::Right, on_right_down)
         .child(
@@ -644,7 +645,11 @@ fn sheet_tab_item(
                 .w_full()
                 .h(px(2.5))
                 .bg(rgb(if active { PRIMARY } else { BACKGROUND })),
-        )
+        );
+    if show_tooltip {
+        tab = tab.tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx));
+    }
+    tab
 }
 
 fn print_page_chip(

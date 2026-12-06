@@ -13,6 +13,14 @@ Models the strict-grid document mutations in `crates/flow-core/src/edits/` and `
 - Mapped actions: `place_step`, `place_step_in_new_track`, `set_step_end_lane`, `move_step_to_slot`, `move_step_to_new_track`, `insert_column`, `delete_column`, `add_line`, `reconnect_line`, `set_line_via`, `reset_line_via`, `remove_items`, `add_lane`, and `remove_lane`.
 - Invariants: `TypeOK`, `AtLeastOneLane`, `DisjointStepLineIds`, `ValidStepLanes`, `ValidStepEndLanes`, `UniqueOccupiedSlot`, `NoCrossLaneColumnCollision`, `CompactLaneTracks`, `ValidLineEndpoints`, `NoSelfLoops`, `NoDuplicateDirectedLines`, and `ValidLineVia`.
 
+### `MultiLaneGrid.tla`
+
+Models exact row-level multi-row and partial cross-lane spans, track insertion, ordered lane insertion/reordering/removal, column edits, and row-gap pruning in `crates/flow-core/src/edits/`.
+
+- Bounds: 3 ordered lane IDs (`"l1"`, `"l2"`, `"l3"`), 2 step IDs (`"s1"`, `"s2"`), `MaxCol = 1`, `MaxTrack = 1`.
+- Mapped actions: `place_step`, `place_step_in_new_track`, `set_step_row_span`, `move_step_to_slot`, `move_step_to_new_track`, `insert_lane_at`, `reorder_lane`, `remove_lane`, `insert_column`, `delete_column`, `remove_items`, and `set_row_gap`.
+- Invariants: `TypeOK`, `AtLeastOneLane`, `UniqueLaneSequence`, `ValidStepLanes`, `ValidStepSpans`, `UniqueOccupiedSlot`, `NoRowSpanCollision`, `CompactLaneTracks`, and `ValidRowGapTracks`.
+
 ### `StepPolicy.tla`
 
 Models step kind, document callout, stacked document style, and step numbering rules in `crates/flow-core/src/edits/mod.rs`.
@@ -73,6 +81,7 @@ Run a single specification directly with `everystate`:
 
 ```bash
 npx --yes everystate specs/FlowDocument.tla -config specs/FlowDocument.cfg
+npx --yes everystate specs/MultiLaneGrid.tla -config specs/MultiLaneGrid.cfg
 npx --yes everystate specs/StepPolicy.tla -config specs/StepPolicy.cfg
 npx --yes everystate specs/UndoHistory.tla -config specs/UndoHistory.cfg
 npx --yes everystate specs/EditorStateMachine.tla -config specs/EditorStateMachine.cfg
@@ -85,8 +94,8 @@ npx --yes everystate specs/WorkbookSheets.tla -config specs/WorkbookSheets.cfg
 
 To prevent silent drift between the TLA+ specifications and the Rust state machines, the live verifiers record real execution traces and validate them with `everystate conform`.
 
-- `crates/flow-core/examples/verify_core/conformance.rs` exercises the real `flow-core` edit, parse, step-policy, and undo-history APIs and writes `FlowDocument.jsonl`, `StepPolicy.jsonl`, and `UndoHistory.jsonl`.
-- `apps/desktop/src/editor/state/verify/conformance/` exercises the real `simpul-desktop` state machines (`EditorMode`, `HoverState`, `OpenFileState`, `SaveFileState`, `DiscardPromptState`, `DraftAutosaveState`, and `reconcile_editor_state`) and writes `EditorStateMachine.jsonl`, `DocumentIo.jsonl`, and `DraftAutosave.jsonl`.
+- `crates/flow-core/examples/verify_core/conformance.rs` and `conformance_multilane.rs` exercise the real `flow-core` edit, parse, multi-row grid, step-policy, and undo-history APIs and write `FlowDocument.jsonl`, `MultiLaneGrid.jsonl`, `StepPolicy.jsonl`, and `UndoHistory.jsonl`.
+- `apps/desktop/src/editor/state/verify/conformance/` exercises the real `simpul-desktop` state machines (`EditorMode`, `HoverState`, `OpenFileState`, `SaveFileState`, `DiscardPromptState`, `DraftAutosaveState`, `Workbook` sheet lifecycle, and `reconcile_editor_state`) and writes `EditorStateMachine.jsonl`, `DocumentIo.jsonl`, `DraftAutosave.jsonl`, and `WorkbookSheets.jsonl`.
 - `./scripts/guardrails.sh` runs both verifiers with `--traces` and checks every `specs/*.tla` specification against its recorded JSON Lines trace via `npx --yes everystate conform -noconstraints -trace <trace> <spec>.tla -config <spec>.cfg`.
 - Every `.tla` file in `specs/` must have a matching non-empty `.jsonl` trace, or guardrails fail.
 

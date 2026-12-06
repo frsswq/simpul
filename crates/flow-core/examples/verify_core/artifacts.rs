@@ -38,6 +38,7 @@ fn stress_flow() -> Flow {
         lane: lane.to_owned(),
         end_lane: None,
         track: 0,
+        end_track: None,
         col,
         document: None,
         document_style: DocumentStyle::Single,
@@ -81,10 +82,12 @@ fn stress_flow() -> Flow {
         from: End {
             step: from_step.to_owned(),
             side: from_side,
+            anchor: None,
         },
         to: End {
             step: to_step.to_owned(),
             side: to_side,
+            anchor: None,
         },
         label: label.map(ToOwned::to_owned),
         via: Vec::new(),

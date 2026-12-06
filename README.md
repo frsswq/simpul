@@ -5,7 +5,7 @@
 # Simpul
 
 Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
-It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, and `.png` with matching layout and styles.
+It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, `.svg`, and `.png` with matching layout and styles.
 
 ## Architecture
 
@@ -26,7 +26,7 @@ The Cargo workspace contains three crates:
 - Shapes (`Process`, `Decision`, `Subprocess`, `Start`, `End`, and `Document` overlays) are drawn with GPUI `PathBuilder`.
 - Dashed grey lane dividers use `PathBuilder::dash_array`.
 - Bottom-to-top vertical lane headers render through `Window::paint_svg` with `TransformationMatrix::rotate`.
-- Inspector text edits coalesce within a 1.2 second window into single undo steps.
+- Ribbon numeric and document callout edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
 - Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, `OpenFileState`, and `SaveFileState`) in `apps/desktop/src/editor/state/`.
 - `docs/statechart.md` shows each state machine as a Mermaid diagram and a transition table.
@@ -107,7 +107,7 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Copy / Cut / Paste / Duplicate shapes | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` (`Cmd+...` on macOS) |
 | Delete selected items or swimlane | `Delete` / `Backspace` |
 | Open canvas context menu | Right-click a shape, document callout, connector, swimlane header, sheet tab, or empty canvas |
-| Edit selected step, swimlane, or connector text in place | Double-click item or `F2` |
+| Edit selected step, swimlane, connector, or header text in place | Double-click item or `F2` |
 | Edit a document callout directly | Click the document shape on the canvas (or drag `Document` from the left rail onto a step) |
 | Edit flowchart title or code (and format their font) | Click title or code in the top header bar, then edit text or use the top Font Family / Bold / Size controls |
 | Add, resize, replace, or remove top-left flowchart logo | Click the top-left logo box (empty by default; supports PNG, JPG, WebP, or SVG) |

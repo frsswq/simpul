@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::anchors::{end_point_step_at, resolve_end_anchor_frac};
 use crate::edits::resolve_all_line_sides_with_geometry;
 use crate::header_layout::{
     compute_header_metrics, estimate_header_text_width, wrap_text_to_width,
@@ -89,6 +90,7 @@ pub struct ComputedLayout {
     pub lanes: Vec<LaneLayout>,
     pub step_rects: HashMap<String, Rect>,
     pub resolved_ends: Vec<(Side, Side)>,
+    pub resolved_anchors: Vec<(f64, f64)>,
     pub line_paths: Vec<Vec<Point>>,
 }
 
@@ -409,8 +411,17 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     let mut lane_track_counts: HashMap<&str, usize> =
         flow.lanes.iter().map(|l| (l.id.as_str(), 1usize)).collect();
     for step in &flow.steps {
+        let top_max = if step.end_lane.is_none() {
+            step.effective_end_track()
+        } else {
+            step.track
+        };
         let count = lane_track_counts.entry(step.lane.as_str()).or_insert(1);
-        *count = (*count).max(usize::from(step.track) + 1);
+        *count = (*count).max(usize::from(top_max) + 1);
+        if let Some(ref end_lane) = step.end_lane {
+            let end_count = lane_track_counts.entry(end_lane.as_str()).or_insert(1);
+            *end_count = (*end_count).max(usize::from(step.effective_end_track()) + 1);
+        }
     }
     let mut track_has_doc: HashMap<(&str, usize), bool> = HashMap::new();
     let mut track_extra_doc_bottom: HashMap<(&str, usize), f64> = HashMap::new();
@@ -419,16 +430,10 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         if step.kind.allows_document() && step.document.is_some() {
             let (_, doc_h) = document_box_size(step.document.as_deref());
             let extra_y = (doc_h * 2.0 / 3.0 - base_doc_overhang_y).max(0.0);
-            let key = if let Some(ref end_lane) = step.end_lane {
-                let last_t = lane_track_counts
-                    .get(end_lane.as_str())
-                    .copied()
-                    .unwrap_or(1)
-                    .saturating_sub(1);
-                (end_lane.as_str(), last_t)
-            } else {
-                (step.lane.as_str(), usize::from(step.track))
-            };
+            let key = (
+                step.effective_end_lane(),
+                usize::from(step.effective_end_track()),
+            );
             track_has_doc.insert(key, true);
             let entry = track_extra_doc_bottom.entry(key).or_insert(0.0);
             *entry = (*entry).max(extra_y);
@@ -496,10 +501,11 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
         let Some(&track_y) = lanes_layout[l_idx].track_ys.get(usize::from(step.track)) else {
             continue;
         };
-        let rect = if let Some(ref end_lane_id) = step.end_lane
-            && let Some(&end_idx) = lane_index_map.get(end_lane_id.as_str())
-            && end_idx > l_idx
-            && let Some(&end_track_y) = lanes_layout[end_idx].track_ys.last()
+        let rect = if step.is_multi_row()
+            && let Some(&end_idx) = lane_index_map.get(step.effective_end_lane())
+            && let Some(&end_track_y) = lanes_layout[end_idx]
+                .track_ys
+                .get(usize::from(step.effective_end_track()))
         {
             let bottom = end_track_y + CELL_HEIGHT;
             Rect::new(
@@ -654,10 +660,12 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
     // 4. Resolve obstacle-aware connector ports and route all connectors in priority order:
     // manual `via` bends claim `occupied` tracks first, then short forward edges before long
     // cross-lane or backward rework loops, while preserving exact `line_paths[i]` correspondence.
+    let steps_by_id = step_by_id(flow);
     let resolved_ends = resolve_all_line_sides_with_geometry(flow, &step_rects, &obstacles);
     let routing_order = connector_priority_order(flow, true);
     let mut occupied: Vec<OccupiedSegment> = Vec::new();
     let mut line_paths: Vec<Vec<Point>> = vec![Vec::new(); flow.lines.len()];
+    let mut resolved_anchors: Vec<(f64, f64)> = vec![(0.5, 0.5); flow.lines.len()];
     let mut route_metrics = RouteMetrics::default();
     let mut astar_scratch = AstarScratch::default();
 
@@ -667,13 +675,32 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
             .get(idx)
             .copied()
             .unwrap_or((Side::Right, Side::Left));
-        let path = if let (Some(&from_rect), Some(&to_rect)) = (
+        let path = if let (Some(&from_rect), Some(&to_rect), Some(&from_step), Some(&to_step)) = (
             step_rects.get(&line.from.step),
             step_rects.get(&line.to.step),
+            steps_by_id.get(line.from.step.as_str()),
+            steps_by_id.get(line.to.step.as_str()),
         ) {
             route_metrics.lines_routed += 1;
-            let a = end_point_rect(from_rect, from_side);
-            let b = end_point_rect(to_rect, to_side);
+            let from_frac = resolve_end_anchor_frac(
+                from_step,
+                from_rect,
+                from_side,
+                line.from.anchor,
+                Some(to_step),
+                Some(to_rect),
+            );
+            let to_frac = resolve_end_anchor_frac(
+                to_step,
+                to_rect,
+                to_side,
+                line.to.anchor,
+                Some(from_step),
+                Some(from_rect),
+            );
+            resolved_anchors[idx] = (from_frac, to_frac);
+            let a = end_point_step_at(from_step.kind, from_rect, from_side, from_frac);
+            let b = end_point_step_at(to_step.kind, to_rect, to_side, to_frac);
             if line.via.is_empty() {
                 route_orthogonal_avoiding_with_scratch(
                     a,
@@ -743,6 +770,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
         lanes: lanes_layout,
         step_rects,
         resolved_ends,
+        resolved_anchors,
         line_paths,
     };
     let metrics = LayoutMetrics {

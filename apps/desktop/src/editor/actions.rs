@@ -12,8 +12,8 @@ use gpui::{Context, KeyDownEvent, Window, actions};
 
 use super::FlowchartEditor;
 use super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, DRAFT_SLOT, DiscardIntent, EditorMode, HorizontalGap,
-    HoverEvent, InlineEditTarget, ToolbarMenu,
+    CONTEXT_MENU_SLOT, ContextMenuState, DRAFT_SLOT, DiscardIntent, EditorMode, HeaderSelection,
+    HorizontalGap, HoverEvent, InlineEditTarget, ToolbarMenu,
 };
 
 actions!(
@@ -36,6 +36,7 @@ actions!(
         ExportDrawio,
         ExportVsdx,
         ExportPdf,
+        ExportSvg,
         ExportPng,
         ZoomIn,
         ZoomOut,
@@ -233,6 +234,12 @@ impl FlowchartEditor {
             self.begin_inline_lane_edit(&lane_id, window, cx);
         } else if let Some(line_id) = self.single_selected_line_id() {
             self.begin_inline_line_edit(&line_id, window, cx);
+        } else if let Some(hdr) = self.selected_header() {
+            let key = match hdr {
+                HeaderSelection::Title => "title",
+                HeaderSelection::Code => "code",
+            };
+            self.begin_inline_header_edit(key, window, cx);
         }
     }
 
@@ -271,9 +278,13 @@ impl FlowchartEditor {
             cx.notify();
             return;
         }
-        if !self.selection.is_empty() || self.selected_lane.is_some() {
+        if !self.selection.is_empty()
+            || self.selected_lane.is_some()
+            || self.selected_header().is_some()
+        {
             self.selection.clear();
             self.selected_lane = None;
+            self.update_chrome(|chrome| chrome.selected_header = None);
             self.sync_inspector_inputs(window, cx);
             cx.notify();
         }
@@ -357,7 +368,7 @@ impl FlowchartEditor {
             return;
         }
 
-        // Enter / Tab: chain a new Process step to the right, or edit selected lane/line.
+        // Enter / Tab: chain a new Process step to the right, or edit selected lane/line/header.
         if matches!(key, "enter" | "tab") {
             if let Some(step_id) = self.single_selected_step_id() {
                 self.chain_and_edit(&step_id, Side::Right, StepKind::Process, None, window, cx);
@@ -365,6 +376,12 @@ impl FlowchartEditor {
                 self.begin_inline_lane_edit(&lane_id, window, cx);
             } else if let Some(line_id) = self.single_selected_line_id() {
                 self.begin_inline_line_edit(&line_id, window, cx);
+            } else if let Some(hdr) = self.selected_header() {
+                let field = match hdr {
+                    HeaderSelection::Title => "title",
+                    HeaderSelection::Code => "code",
+                };
+                self.begin_inline_header_edit(field, window, cx);
             }
             return;
         }

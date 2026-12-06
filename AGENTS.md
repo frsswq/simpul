@@ -5,7 +5,7 @@ Follow these engineering rules for every change in this workspace.
 
 ## Architecture and Crate Boundaries
 
-- Keep all domain logic, layout, routing, crossing hops, undo history, JSON validation, and `.drawio` / `.vsdx` exporters in `crates/flow-core`.
+- Keep all domain logic, layout, routing, crossing hops, undo history, format validation, and `.drawio` / `.vsdx` / `.pdf` / `.svg` / `.png` exporters in `crates/flow-core`.
 - Keep zero-dependency shell kernel primitives (`Effects`, `Seq`, `Token`, `Slot`, `StateSlots`, `CommandRegistry`) in `crates/simpul-kernel`.
 - Keep `crates/flow-core` and `crates/simpul-kernel` free of UI dependencies such as `gpui`, `gpui-pre`, or `gpui-component`.
 - Keep all GPUI views, painting, pointer handlers, and file dialogs in `apps/desktop` (`simpul-desktop`).
@@ -37,11 +37,13 @@ Follow these engineering rules for every change in this workspace.
 
 - Maintain bounded TLA+ models in `specs/` for stateful subsystems:
   - `specs/FlowDocument.tla` for `crates/flow-core/src/edits/` and `crates/flow-core/src/parse.rs`.
+  - `specs/MultiLaneGrid.tla` for row-level multi-row and partial cross-lane spans, track insertion, lane insert/reorder/removal, and row-gap pruning in `crates/flow-core/src/edits/`.
   - `specs/UndoHistory.tla` for `crates/flow-core/src/history.rs`.
   - `specs/StepPolicy.tla` for step kind, number, and document callout rules in `crates/flow-core/src/edits/mod.rs`.
   - `specs/EditorStateMachine.tla` for `apps/desktop/src/editor/state/` and editor actions.
   - `specs/DocumentIo.tla` for async open and save fencing in `apps/desktop/src/editor/io.rs`.
   - `specs/DraftAutosave.tla` for debounced background draft autosave in `apps/desktop/src/editor/drafts.rs`.
+  - `specs/WorkbookSheets.tla` for multi-sheet workbook tabs in `crates/flow-core/src/workbook.rs` and `apps/desktop/src/editor/sheets.rs`.
 - Update the matching TLA+ specification whenever you add or change a state transition or invariant.
 - Run `./scripts/guardrails.sh` before every commit.
 

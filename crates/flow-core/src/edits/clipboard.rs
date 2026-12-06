@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{compact_lane_tracks_with_spacing, new_id, reconcile_line_vias, span_conflicts};
+use super::{
+    compact_lane_tracks_with_spacing, new_id, prune_spacing_for_flow, reconcile_line_vias,
+    span_conflicts,
+};
 use crate::model::{DocumentStyle, End, Flow, Line, Step};
 
 /// Serializable selection snapshot holding copied steps and their internal connectors.
@@ -77,11 +80,6 @@ pub fn paste_clipboard(
         .map(|s| s.id.clone())
         .chain(out.lines.iter().map(|l| l.id.clone()))
         .collect();
-    let mut occupied: HashSet<(String, u16, u16)> = out
-        .steps
-        .iter()
-        .map(|s| (s.lane.clone(), s.track, s.col))
-        .collect();
 
     let mut id_map: HashMap<&str, String> = HashMap::with_capacity(clipboard.steps.len());
     let mut new_step_ids: Vec<String> = Vec::with_capacity(clipboard.steps.len());
@@ -93,50 +91,71 @@ pub fn paste_clipboard(
             fallback_lane.clone()
         };
         let desired_col = src.col.saturating_add(col_offset);
-        let Some((placed_track, placed_col)) =
-            find_free_slot(&occupied, &lane, src.track, desired_col)
-        else {
-            continue;
-        };
-        let candidate_end_lane = if src.kind.allows_document() {
+        let desired_end_lane = if src.kind.allows_document() {
             src.end_lane
                 .as_deref()
                 .filter(|eid| {
                     valid_lanes.contains(eid)
-                        && !span_conflicts(
-                            &out.lanes,
-                            &out.steps,
-                            &lane,
-                            Some(eid),
-                            placed_track,
-                            placed_col,
-                            None,
-                        )
+                        && super::step_vertical_interval(&out.lanes, &lane, Some(eid), 0, None)
+                            .is_some()
                 })
                 .map(ToOwned::to_owned)
         } else {
             None
         };
-        if candidate_end_lane.is_none()
-            && span_conflicts(
+        let desired_end_track = if src.kind.allows_document()
+            && (desired_end_lane.is_some() || src.end_lane.is_none())
+        {
+            src.end_track
+        } else {
+            None
+        };
+        let same_lane_row_delta = if desired_end_lane.is_none() {
+            desired_end_track.map_or(0, |et| et.saturating_sub(src.track))
+        } else {
+            0
+        };
+        let (placed_track, placed_col, candidate_end_lane, candidate_end_track) =
+            if let Some((t, c, et)) = (desired_end_lane.is_some() || same_lane_row_delta > 0)
+                .then(|| {
+                    find_free_slot_for_span(
+                        &out.lanes,
+                        &out.steps,
+                        &lane,
+                        desired_end_lane.as_deref(),
+                        src.track,
+                        if desired_end_lane.is_some() {
+                            desired_end_track
+                        } else {
+                            None
+                        },
+                        same_lane_row_delta,
+                        desired_col,
+                    )
+                })
+                .flatten()
+            {
+                (t, c, desired_end_lane, et)
+            } else if let Some((t, c, _)) = find_free_slot_for_span(
                 &out.lanes,
                 &out.steps,
                 &lane,
                 None,
-                placed_track,
-                placed_col,
+                src.track,
                 None,
-            )
-        {
-            continue;
-        }
+                0,
+                desired_col,
+            ) {
+                (t, c, None, None)
+            } else {
+                continue;
+            };
 
         let new_step_id = {
             let borrowed: Vec<&str> = used_ids.iter().map(String::as_str).collect();
             new_id("s", borrowed)
         };
         used_ids.insert(new_step_id.clone());
-        occupied.insert((lane.clone(), placed_track, placed_col));
 
         let allows_doc = src.kind.allows_document();
         let document = if allows_doc {
@@ -165,6 +184,7 @@ pub fn paste_clipboard(
             lane,
             end_lane: candidate_end_lane,
             track: placed_track,
+            end_track: candidate_end_track,
             col: placed_col,
             document,
             document_style,
@@ -198,10 +218,12 @@ pub fn paste_clipboard(
             from: End {
                 step: new_from.clone(),
                 side: src_line.from.side,
+                anchor: src_line.from.anchor,
             },
             to: End {
                 step: new_to.clone(),
                 side: src_line.to.side,
+                anchor: src_line.to.anchor,
             },
             label: src_line.label.clone().filter(|s| !s.is_empty()),
             via: Vec::new(),
@@ -210,6 +232,7 @@ pub fn paste_clipboard(
     }
 
     compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
+    prune_spacing_for_flow(&out.lanes, &out.steps, &mut out.spacing);
     reconcile_line_vias(flow, &mut out);
     (out, new_step_ids)
 }
@@ -226,22 +249,40 @@ pub fn duplicate_steps<S: std::hash::BuildHasher>(
     paste_clipboard(flow, &clip, 1)
 }
 
-fn find_free_slot(
-    occupied: &HashSet<(String, u16, u16)>,
+#[allow(clippy::too_many_arguments)]
+fn find_free_slot_for_span(
+    lanes: &[crate::model::Lane],
+    steps: &[Step],
     lane: &str,
+    end_lane: Option<&str>,
     preferred_track: u16,
+    cross_lane_end_track: Option<u16>,
+    same_lane_row_delta: u16,
     preferred_col: u16,
-) -> Option<(u16, u16)> {
+) -> Option<(u16, u16, Option<u16>)> {
+    let resolve_et = |track: u16| -> Option<Option<u16>> {
+        if end_lane.is_some() {
+            Some(cross_lane_end_track)
+        } else if same_lane_row_delta > 0 {
+            Some(Some(track.checked_add(same_lane_row_delta)?))
+        } else {
+            Some(None)
+        }
+    };
     // Try preferred column with preferred track first, then nearby free tracks, then advancing col.
     let mut col = preferred_col;
     for _ in 0..64 {
-        if !occupied.contains(&(lane.to_owned(), preferred_track, col)) {
-            return Some((preferred_track, col));
+        if let Some(et) = resolve_et(preferred_track)
+            && !span_conflicts(lanes, steps, lane, end_lane, preferred_track, et, col, None)
+        {
+            return Some((preferred_track, col, et));
         }
         let mut track = 0u16;
         while track < 64 {
-            if !occupied.contains(&(lane.to_owned(), track, col)) {
-                return Some((track, col));
+            if let Some(et) = resolve_et(track)
+                && !span_conflicts(lanes, steps, lane, end_lane, track, et, col, None)
+            {
+                return Some((track, col, et));
             }
             track += 1;
         }

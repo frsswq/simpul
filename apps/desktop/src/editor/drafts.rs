@@ -3,17 +3,16 @@
 //! All timer and background-write transitions are driven by [`DraftAutosaveState`] so edits
 //! never block the UI thread on synchronous `fsync` or full-directory JSON rescans.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use flow_core::{DraftStore, MAX_DRAFTS, Workbook, new_flow};
-use gpui::{Context, Window};
+use flow_core::{DraftStore, MAX_DRAFTS};
+use gpui::Context;
 use simpul_kernel::Token;
 
 use super::FlowchartEditor;
 use super::state::{DRAFT_SLOT, DraftAutosaveEffect, DraftAutosaveEvent};
 
-/// Debounce delay before persisting edits to the local Draft Library on a background thread.
+/// Debounce delay before persisting edits to local autosave on a background thread.
 const DRAFT_AUTOSAVE_DEBOUNCE_MS: u64 = 800;
 
 impl FlowchartEditor {
@@ -161,60 +160,5 @@ impl FlowchartEditor {
                 DraftStore::upsert_meta(&mut state.drafts, meta);
             });
         }
-    }
-
-    pub(super) fn execute_open_draft_by_id(
-        &mut self,
-        draft_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(store) = self.draft_store.clone() else {
-            return;
-        };
-        match store.load_draft(draft_id) {
-            Ok(record) => {
-                let title = record.meta.title.clone();
-                let id = record.meta.id.clone();
-                let path = record.meta.file_path.clone().map(PathBuf::from);
-                self.cancel_draft_autosave();
-                self.close_popovers();
-                self.slots.update(&DRAFT_SLOT, |state| {
-                    state.active_draft_id = Some(id);
-                });
-                self.replace_workbook(record.into_workbook(), path, Some(window), cx);
-                self.needs_initial_fit = true;
-                self.sync_inspector_inputs(window, cx);
-                self.set_status(format!("Opened draft \"{title}\"."), false, cx);
-            }
-            Err(err) => {
-                self.set_status(format!("Could not load draft: {err}"), true, cx);
-            }
-        }
-    }
-
-    pub(super) fn execute_create_new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_draft_autosave();
-        self.close_popovers();
-        let next_id = self.slots.update(&DRAFT_SLOT, |state| {
-            let id = DraftStore::next_draft_id(&state.drafts);
-            state.active_draft_id = Some(id.clone());
-            id
-        });
-        let fresh = Workbook::from_single_flow(new_flow("sop"), Some("Page-1".to_owned()));
-        self.replace_workbook(fresh, None, Some(window), cx);
-        self.needs_initial_fit = true;
-        self.focus_handle.focus(window, cx);
-        self.sync_inspector_inputs(window, cx);
-        let now_secs = (self.wall_clock_secs)();
-        let workbook = self.workbook();
-        if let Some(ref store) = self.draft_store
-            && let Ok(meta) = store.save_workbook_draft(&next_id, &workbook, None, now_secs)
-        {
-            self.slots.update(&DRAFT_SLOT, |state| {
-                DraftStore::upsert_meta(&mut state.drafts, meta);
-            });
-        }
-        self.set_status("Created a new flowchart.", false, cx);
     }
 }

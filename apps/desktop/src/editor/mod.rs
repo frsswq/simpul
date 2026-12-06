@@ -1,4 +1,4 @@
-//! Main GPUI desktop editor view: two-row Figma-style top ribbon, collapsible stencil palette,
+//! Main GPUI desktop editor view: two-row Figma-style top ribbon, fixed slim stencil rail,
 //! custom `canvas()` viewport, direct manipulation, `AutoConnect`, and inline step editing.
 
 mod actions;
@@ -38,9 +38,9 @@ use simpul_kernel::{CommandRegistry, Seq, StateSlots};
 
 pub(crate) use self::actions::{
     CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
-    EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette,
-    OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
-    StartConnectMode, ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
+    EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, NewFlow,
+    OpenCommandPalette, OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs,
+    SelectAll, StartConnectMode, ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use self::commands::default_command_registry;
 use self::layout_cache::LayoutCache;
@@ -677,6 +677,7 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_export_drawio))
             .on_action(cx.listener(Self::action_export_vsdx))
             .on_action(cx.listener(Self::action_export_pdf))
+            .on_action(cx.listener(Self::action_export_svg))
             .on_action(cx.listener(Self::action_export_png))
             .on_action(cx.listener(Self::action_zoom_in))
             .on_action(cx.listener(Self::action_zoom_out))
@@ -710,7 +711,7 @@ impl Render for FlowchartEditor {
                     .w_full()
                     .min_h(px(0.0))
                     .child(self.render_palette(cx))
-                    .child(self.render_canvas_viewport(cx)),
+                    .child(self.render_canvas_viewport(window, cx)),
             )
             .child(self.render_status_bar(cx));
 
@@ -720,7 +721,7 @@ impl Render for FlowchartEditor {
         if let Some(overlay) = self.render_ribbon_menus(cx) {
             root = root.child(overlay);
         }
-        if let Some(overlay) = self.render_context_menu(cx) {
+        if let Some(overlay) = self.render_context_menu(window, cx) {
             root = root.child(overlay);
         }
         if let Some(overlay) = self.render_command_palette(cx) {

@@ -327,7 +327,7 @@ stateDiagram-v2
 | `Panning` | `last_screen` |
 | `MovingSteps` | `anchor_id, step_ids, start_slot, target, moved` |
 | `ReorderingLane` | `lane_id, start_world_y, target_index, moved` |
-| `ConnectingLine` | `from_step, from_side, cursor_world` |
+| `ConnectingLine` | `from_step, from_side, from_anchor, cursor_world` |
 | `ConnectingFromStep` | `from_step` |
 | `ReconnectingLine` | `line_id, moving_from, fixed_end, cursor_world` |
 | `DraggingLineSegment` | `line_id, seg_idx, horizontal, initial_path, from_side, to_side, preview_via, moved` |
@@ -337,7 +337,7 @@ stateDiagram-v2
 | `DraggingPaletteDocument` | `start_screen, target_step, cursor_world, dragged` |
 | `ResizingColumnGap` | `target, start_world_x, initial_gap, current_gap, moved` |
 | `ResizingRowGap` | `lane_id, track, start_world_y, initial_gap, current_gap, is_lane_bottom, moved` |
-| `ResizingStepSpan` | `step_id, dragging_bottom, start_lane, end_lane, moved` |
+| `ResizingStepSpan` | `step_id, dragging_bottom, start_lane, start_track, end_lane, end_track, moved` |
 | `DraggingMinimap` | - |
 | `DraggingZoomSlider` | `track_left, track_width` |
 | `DraggingPageBreak` | `original_col, target_col` |

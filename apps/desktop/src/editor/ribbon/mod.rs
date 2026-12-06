@@ -303,7 +303,8 @@ impl FlowchartEditor {
             || (self.selected_lane.is_some() && self.flow().lanes.len() > 1);
         let has_step_sel = self.single_selected_step_id().is_some()
             || self.selected_lane.is_some()
-            || self.single_selected_line_id().is_some();
+            || self.single_selected_line_id().is_some()
+            || self.selected_header().is_some();
         let export_open = self.toolbar_menu() == ToolbarMenu::Export;
         let palette_open = self.is_command_palette_open();
         let split_pages_on = !page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE).is_empty();
@@ -505,7 +506,7 @@ impl FlowchartEditor {
                             .items_center()
                             .gap(px(SPACE_1_5))
                             .tooltip(|window, cx| {
-                                Tooltip::new("Export to Visio, draw.io, PDF, or PNG")
+                                Tooltip::new("Export to Visio, draw.io, PDF, SVG, or PNG")
                                     .build(window, cx)
                             })
                             .on_click(cx.listener(|this, _, _, cx| {

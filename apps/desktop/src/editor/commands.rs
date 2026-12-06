@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    DEFAULT_MAX_COLS_PER_PAGE, FlowClipboard, duplicate_steps, enable_auto_page_breaks,
-    extract_clipboard, page_break_columns, paste_clipboard, remove_items, reset_layout_spacing,
-    reset_page_breaks, split_flow_pages,
+    DEFAULT_MAX_COLS_PER_PAGE, FlowClipboard, Point, duplicate_steps, enable_auto_page_breaks,
+    extract_clipboard, insert_lane_at, page_break_columns, paste_clipboard, remove_items,
+    reset_layout_spacing, reset_page_breaks, split_flow_pages,
 };
 use gpui::{ClipboardItem, Context, Window};
 use simpul_kernel::{CommandRegistry, CommandSpec};
@@ -14,9 +14,9 @@ use simpul_kernel::{CommandRegistry, CommandSpec};
 use super::FlowchartEditor;
 use super::actions::{
     CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
-    ExportDrawio, ExportPdf, ExportPng, ExportVsdx, NewFlow, OpenCommandPalette, OpenFlow,
-    PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll, StartConnectMode,
-    ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
+    ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, NewFlow, OpenCommandPalette,
+    OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
+    StartConnectMode, ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use super::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, CommandPaletteState,
@@ -73,6 +73,24 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
+            id: "sheet.duplicate",
+            title: "Duplicate Active Sheet",
+            category: "Sheets",
+            shortcut: None,
+        },
+        CommandSpec {
+            id: "sheet.rename",
+            title: "Rename Active Sheet",
+            category: "Sheets",
+            shortcut: None,
+        },
+        CommandSpec {
+            id: "sheet.delete",
+            title: "Delete Active Sheet",
+            category: "Sheets",
+            shortcut: None,
+        },
+        CommandSpec {
             id: "file.export_vsdx",
             title: "Export Visio (.vsdx)",
             category: "Export",
@@ -87,6 +105,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
         CommandSpec {
             id: "file.export_pdf",
             title: "Export PDF Document (.pdf)",
+            category: "Export",
+            shortcut: None,
+        },
+        CommandSpec {
+            id: "file.export_svg",
+            title: "Export SVG Vector (.svg)",
             category: "Export",
             shortcut: None,
         },
@@ -161,6 +185,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: Some(mod_key!("3")),
         },
         CommandSpec {
+            id: "design.add_lane",
+            title: "Add Swimlane",
+            category: "Design",
+            shortcut: None,
+        },
+        CommandSpec {
             id: "design.renumber",
             title: "Number Shapes in Flow Order",
             category: "Design",
@@ -215,6 +245,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: Some(mod_key!("0")),
         },
         CommandSpec {
+            id: "view.zoom_reset",
+            title: "Reset Zoom (100%)",
+            category: "View",
+            shortcut: None,
+        },
+        CommandSpec {
             id: "view.grid",
             title: "Toggle Alignment Guides",
             category: "View",
@@ -259,9 +295,13 @@ impl FlowchartEditor {
             "file.save" => self.action_save(&SaveFlow, window, cx),
             "file.save_as" => self.action_save_as(&SaveFlowAs, window, cx),
             "sheet.add" => self.add_sheet(window, cx),
+            "sheet.duplicate" => self.duplicate_sheet(self.active_sheet, window, cx),
+            "sheet.rename" => self.begin_inline_sheet_rename(self.active_sheet, window, cx),
+            "sheet.delete" => self.delete_sheet(self.active_sheet, window, cx),
             "file.export_vsdx" => self.action_export_vsdx(&ExportVsdx, window, cx),
             "file.export_drawio" => self.action_export_drawio(&ExportDrawio, window, cx),
             "file.export_pdf" => self.action_export_pdf(&ExportPdf, window, cx),
+            "file.export_svg" => self.action_export_svg(&ExportSvg, window, cx),
             "file.export_png" => self.action_export_png(&ExportPng, window, cx),
             "edit.undo" => self.action_undo(&Undo, window, cx),
             "edit.redo" => self.action_redo(&Redo, window, cx),
@@ -273,6 +313,18 @@ impl FlowchartEditor {
             "edit.delete" => self.action_delete(&DeleteSelected, window, cx),
             "edit.inline" => self.action_edit_selected(&EditSelectedStep, window, cx),
             "edit.connect" => self.action_start_connect(&StartConnectMode, window, cx),
+            "design.add_lane" => {
+                let idx = self.flow().lanes.len();
+                let label = format!("Function {}", idx + 1);
+                let (next, new_lane_id) = insert_lane_at(self.flow(), idx, &label);
+                if self.history_mut().push(next) {
+                    self.selection.clear();
+                    self.selected_lane = Some(new_lane_id.clone());
+                    self.reconcile_after_flow_change(Some(window), cx);
+                    self.sync_inspector_inputs(window, cx);
+                    self.begin_inline_lane_edit(&new_lane_id, window, cx);
+                }
+            }
             "design.renumber" => self.action_renumber(&RenumberSteps, window, cx),
             "design.compact" => self.action_compact_grid(&CompactGrid, window, cx),
             "design.replace_logo" => self.action_replace_logo(cx),
@@ -285,6 +337,16 @@ impl FlowchartEditor {
             "view.zoom_in" => self.action_zoom_in(&ZoomIn, window, cx),
             "view.zoom_out" => self.action_zoom_out(&ZoomOut, window, cx),
             "view.zoom_fit" => self.action_zoom_fit(&ZoomFit, window, cx),
+            "view.zoom_reset" => {
+                let center = Point::new(
+                    f64::from(self.canvas_bounds.size.width) / 2.0,
+                    f64::from(self.canvas_bounds.size.height) / 2.0,
+                );
+                if self.camera.zoom > 0.0 {
+                    self.camera.zoom_at(center, 1.0 / self.camera.zoom);
+                }
+                cx.notify();
+            }
             "view.grid" => {
                 self.update_chrome(|chrome| chrome.show_grid = !chrome.show_grid);
                 cx.notify();
@@ -524,11 +586,8 @@ impl FlowchartEditor {
             .collect()
     }
 
-    pub(super) fn has_clipboard(&self) -> bool {
-        self.slots
-            .get(&CLIPBOARD_SLOT)
-            .and_then(Option::as_ref)
-            .is_some_and(|c| !c.is_empty())
+    pub(super) fn has_clipboard(&self, cx: &Context<Self>) -> bool {
+        self.read_clipboard_any(cx).is_some()
     }
 
     // --- Page view helpers ---

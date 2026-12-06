@@ -58,23 +58,29 @@ try {
     }
 
     & (Join-Path $PSScriptRoot "package-windows.ps1") -BinaryPath $BinaryPath -OutDir $OutDir -Arch x64
+    $BuiltSetup = Get-ChildItem -LiteralPath $OutDir -Filter "Simpul-*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $BuiltExe = Get-ChildItem -LiteralPath $OutDir -Filter "simpul-*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $BuiltExe) {
-        throw "Packaged simpul-*.exe not found in $OutDir"
+    if (-not $BuiltExe -and -not $BuiltSetup) {
+        throw "Packaged Windows executables not found in $OutDir"
     }
 
-    Write-Host "Built: $($BuiltExe.FullName)"
+    $Deliverables = @($BuiltSetup, $BuiltExe) | Where-Object { $null -ne $_ }
+    foreach ($Artifact in $Deliverables) {
+        Write-Host "Built: $($Artifact.FullName)"
+    }
     if ($CopyToDownloads) {
         $Downloads = Join-Path $env:USERPROFILE "Downloads"
         New-Item -ItemType Directory -Path $Downloads -Force | Out-Null
-        $Dest = Join-Path $Downloads $BuiltExe.Name
-        Copy-Item -LiteralPath $BuiltExe.FullName -Destination $Dest -Force
-        $SrcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $BuiltExe.FullName).Hash.ToLowerInvariant()
-        $DstHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Dest).Hash.ToLowerInvariant()
-        if ($SrcHash -ne $DstHash) {
-            throw "SHA-256 mismatch after copy ($SrcHash != $DstHash)"
+        foreach ($Artifact in $Deliverables) {
+            $Dest = Join-Path $Downloads $Artifact.Name
+            Copy-Item -LiteralPath $Artifact.FullName -Destination $Dest -Force
+            $SrcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Artifact.FullName).Hash.ToLowerInvariant()
+            $DstHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Dest).Hash.ToLowerInvariant()
+            if ($SrcHash -ne $DstHash) {
+                throw "SHA-256 mismatch after copy ($SrcHash != $DstHash)"
+            }
+            Write-Host "Copied to: $Dest (SHA-256: $DstHash)"
         }
-        Write-Host "Copied to: $Dest (SHA-256: $DstHash)"
     }
 }
 finally {

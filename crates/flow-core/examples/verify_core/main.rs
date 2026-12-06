@@ -3,10 +3,12 @@
 
 mod artifacts;
 mod conformance;
+mod conformance_multilane;
 mod perf_budget;
 mod prop_export;
 mod prop_features;
 mod prop_layout;
+mod prop_regressions;
 mod prop_span;
 mod properties;
 mod soak;
@@ -494,6 +496,7 @@ fn verify_edits_and_history() -> Result<(), String> {
                 document_style: DocumentStyle::Single,
                 explicit_col: None,
                 explicit_track: None,
+                explicit_end_track: None,
                 style: TextStyle::default(),
             },
             RawPlacedStep {
@@ -509,6 +512,7 @@ fn verify_edits_and_history() -> Result<(), String> {
                 document_style: DocumentStyle::Single,
                 explicit_col: None,
                 explicit_track: None,
+                explicit_end_track: None,
                 style: TextStyle::default(),
             },
             RawPlacedStep {
@@ -524,6 +528,7 @@ fn verify_edits_and_history() -> Result<(), String> {
                 document_style: DocumentStyle::Single,
                 explicit_col: None,
                 explicit_track: None,
+                explicit_end_track: None,
                 style: TextStyle::default(),
             },
         ],

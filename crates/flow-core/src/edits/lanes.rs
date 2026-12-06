@@ -3,17 +3,31 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{new_id, normalize_spans_for_lanes, reconcile_line_vias, remove_items};
+use super::{
+    lane_max_tracks, new_id, normalize_spans_for_lanes, reconcile_line_vias, remove_items,
+};
 use crate::model::{Flow, Lane, LayoutSpacing, Step, TextStyle};
 use crate::template::SOP_TEMPLATE;
 
 /// Compact empty tracks inside every swimlane and return the per-lane `old_track -> new_track` map.
 fn compact_lane_tracks_inner(steps: &mut [Step]) -> HashMap<String, HashMap<u16, u16>> {
     let mut tracks_by_lane: HashMap<String, Vec<u16>> = HashMap::new();
+    let mut mark = |lane: &str, track: u16| {
+        let entry = tracks_by_lane.entry(lane.to_owned()).or_default();
+        if !entry.contains(&track) {
+            entry.push(track);
+        }
+    };
     for step in steps.iter() {
-        let entry = tracks_by_lane.entry(step.lane.clone()).or_default();
-        if !entry.contains(&step.track) {
-            entry.push(step.track);
+        if let Some(ref end_lane) = step.end_lane {
+            mark(&step.lane, step.track);
+            for t in 0..=step.effective_end_track() {
+                mark(end_lane, t);
+            }
+        } else {
+            for t in step.track..=step.effective_end_track() {
+                mark(&step.lane, t);
+            }
         }
     }
     let mut remaps: HashMap<String, HashMap<u16, u16>> = HashMap::new();
@@ -33,6 +47,17 @@ fn compact_lane_tracks_inner(steps: &mut [Step]) -> HashMap<String, HashMap<u16,
             .copied()
         {
             step.track = new_track;
+        }
+        if let Some(old_end_t) = step.end_track {
+            let end_lane = step.effective_end_lane();
+            if let Some(new_end_t) = remaps
+                .get(end_lane)
+                .and_then(|map| map.get(&old_end_t))
+                .copied()
+            {
+                step.end_track =
+                    Step::normalize_end_track(step.end_lane.is_some(), step.track, Some(new_end_t));
+            }
         }
     }
     remaps
@@ -54,13 +79,7 @@ pub(crate) fn compact_lane_tracks_with_spacing(steps: &mut [Step], spacing: &mut
 /// index within `0..=max_track` for that lane (`0` for empty lanes).
 pub(crate) fn prune_spacing_for_flow(lanes: &[Lane], steps: &[Step], spacing: &mut LayoutSpacing) {
     let valid_lanes: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
-    let mut max_tracks: HashMap<&str, u16> = HashMap::new();
-    for step in steps {
-        let entry = max_tracks.entry(step.lane.as_str()).or_insert(0);
-        if step.track > *entry {
-            *entry = step.track;
-        }
-    }
+    let max_tracks = lane_max_tracks(lanes, steps);
     spacing.prune_row_gaps(&valid_lanes, &max_tracks);
 }
 
@@ -78,11 +97,23 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
     }
     let fallback = lanes.first().map_or_default(|l| l.id.clone());
 
+    // Reserve every (lane, track, col) occupied by steps whose owning lane survives.
     let mut occupied: HashSet<(String, u16, u16)> = HashSet::with_capacity(flow.steps.len());
-    // First reserve all steps whose lanes remain present.
     for step in &flow.steps {
-        if known.contains(step.lane.as_str()) {
+        if !known.contains(step.lane.as_str()) {
+            continue;
+        }
+        if let Some(ref end_lane) = step.end_lane {
             occupied.insert((step.lane.clone(), step.track, step.col));
+            if known.contains(end_lane.as_str()) {
+                for t in 0..=step.effective_end_track() {
+                    occupied.insert((end_lane.clone(), t, step.col));
+                }
+            }
+        } else {
+            for t in step.track..=step.effective_end_track() {
+                occupied.insert((step.lane.clone(), t, step.col));
+            }
         }
     }
 
@@ -99,6 +130,7 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
                 .filter(|id| known.contains(id))
                 .collect();
             if let (Some(&first), Some(&last)) = (surviving.first(), surviving.last()) {
+                let end_kept = step.end_lane.as_deref() == Some(last);
                 if first != next_step.lane {
                     first.clone_into(&mut next_step.lane);
                     let mut track = 0u16;
@@ -112,9 +144,28 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
                     occupied.insert((next_step.lane.clone(), track, next_step.col));
                 }
                 next_step.end_lane = (last != first).then(|| last.to_owned());
+                next_step.end_track = if end_kept {
+                    Step::normalize_end_track(
+                        next_step.end_lane.is_some(),
+                        next_step.track,
+                        step.end_track,
+                    )
+                } else {
+                    None
+                };
+                if next_step.end_lane.is_none() {
+                    for t in next_step.track..=next_step.effective_end_track() {
+                        occupied.insert((next_step.lane.clone(), t, next_step.col));
+                    }
+                } else if let Some(ref end_l) = next_step.end_lane {
+                    for t in 0..=next_step.effective_end_track() {
+                        occupied.insert((end_l.clone(), t, next_step.col));
+                    }
+                }
             } else {
                 next_step.lane.clone_from(&fallback);
                 next_step.end_lane = None;
+                next_step.end_track = None;
                 let mut track = next_step.track;
                 while occupied.contains(&(fallback.clone(), track, next_step.col)) {
                     let Some(next_track) = track.checked_add(1) else {
@@ -128,6 +179,7 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
         } else if !known.contains(step.lane.as_str()) {
             next_step.lane.clone_from(&fallback);
             next_step.end_lane = None;
+            next_step.end_track = None;
             let mut track = next_step.track;
             while occupied.contains(&(fallback.clone(), track, next_step.col)) {
                 let Some(next_track) = track.checked_add(1) else {
@@ -144,8 +196,9 @@ pub fn set_lanes(flow: &Flow, lanes: Vec<Lane>) -> Flow {
     let mut spacing = flow.spacing.clone();
     let kept_lane_ids: HashSet<&str> = lanes.iter().map(|l| l.id.as_str()).collect();
     spacing.prune_lanes(&kept_lane_ids);
-    compact_lane_tracks_with_spacing(&mut steps, &mut spacing);
     normalize_spans_for_lanes(&lanes, &mut steps);
+    compact_lane_tracks_with_spacing(&mut steps, &mut spacing);
+    prune_spacing_for_flow(&lanes, &steps, &mut spacing);
 
     let mut out = Flow {
         id: flow.id.clone(),

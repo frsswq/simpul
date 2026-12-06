@@ -175,7 +175,6 @@ pub(crate) fn lane_header_svg_spec(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_frame(
     viewport: Bounds<Pixels>,
     camera: Camera,
@@ -529,7 +528,6 @@ pub(super) fn paint_swimlane_overlays(
 
 /// Render a lane name reading bottom-to-top using a zoom-invariant canonical inline SVG rotated
 /// -90 degrees and scaled via `TransformationMatrix` so zooming never leaks new GPU atlas tiles.
-#[allow(clippy::too_many_arguments)]
 fn paint_vertical_lane_header(
     header_bounds: Bounds<Pixels>,
     header_world: Rect,

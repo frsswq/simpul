@@ -61,20 +61,19 @@ pub(crate) const ACCENT_FOREGROUND: u32 = 0x1D427A;
 pub(crate) const ACCENT_BORDER: u32 = 0x9BC3E8;
 
 /// Subdued bands, group captions, ruler labels, and secondary metadata (`--muted`).
-#[allow(dead_code)]
-pub(crate) const MUTED: u32 = 0xF3F2F1;
 pub(crate) const MUTED_FOREGROUND: u32 = 0x605E5C;
 pub(crate) const DISABLED_FOREGROUND: u32 = 0xA19F9D;
 
 /// Subtle hover wash on interactive ghost surfaces.
 pub(crate) const HOVER: u32 = 0xEBE9E7;
 
-/// Structural hairlines, separators, and focus ring (`--border` / `--input` / `--ring`).
+/// Structural hairlines, separators, and focus ring (`--border` / `--ring`).
 pub(crate) const BORDER: u32 = 0xD2D0CE;
 pub(crate) const BORDER_SUBTLE: u32 = 0xE4E2E0;
-#[allow(dead_code)]
-pub(crate) const INPUT_BORDER: u32 = 0xC8C6C4;
 pub(crate) const RING: u32 = 0x2B579A;
+
+/// Translucent modal scrim backdrop (`rgba`).
+pub(crate) const OVERLAY_BACKDROP: u32 = 0x0F17_2A33;
 
 /// Destructive / error accent (`--destructive`).
 pub(crate) const DESTRUCTIVE: u32 = 0xC42B1C;
@@ -96,13 +95,9 @@ pub(crate) const LANE_INSERT: u32 = 0xD83B01;
 
 /// Root corner radius (`--radius`). All control and container radii derive from this value.
 pub(crate) const RADIUS_BASE: f32 = 6.0;
-#[allow(dead_code)]
-pub(crate) const RADIUS_NONE: f32 = 0.0;
 pub(crate) const RADIUS_XS: f32 = RADIUS_BASE * 0.5; // 3 px: small ribbon buttons, stencil rows, status icons
 pub(crate) const RADIUS_SM: f32 = RADIUS_BASE * 0.67; // 4 px: QAT buttons, header pills, large ribbon buttons
 pub(crate) const RADIUS_MD: f32 = RADIUS_BASE; // 6 px: ribbon command card, floating overlays
-#[allow(dead_code)]
-pub(crate) const RADIUS_LG: f32 = RADIUS_BASE * 1.33; // 8 px: modal/popover containers
 
 // ============================================================================
 // 3. 4 px Spacing Rhythm Ladder (shadcn / Tailwind spacing scale)

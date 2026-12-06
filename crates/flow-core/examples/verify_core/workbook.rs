@@ -55,10 +55,28 @@ fn verify_header_wrap_and_logo_scale() -> Result<(), String> {
         ),
     )?;
     check(
-        layout.frame.logo.width > tpl.frame.lane_header_width + 1.0,
+        (layout.frame.logo.width - tpl.frame.lane_header_width).abs() < 0.01,
         format!(
-            "enlarged 140% logo did not widen logo box: got {}, base {}",
+            "enlarged 140% logo broke vertical alignment with lane header: logo {}, lane header {}",
             layout.frame.logo.width, tpl.frame.lane_header_width
+        ),
+    )?;
+    let base_mark = flow_core::logo_fit_rect_scaled(
+        flow_core::Rect::new(0.0, 0.0, tpl.frame.logo_width, tpl.frame.title_height),
+        100.0,
+        100.0,
+        1.0,
+    );
+    let big_mark = flow_core::logo_fit_rect_scaled(layout.frame.logo, 100.0, 100.0, 1.4);
+    check(
+        big_mark.width > base_mark.width + 4.0
+            && big_mark.x >= layout.frame.logo.x
+            && big_mark.right() <= layout.frame.logo.right()
+            && big_mark.y >= layout.frame.logo.y
+            && big_mark.bottom() <= layout.frame.logo.bottom(),
+        format!(
+            "140% logo mark {big_mark:?} must grow cleanly inside {:?}",
+            layout.frame.logo
         ),
     )?;
 

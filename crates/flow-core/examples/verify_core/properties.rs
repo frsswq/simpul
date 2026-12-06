@@ -12,7 +12,7 @@ use flow_core::{
     update_step_number, update_step_text,
 };
 
-use crate::{check, prop_export, prop_features, prop_layout};
+use crate::{check, prop_export, prop_features, prop_layout, prop_regressions};
 
 /// Deterministic `SplitMix64` PRNG for reproducible property generation without extra dependencies.
 pub(crate) struct Rng {
@@ -139,10 +139,12 @@ pub(crate) fn gen_valid_flow(rng: &mut Rng, max_lanes: usize, max_steps: usize) 
                 End {
                     step: from_id,
                     side: from_side,
+                    anchor: None,
                 },
                 End {
                     step: to_id,
                     side: to_side,
+                    anchor: None,
                 },
             );
             flow = next;
@@ -377,6 +379,7 @@ fn prop_load_and_quantize_boundary(rng: &mut Rng) -> Result<(), String> {
                     document_style: DocumentStyle::Multiple,
                     explicit_col: Some(col),
                     explicit_track: Some(track_gap),
+                    explicit_end_track: None,
                     style: TextStyle::default(),
                 },
                 RawPlacedStep {
@@ -392,6 +395,7 @@ fn prop_load_and_quantize_boundary(rng: &mut Rng) -> Result<(), String> {
                     document_style: DocumentStyle::Multiple,
                     explicit_col: Some(col),
                     explicit_track: Some(track_gap),
+                    explicit_end_track: None,
                     style: TextStyle::default(),
                 },
             ],
@@ -605,5 +609,6 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_features::prop_draft_library_persistence()?;
     prop_features::prop_custom_logo_roundtrip()?;
     prop_features::prop_page_breaks_atomic_and_zip_limits()?;
+    prop_regressions::run_regression_properties(&mut rng)?;
     Ok(())
 }

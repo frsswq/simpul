@@ -80,14 +80,17 @@ def parse_px(raw: str | None) -> float:
 
 
 def collect_expected_cells(drawio_path: Path) -> tuple[set[str], list[str], float, float]:
-    """Read expected cell IDs, text values, and outer bounds from source .drawio XML."""
+    """Read expected cell IDs, text values, and outer bounds from page 0 of source .drawio XML."""
     root = ET.parse(drawio_path).getroot()
+    scope = root.find("diagram")
+    if scope is None:
+        scope = root
     expected_ids: set[str] = set()
     expected_texts: list[str] = []
     max_x = 0.0
     max_y = 0.0
 
-    for obj in root.iter("object"):
+    for obj in scope.iter("object"):
         oid = obj.attrib.get("id", "")
         if oid:
             expected_ids.add(oid)
@@ -105,7 +108,7 @@ def collect_expected_cells(drawio_path: Path) -> tuple[set[str], list[str], floa
                 max_x = max(max_x, x + w)
                 max_y = max(max_y, y + h)
 
-    for cell in root.iter("mxCell"):
+    for cell in scope.iter("mxCell"):
         cid = cell.attrib.get("id", "")
         if not cid or cid in ("0", "1"):
             continue

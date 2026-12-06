@@ -102,7 +102,6 @@ pub(super) fn paint_alignment_guides(
 }
 
 /// Paint the live spatial drop target while dragging an existing step or a stencil shape.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_drop_target_preview(
     viewport: Bounds<Pixels>,
     camera: Camera,
@@ -438,7 +437,6 @@ pub(crate) enum GapIndicator {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_vertical_gap_band(
     viewport: Bounds<Pixels>,
     camera: Camera,

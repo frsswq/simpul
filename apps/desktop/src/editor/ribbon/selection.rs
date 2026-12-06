@@ -1,8 +1,9 @@
 //! Contextual formatting controls for the selected shape, connector, or multi-selection.
 
 use flow_core::{
-    Side, StepKind, expand_step_lane_span, has_manual_routing, reset_line_routing, set_label,
-    shows_number, toggle_step_number, update_step_kind, update_steps_kind,
+    Side, StepKind, expand_step_row_span, has_manual_routing, ordered_flow_rows,
+    reset_line_routing, set_label, shows_number, toggle_step_number, update_step_kind,
+    update_steps_kind,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -168,11 +169,19 @@ impl FlowchartEditor {
                         Tooltip::new("Edit Document Callout & Single/Multiple Style")
                             .build(window, cx)
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.update_chrome(|chrome| {
-                            chrome.toolbar_menu.toggle(ToolbarMenu::DocumentCallout);
-                        });
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let opening = this.toolbar_menu() != ToolbarMenu::DocumentCallout;
+                        if opening {
+                            this.update_chrome(|chrome| {
+                                chrome.toolbar_menu = ToolbarMenu::DocumentCallout;
+                            });
+                            this.step_doc_input.update(cx, |state, cx| {
+                                state.focus(window, cx);
+                            });
+                            cx.notify();
+                        } else {
+                            this.close_ribbon_menu(window, cx);
+                        }
                     }))
                     .child(svg_icon(
                         ICON_DOCUMENT,
@@ -208,12 +217,18 @@ impl FlowchartEditor {
             );
 
             let flow = self.flow();
-            if flow.lanes.len() >= 2
-                && let Some((start_idx, end_idx)) = step.spanned_lane_range(&flow.lanes)
+            let rows = ordered_flow_rows(flow);
+            if rows.len() >= 2
+                && let Some(start_pos) = rows
+                    .iter()
+                    .position(|(l, t)| l == &step.lane && *t == step.track)
+                && let Some(end_pos) = rows.iter().position(|(l, t)| {
+                    l == step.effective_end_lane() && *t == step.effective_end_track()
+                })
             {
-                let span_count = end_idx - start_idx + 1;
+                let span_count = end_pos.saturating_sub(start_pos) + 1;
                 let can_shrink = span_count > 1;
-                let can_expand = end_idx + 1 < flow.lanes.len();
+                let can_expand = end_pos + 1 < rows.len();
                 let sid_minus = step_id.clone();
                 let sid_plus = step_id;
                 row = row.child(toolbar_divider()).child(
@@ -234,12 +249,12 @@ impl FlowchartEditor {
                                 .items_center()
                                 .justify_center()
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Shrink Swimlane Span").build(window, cx)
+                                    Tooltip::new("Shrink Vertical Row Span").build(window, cx)
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if can_shrink {
                                         this.apply_edit_and_sync(
-                                            |f| expand_step_lane_span(f, &sid_minus, -1),
+                                            |f| expand_step_row_span(f, &sid_minus, -1),
                                             window,
                                             cx,
                                         );
@@ -271,9 +286,9 @@ impl FlowchartEditor {
                                     MUTED_FOREGROUND
                                 }))
                                 .child(if span_count == 1 {
-                                    "1 lane".to_owned()
+                                    "1 row".to_owned()
                                 } else {
-                                    format!("{span_count} lanes")
+                                    format!("{span_count} rows")
                                 }),
                         )
                         .child(
@@ -290,13 +305,13 @@ impl FlowchartEditor {
                                 .items_center()
                                 .justify_center()
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Extend Across Next Swimlane").build(window, cx)
+                                    Tooltip::new("Extend Down 1 Grid Row").build(window, cx)
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if can_expand {
                                         let before = this.flow().clone();
                                         this.apply_edit_and_sync(
-                                            |f| expand_step_lane_span(f, &sid_plus, 1),
+                                            |f| expand_step_row_span(f, &sid_plus, 1),
                                             window,
                                             cx,
                                         );

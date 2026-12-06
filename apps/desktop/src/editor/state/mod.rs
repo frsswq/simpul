@@ -6,6 +6,7 @@
 
 mod draft_machine;
 mod io_machine;
+mod ui_layout;
 mod verify;
 
 use std::collections::HashSet;
@@ -20,6 +21,10 @@ pub(super) use self::io_machine::{
     DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, HeaderSelection,
     HorizontalGap, HoveredGap, OpenEffect, OpenEvent, OpenFileState, PageViewMode, SaveEffect,
     SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
+};
+pub(super) use self::ui_layout::{
+    ContextMenuVertical, compute_context_menu_placement, compute_inline_editor_dimensions,
+    compute_inline_editor_font_size, should_show_sheet_tab_tooltips,
 };
 pub use self::verify::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::canvas_geom::GridDropTarget;
@@ -68,6 +73,7 @@ pub(super) enum EditorMode {
     ConnectingLine {
         from_step: String,
         from_side: Option<Side>,
+        from_anchor: Option<u16>,
         cursor_world: Point,
     },
     /// Keyboard-initiated connect mode (`C`): click any target step to glue a connector.
@@ -134,12 +140,14 @@ pub(super) enum EditorMode {
         is_lane_bottom: bool,
         moved: bool,
     },
-    /// Dragging a step's top or bottom vertical span grip to stretch/shrink across contiguous lanes.
+    /// Dragging a step's top or bottom vertical span grip to stretch/shrink across contiguous rows.
     ResizingStepSpan {
         step_id: String,
         dragging_bottom: bool,
         start_lane: String,
-        end_lane: Option<String>,
+        start_track: u16,
+        end_lane: String,
+        end_track: u16,
         moved: bool,
     },
     DraggingMinimap,
@@ -267,9 +275,7 @@ impl EditorMode {
             } => {
                 valid_steps.contains(step_id.as_str())
                     && valid_lanes.contains(start_lane.as_str())
-                    && end_lane
-                        .as_deref()
-                        .is_none_or(|el| valid_lanes.contains(el))
+                    && valid_lanes.contains(end_lane.as_str())
             }
             Self::DraggingPaletteShape { target, .. } => {
                 if target
@@ -542,9 +548,7 @@ pub(super) fn check_editor_invariants(
         } => {
             if !valid_steps.contains(step_id.as_str())
                 || !valid_lanes.contains(start_lane.as_str())
-                || end_lane
-                    .as_deref()
-                    .is_some_and(|el| !valid_lanes.contains(el))
+                || !valid_lanes.contains(end_lane.as_str())
             {
                 return Err(format!(
                     "ModeTargetExistsInFlow violated: resized step span \"{step_id}\" references missing step or lane"

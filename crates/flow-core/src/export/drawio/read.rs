@@ -10,7 +10,8 @@ use std::sync::Arc;
 use crate::logo::decode_logo_png_base64;
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line,
-    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, Rect, Side, StepKind, TextStyle, Waypoint,
+    MAX_ANCHOR_PERMILLE, MAX_LOGO_SCALE_PCT, MIN_ANCHOR_PERMILLE, MIN_LOGO_SCALE_PCT, Point, Rect,
+    Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
@@ -245,7 +246,12 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     // Only treat an enclosing swimlane as a pool container when it genuinely wraps multiple
     // child swimlanes and spans their combined height; accidental nesting of sibling lanes
     // inside a single real lane must keep all lanes intact.
-    let mut pool_ids: HashSet<&str> = HashSet::new();
+    let mut pool_ids: HashSet<&str> = diagram
+        .cells
+        .iter()
+        .filter(|c| cell_role(c) == Some("pool"))
+        .map(|c| c.id.as_str())
+        .collect();
     for (parent_id, children) in &child_lanes_by_parent {
         if children.len() < 2 {
             continue;
@@ -609,6 +615,10 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             .style
             .get("simpulTrack")
             .and_then(|v| v.parse::<u16>().ok());
+        let explicit_end_track = cell
+            .style
+            .get("simpulEndTrack")
+            .and_then(|v| v.parse::<u16>().ok());
 
         step_cell_to_id.insert(cell.id.as_str(), step_id.clone());
         raw_steps.push(RawPlacedStep {
@@ -624,6 +634,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             document_style,
             explicit_col,
             explicit_track,
+            explicit_end_track,
             style: parse_drawio_text_style(&cell.style),
         });
     }
@@ -657,6 +668,16 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             .style
             .get("simpulToSide")
             .and_then(|s| Side::parse_str(s));
+        let from_anchor = cell
+            .style
+            .get("simpulFromAnchor")
+            .and_then(|s| s.parse::<u16>().ok())
+            .map(|a| a.clamp(MIN_ANCHOR_PERMILLE, MAX_ANCHOR_PERMILLE));
+        let to_anchor = cell
+            .style
+            .get("simpulToAnchor")
+            .and_then(|s| s.parse::<u16>().ok())
+            .map(|a| a.clamp(MIN_ANCHOR_PERMILLE, MAX_ANCHOR_PERMILLE));
 
         let base_id = cell
             .id
@@ -675,10 +696,12 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             from: End {
                 step: from_id.clone(),
                 side: from_side,
+                anchor: from_anchor,
             },
             to: End {
                 step: to_id.clone(),
                 side: to_side,
+                anchor: to_anchor,
             },
             label,
             via,

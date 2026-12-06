@@ -239,7 +239,9 @@ pub fn compute_header_metrics(
     let template = &SOP_TEMPLATE;
     let spec = template.frame;
     let logo_scale = flow.effective_logo_scale();
-    let logo_width = (spec.logo_width * logo_scale.max(1.0)).round();
+    // Keep the logo box width locked to the swimlane header column so the vertical divider line
+    // between Logo/Title and Swimlane Header/Body always stays flush at every logo scale.
+    let logo_width = spec.logo_width;
     let code_width = spec.code_width;
 
     let title = flow
@@ -294,20 +296,25 @@ pub fn compute_header_metrics(
     }
 }
 
-/// Fit any aspect-ratio logo centered inside `box_rect` scaled by `scale` (`1.0` = default 12 px margin).
+/// Fit any aspect-ratio logo centered inside `box_rect` scaled by `scale` (`0.4..=1.6`).
 ///
-/// For `scale <= 1.0`, scales down inside `box_rect` around its center.
-/// For `scale > 1.0`, `box_rect` has already been enlarged proportionally by `compute_header_metrics`,
-/// so fitting to `box_rect` enlarges the mark cleanly without clipping.
+/// The logo box width stays flush with `lane_header_width` while `title_height` grows for
+/// `scale > 1.0`. The logo scales linearly from its `100%` baseline size and is always clamped
+/// cleanly inside `box_rect` with at least `4 px` padding so it never crosses the vertical border.
 pub fn logo_fit_rect_scaled(box_rect: Rect, width: f64, height: f64, scale: f64) -> Rect {
-    let margin = 12.0;
+    let base_margin = 12.0;
+    let min_margin = 4.0;
     let safe_w = width.max(1.0);
     let safe_h = height.max(1.0);
-    let fit_scale = ((box_rect.width - 2.0 * margin) / safe_w)
-        .min((box_rect.height - 2.0 * margin) / safe_h)
+    let clamped_scale = scale.clamp(0.4, 1.6);
+    let base_h = (box_rect.height / clamped_scale.max(1.0)).max(24.0);
+    let base_fit = ((box_rect.width - 2.0 * base_margin).max(1.0) / safe_w)
+        .min((base_h - 2.0 * base_margin).max(1.0) / safe_h)
         .max(0.0);
-    let shrink = scale.clamp(0.4, 1.0);
-    let final_scale = fit_scale * shrink;
+    let max_fit = ((box_rect.width - 2.0 * min_margin).max(1.0) / safe_w)
+        .min((box_rect.height - 2.0 * min_margin).max(1.0) / safe_h)
+        .max(0.0);
+    let final_scale = (base_fit * clamped_scale).min(max_fit);
     let w = safe_w * final_scale;
     let h = safe_h * final_scale;
     Rect::new(

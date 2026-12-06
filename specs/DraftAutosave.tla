@@ -91,7 +91,7 @@ WriteFinishes(pair) ==
               UNCHANGED <<state, activeToken, activeGen, nextToken, pendingTimers, staleWriteFinished>>
        /\ UNCHANGED <<docGen, staleWriteStarted>>
 
-\* Explicit cancel (New / Open / OpenDraft / synchronous flush on close)
+\* Explicit cancel (New / Open / synchronous flush on close)
 CancelAutosave ==
     /\ state /= "idle"
     /\ docGen' = docGen + 1

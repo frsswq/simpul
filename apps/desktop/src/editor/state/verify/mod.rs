@@ -219,7 +219,9 @@ fn prop_reconcile_editor_invariants(rng: &mut Rng) -> Result<(), String> {
                 step_id: s1.clone(),
                 dragging_bottom: true,
                 start_lane: l0.clone(),
-                end_lane: Some(l1.clone()),
+                start_track: 0,
+                end_lane: l1.clone(),
+                end_track: 0,
                 moved: true,
             },
             _ => EditorMode::ReorderingLane {
@@ -616,6 +618,142 @@ fn prop_paint_atlas_and_logo_cache() -> Result<(), String> {
     Ok(())
 }
 
+/// Regression properties for UI anchoring, tooltip suppression, and WYSIWYG inline text editing:
+/// 1. Sheet-tab & bottom-edge context menus anchor right at the click point (`Bottom` edge), never
+///    offset by `-150px`, and always stay inside `[8, win - 8]`.
+/// 2. Sheet-tab hover tooltips are suppressed whenever `ContextMenuState::Open` is active.
+/// 3. Inline editor font sizing matches zoomed canvas text down to `6.0px` (no bump at 66% zoom)
+///    and reserves `Textarea::xsmall()` padding (`+30px` w, `+16px` h) to prevent spurious wrapping.
+fn prop_ui_regressions(rng: &mut Rng) -> Result<(), String> {
+    use super::ui_layout::{
+        ContextMenuVertical, compute_context_menu_placement, compute_inline_editor_dimensions,
+        compute_inline_editor_font_size, should_show_sheet_tab_tooltips,
+    };
+
+    // Tooltip suppression predicate matches open/closed state exactly.
+    check(
+        should_show_sheet_tab_tooltips(None)
+            && should_show_sheet_tab_tooltips(Some(&ContextMenuState::Closed)),
+        "sheet tab tooltips unexpectedly disabled when context menu is closed",
+    )?;
+    let open_sheet = ContextMenuState::Open {
+        screen_pos: Point::new(80.0, 660.0),
+        target: ContextMenuTarget::SheetTab { index: 0 },
+    };
+    check(
+        !should_show_sheet_tab_tooltips(Some(&open_sheet)),
+        "sheet tab tooltips must be suppressed while context menu is open",
+    )?;
+
+    // Context menu anchoring across 300 randomized viewports & clicks.
+    for trial in 0..300 {
+        let win_w = 480.0 + (rng.usize(2000) as f32);
+        let win_h = 360.0 + (rng.usize(1200) as f32);
+        let menu_w = 216.0_f32;
+        let est_h = 80.0 + (rng.usize(360) as f32);
+        let force_upward = rng.bool();
+        let click_x = rng.usize(win_w as usize) as f32;
+        let click_y = if force_upward {
+            // Sheet tab strip sits along the bottom ~48px of the window.
+            win_h - 10.0 - (rng.usize(40) as f32)
+        } else {
+            rng.usize(win_h as usize) as f32
+        };
+
+        let placed = compute_context_menu_placement(
+            click_x,
+            click_y,
+            win_w,
+            win_h,
+            menu_w,
+            est_h,
+            force_upward,
+        );
+        check(
+            placed.left >= 8.0 && placed.left + menu_w <= win_w - 7.9,
+            format!(
+                "trial {trial}: menu X out of bounds: left={} win_w={win_w}",
+                placed.left
+            ),
+        )?;
+        match placed.vertical {
+            ContextMenuVertical::Bottom(bottom_off) => {
+                let bottom_edge_y = win_h - bottom_off;
+                check(
+                    bottom_off >= 8.0 && bottom_edge_y >= 47.9,
+                    format!("trial {trial}: upward menu bottom_off={bottom_off} out of bounds"),
+                )?;
+                if force_upward {
+                    check(
+                        (bottom_edge_y - click_y).abs() <= 8.5,
+                        format!(
+                            "trial {trial}: sheet tab menu drifted from click_y={click_y} (bottom_edge_y={bottom_edge_y})"
+                        ),
+                    )?;
+                }
+            }
+            ContextMenuVertical::Top(top_off) => {
+                check(
+                    !force_upward,
+                    format!("trial {trial}: force_upward menu opened downward!"),
+                )?;
+                check(
+                    top_off >= 8.0 && top_off <= (win_h - est_h - 8.0).max(8.0) + 0.1,
+                    format!("trial {trial}: downward menu top_off={top_off} out of bounds"),
+                )?;
+            }
+        }
+    }
+
+    // Inline editor font size and dimensions across 300 randomized zooms & box sizes.
+    for trial in 0..300 {
+        let base_pt = 8.0 + (rng.usize(28) as f64);
+        let zoom = 0.25 + (rng.usize(275) as f64) / 100.0;
+        let max_pt = 64.0;
+        let fs = compute_inline_editor_font_size(base_pt, zoom, max_pt);
+        let expected = (base_pt * zoom).clamp(6.0, max_pt) as f32;
+        check(
+            fs.is_finite() && (fs - expected).abs() < 1e-4,
+            format!(
+                "trial {trial}: inline font size {fs} != {expected} at base={base_pt} zoom={zoom}"
+            ),
+        )?;
+
+        let line_h = (fs * 1.24).max(11.0);
+        let widest = 4.0 + (rng.usize(500) as f32);
+        let total_h = line_h * (1 + rng.usize(4)) as f32;
+        let max_w = 40.0 + (rng.usize(800) as f32);
+        let max_h = 28.0 + (rng.usize(300) as f32);
+        let (w, h) = compute_inline_editor_dimensions(widest, total_h, line_h, max_w, max_h);
+        check(
+            w >= 32.0
+                && w <= max_w.max(32.0) + 0.01
+                && h >= line_h + 13.9
+                && h <= max_h.max(line_h + 14.0) + 0.01,
+            format!("trial {trial}: inline editor dims ({w}, {h}) out of ({max_w}, {max_h})"),
+        )?;
+        if widest + 30.0 <= max_w {
+            check(
+                w >= widest + 29.9,
+                format!(
+                    "trial {trial}: inline editor width {w} starved Textarea padding for widest={widest}"
+                ),
+            )?;
+        }
+        if total_h + 16.0 <= max_h {
+            check(
+                h >= total_h + 15.9,
+                format!("trial {trial}: inline editor height {h} clipped total_h={total_h}"),
+            )?;
+        }
+    }
+    check(
+        compute_inline_editor_font_size(f64::NAN, 1.0, 64.0) == 12.0,
+        "non-finite inline font size did not fall back safely",
+    )?;
+    Ok(())
+}
+
 /// Run all pure desktop state-machine and camera property checks.
 pub fn verify_desktop_state_machines() -> Result<(), String> {
     verify_desktop_state_machines_with_traces(None)
@@ -634,6 +772,7 @@ pub fn verify_desktop_state_machines_with_traces(traces_dir: Option<&Path>) -> R
     prop_camera_invariants(&mut rng)?;
     prop_popovers_pages_and_commands(&mut rng)?;
     prop_paint_atlas_and_logo_cache()?;
+    prop_ui_regressions(&mut rng)?;
     if let Some(dir) = traces_dir {
         conformance::write_desktop_traces(dir)?;
     }

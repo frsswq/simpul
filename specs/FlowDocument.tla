@@ -27,10 +27,10 @@ LaneRank(l) == IF l = "l1" THEN 1 ELSE 2
 IntervalOverlaps(l1, e1, t1, l2, e2, t2) ==
     LET r1Lo == LaneRank(l1)
         r1Hi == IF e1 = None THEN r1Lo ELSE LaneRank(e1)
-        t1Hi == IF e1 = None THEN t1 ELSE NoPos
+        t1Hi == IF e1 = None THEN t1 ELSE 0
         r2Lo == LaneRank(l2)
         r2Hi == IF e2 = None THEN r2Lo ELSE LaneRank(e2)
-        t2Hi == IF e2 = None THEN t2 ELSE NoPos
+        t2Hi == IF e2 = None THEN t2 ELSE 0
         le1 == (r1Lo < r2Hi) \/ (r1Lo = r2Hi /\ t1 <= t2Hi)
         le2 == (r2Lo < r1Hi) \/ (r2Lo = r1Hi /\ t2 <= t1Hi)
     IN le1 /\ le2
@@ -55,11 +55,16 @@ SlotFree(l, t, c) ==
     SpanFree(l, None, t, c, {})
 
 \* Pure model of edits::compact_lane_tracks: compresses occupied tracks per lane to 0..k-1
-CompactTracks(nextSteps, nextLane, rawTrack) ==
+\* (including track 0 of end_lane occupied by cross-lane steps).
+LaneUsesTrack(nextSteps, nextLane, nextEnd, rawTrack, l, t) ==
+    \E u \in nextSteps :
+        (nextLane[u] = l /\ rawTrack[u] = t) \/ (nextEnd[u] = l /\ t = 0)
+
+CompactTracks(nextSteps, nextLane, nextEnd, rawTrack) ==
     [s \in StepIds |->
         IF s \in nextSteps THEN
             Cardinality({t \in 0..(rawTrack[s] - 1) :
-                \E u \in nextSteps : nextLane[u] = nextLane[s] /\ rawTrack[u] = t})
+                LaneUsesTrack(nextSteps, nextLane, nextEnd, rawTrack, nextLane[s], t)})
         ELSE
             NoPos]
 
@@ -92,7 +97,7 @@ PlaceStep(s, l, t, c) ==
            nextLane == [stepLane EXCEPT ![s] = l]
            nextEnd == [stepEndLane EXCEPT ![s] = None]
            rawTrack == [stepTrack EXCEPT ![s] = t]
-           nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
+           nextTrack == CompactTracks(nextSteps, nextLane, nextEnd, rawTrack)
            nextCol == [stepCol EXCEPT ![s] = c]
        IN
        /\ steps' = nextSteps
@@ -120,7 +125,7 @@ PlaceStepInNewTrack(s, l, t, c) ==
               nextLane == [stepLane EXCEPT ![s] = l]
               nextEnd == [stepEndLane EXCEPT ![s] = None]
               rawTrack == [shiftedTrack EXCEPT ![s] = t]
-              nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
+              nextTrack == CompactTracks(nextSteps, nextLane, nextEnd, rawTrack)
               nextCol == [stepCol EXCEPT ![s] = c]
           IN
           /\ steps' = nextSteps
@@ -138,10 +143,13 @@ SetStepEndLane(s, endL) ==
     /\ stepEndLane[s] /= endL
     /\ (endL /= None => LaneRank(endL) > LaneRank(stepLane[s]))
     /\ SpanFree(stepLane[s], endL, stepTrack[s], stepCol[s], {s})
-    /\ LET nextEnd == [stepEndLane EXCEPT ![s] = endL] IN
+    /\ LET nextEnd == [stepEndLane EXCEPT ![s] = endL]
+           nextTrack == CompactTracks(steps, stepLane, nextEnd, stepTrack)
+       IN
        /\ stepEndLane' = nextEnd
-       /\ lineHasVia' = ReconcileVia(lines, stepLane, nextEnd, stepTrack, stepCol)
-       /\ UNCHANGED <<lanes, steps, stepLane, stepTrack, stepCol, lines, lineFrom, lineTo>>
+       /\ stepTrack' = nextTrack
+       /\ lineHasVia' = ReconcileVia(lines, stepLane, nextEnd, nextTrack, stepCol)
+       /\ UNCHANGED <<lanes, steps, stepLane, stepCol, lines, lineFrom, lineTo>>
 
 \* edits::move_step_to_slot - moves (preserving or clamping span) or swaps two single-lane steps
 MoveOrSwapStep(s, l, t, c) ==
@@ -179,7 +187,7 @@ MoveOrSwapStep(s, l, t, c) ==
                   ELSE
                       LET other == CHOOSE u \in exactSingleOcc : TRUE IN
                       [stepCol EXCEPT ![s] = c, ![other] = stepCol[s]]
-              nextTrack == CompactTracks(steps, nextLane, rawTrack)
+              nextTrack == CompactTracks(steps, nextLane, nextEnd, rawTrack)
           IN
           /\ stepLane' = nextLane
           /\ stepEndLane' = nextEnd
@@ -204,7 +212,7 @@ MoveStepToNewTrack(s, l, t, c) ==
        /\ LET nextLane == [stepLane EXCEPT ![s] = l]
               nextEnd == [stepEndLane EXCEPT ![s] = None]
               rawTrack == [shiftedTrack EXCEPT ![s] = t]
-              nextTrack == CompactTracks(steps, nextLane, rawTrack)
+              nextTrack == CompactTracks(steps, nextLane, nextEnd, rawTrack)
               nextCol == [stepCol EXCEPT ![s] = c]
           IN
           /\ stepLane' = nextLane
@@ -234,7 +242,7 @@ DeleteColumn(c) ==
            keptLines == lines \ goneLines
            nextLane == [s \in StepIds |-> IF s \in goneSteps THEN None ELSE stepLane[s]]
            nextEnd == [s \in StepIds |-> IF s \in goneSteps THEN None ELSE stepEndLane[s]]
-           nextTrack == CompactTracks(nextSteps, nextLane, stepTrack)
+           nextTrack == CompactTracks(nextSteps, nextLane, nextEnd, stepTrack)
            nextCol == [s \in StepIds |->
                IF s \in goneSteps THEN NoPos
                ELSE IF s \in steps /\ stepCol[s] > c THEN stepCol[s] - 1
@@ -296,7 +304,7 @@ RemoveStep(s) ==
            keptLines == lines \ removedLines
            nextLane == [stepLane EXCEPT ![s] = None]
            nextEnd == [stepEndLane EXCEPT ![s] = None]
-           nextTrack == CompactTracks(nextSteps, nextLane, stepTrack)
+           nextTrack == CompactTracks(nextSteps, nextLane, nextEnd, stepTrack)
            nextCol == [stepCol EXCEPT ![s] = NoPos]
        IN
        /\ steps' = nextSteps
@@ -336,7 +344,7 @@ RemoveLane(l) ==
                IF s \in goneSteps THEN NoPos
                ELSE IF s \in steps /\ stepLane[s] = l /\ stepEndLane[s] /= None THEN 0
                ELSE stepTrack[s]]
-           nextTrack == CompactTracks(nextSteps, nextLane, rawTrack)
+           nextTrack == CompactTracks(nextSteps, nextLane, nextEnd, rawTrack)
            nextCol == [s \in StepIds |-> IF s \in goneSteps THEN NoPos ELSE stepCol[s]]
        IN
        /\ lanes' = lanes \ {l}
@@ -410,7 +418,7 @@ NoCrossLaneColumnCollision ==
 CompactLaneTracks ==
     \A s \in steps :
         stepTrack[s] > 0 =>
-            \E u \in steps : stepLane[u] = stepLane[s] /\ stepTrack[u] = stepTrack[s] - 1
+            LaneUsesTrack(steps, stepLane, stepEndLane, stepTrack, stepLane[s], stepTrack[s] - 1)
 
 ValidLineEndpoints ==
     \A e \in lines : lineFrom[e] \in steps /\ lineTo[e] \in steps

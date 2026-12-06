@@ -103,6 +103,7 @@ fn make_step(id: &str, number: &str, text: &str, lane: &str, col: u16) -> Step {
         lane: lane.to_owned(),
         end_lane: None,
         track: 0,
+        end_track: None,
         col,
         document: None,
         document_style: DocumentStyle::Single,
@@ -455,6 +456,7 @@ pub(super) fn record_editor_state_machine(path: &Path) -> Result<(), String> {
     ed.mode = EditorMode::ConnectingLine {
         from_step: "s1".to_owned(),
         from_side: None,
+        from_anchor: None,
         cursor_world: Point::ZERO,
     };
     trace.action(

@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
-    DocumentStyle, Flow, FlowLogo, MAX_LINE_WAYPOINTS, MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT,
+    DocumentStyle, Flow, FlowLogo, MAX_ANCHOR_PERMILLE, MAX_LINE_WAYPOINTS, MAX_LOGO_SCALE_PCT,
+    MIN_ANCHOR_PERMILLE, MIN_LOGO_SCALE_PCT,
 };
 
 impl Flow {
@@ -78,13 +79,13 @@ impl Flow {
                     step.id, step.lane
                 ));
             };
+            if step.is_multi_row() && !step.kind.allows_document() {
+                return Err(format!(
+                    "TerminalNoMultiLane violated: terminal step \"{}\" cannot span multiple rows or lanes",
+                    step.id
+                ));
+            }
             let end_lane_idx = if let Some(ref end_id) = step.end_lane {
-                if !step.kind.allows_document() {
-                    return Err(format!(
-                        "TerminalNoMultiLane violated: terminal step \"{}\" cannot span multiple lanes",
-                        step.id
-                    ));
-                }
                 let Some(&e_idx) = lane_index.get(end_id.as_str()) else {
                     return Err(format!(
                         "ValidEndLane violated: step \"{}\" references missing end_lane \"{end_id}\"",
@@ -97,8 +98,22 @@ impl Flow {
                         step.id, step.lane
                     ));
                 }
+                if step.end_track == Some(0) {
+                    return Err(format!(
+                        "ValidEndTrack violated: step \"{}\" cross-lane end_track must be None instead of Some(0)",
+                        step.id
+                    ));
+                }
                 e_idx
             } else {
+                if let Some(et) = step.end_track
+                    && et <= step.track
+                {
+                    return Err(format!(
+                        "ValidEndTrack violated: step \"{}\" same-lane end_track ({et}) must be strictly greater than track ({})",
+                        step.id, step.track
+                    ));
+                }
                 start_lane_idx
             };
             if !occupied_slots.insert((step.lane.as_str(), step.track, step.col)) {
@@ -107,12 +122,9 @@ impl Flow {
                     step.lane, step.track, step.col
                 ));
             }
+            let end_t = step.effective_end_track();
             let lo = (start_lane_idx, step.track);
-            let hi = if step.end_lane.is_some() {
-                (end_lane_idx, u16::MAX)
-            } else {
-                (start_lane_idx, step.track)
-            };
+            let hi = (end_lane_idx, end_t);
             let entries = col_intervals.entry(step.col).or_default();
             for &(other_id, other_lo, other_hi) in entries.iter() {
                 if lo <= other_hi && other_lo <= hi {
@@ -123,10 +135,21 @@ impl Flow {
                 }
             }
             entries.push((step.id.as_str(), lo, hi));
-            tracks_per_lane
-                .entry(step.lane.as_str())
-                .or_default()
-                .insert(step.track);
+            if let Some(ref end_id) = step.end_lane {
+                tracks_per_lane
+                    .entry(step.lane.as_str())
+                    .or_default()
+                    .insert(step.track);
+                let end_entry = tracks_per_lane.entry(end_id.as_str()).or_default();
+                for t in 0..=end_t {
+                    end_entry.insert(t);
+                }
+            } else {
+                let start_entry = tracks_per_lane.entry(step.lane.as_str()).or_default();
+                for t in step.track..=end_t {
+                    start_entry.insert(t);
+                }
+            }
             if !step.kind.allows_document() {
                 if step.document.is_some() || step.document_style != DocumentStyle::Single {
                     return Err(format!(
@@ -226,6 +249,22 @@ impl Flow {
                 return Err(format!(
                     "NoDuplicateDirectedLines violated: duplicate line \"{}\" -> \"{}\"",
                     line.from.step, line.to.step
+                ));
+            }
+            if let Some(a) = line.from.anchor
+                && !(MIN_ANCHOR_PERMILLE..=MAX_ANCHOR_PERMILLE).contains(&a)
+            {
+                return Err(format!(
+                    "ValidLineAnchor violated: line \"{}\" from.anchor {a} outside {MIN_ANCHOR_PERMILLE}..={MAX_ANCHOR_PERMILLE}",
+                    line.id
+                ));
+            }
+            if let Some(a) = line.to.anchor
+                && !(MIN_ANCHOR_PERMILLE..=MAX_ANCHOR_PERMILLE).contains(&a)
+            {
+                return Err(format!(
+                    "ValidLineAnchor violated: line \"{}\" to.anchor {a} outside {MIN_ANCHOR_PERMILLE}..={MAX_ANCHOR_PERMILLE}",
+                    line.id
                 ));
             }
             if line.via.len() > MAX_LINE_WAYPOINTS {
