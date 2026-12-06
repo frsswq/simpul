@@ -507,6 +507,43 @@ fn prop_popovers_pages_and_commands(rng: &mut Rng) -> Result<(), String> {
         "Logo context menu unexpectedly closed on reconcile",
     )?;
 
+    let mut ctx_pb = ContextMenuState::Open {
+        screen_pos: Point::new(400.0, 120.0),
+        target: ContextMenuTarget::PageBreak { col: 3 },
+    };
+    ctx_pb.reconcile(&valid_lanes, &valid_steps, &valid_lines);
+    check(
+        ctx_pb.is_open(),
+        "PageBreak context menu unexpectedly closed on reconcile",
+    )?;
+
+    let mut pb_mode = EditorMode::DraggingPageBreak {
+        original_col: 6,
+        target_col: 4,
+    };
+    let mut pb_sel = HashSet::new();
+    let mut pb_lane = None;
+    let mut pb_hover = HoverState::Hidden;
+    let pb_flow = new_flow("sop");
+    let pb_cancelled = reconcile_editor_state(
+        &pb_flow,
+        &mut pb_sel,
+        &mut pb_lane,
+        &mut pb_mode,
+        &mut pb_hover,
+    );
+    check(
+        !pb_cancelled
+            && matches!(
+                pb_mode,
+                EditorMode::DraggingPageBreak {
+                    original_col: 6,
+                    target_col: 4
+                }
+            ),
+        "DraggingPageBreak mode unexpectedly cancelled during reconcile",
+    )?;
+
     let header_flow = new_flow("sop");
     let mut header_sel = HashSet::new();
     let mut header_lane = None;

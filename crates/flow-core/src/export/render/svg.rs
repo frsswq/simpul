@@ -3,13 +3,14 @@
 use std::fmt::Write as _;
 
 use crate::geometry::{
-    ComputedLayout, document_box_rect, document_stack_back_rect, end_point_rect, layout_flow,
-    line_label_point, logo_fit_rect, logo_place, number_box_rect, shows_number,
+    ComputedLayout, document_box_rect, document_stack_back_rect, layout_flow, line_label_point,
+    logo_fit_rect, logo_place, number_box_rect, shows_number,
 };
 use crate::hops::{line_hops, svg_path_with_hops};
-use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Side, Step, StepKind};
-use crate::pagination::{FlowPage, OffPageConnector, OffPageDirection, split_flow_pages};
-use crate::route::orthogonal_path;
+use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
+use crate::pagination::{
+    FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters, split_flow_pages,
+};
 use crate::style::{
     ARROW_SIZE, CODE_FONT_SIZE, DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK,
     LANE_DIVIDER, LANE_FONT, LANE_FONT_SIZE, LINE_FONT_SIZE, NUMBER_FONT_SIZE, PAPER,
@@ -53,12 +54,9 @@ fn render_svg_internal(
 ) -> String {
     let layout = layout_flow(flow);
     let mut frame = layout.frame.clone();
-    let has_right_opc = off_page.iter().any(|opc| {
-        (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
-            || (opc.direction == OffPageDirection::Incoming && !opc.is_forward)
-    });
-    if has_right_opc {
-        frame.width += 64.0;
+    let (left_gutter, right_gutter) = opc_gutters(off_page);
+    if left_gutter > 0.0 || right_gutter > 0.0 {
+        frame.width += left_gutter + right_gutter;
         frame.title.width = frame.width;
         frame.code.x = frame.width - frame.code.width;
         for lane in &mut frame.lanes {
@@ -84,13 +82,19 @@ fn render_svg_internal(
     );
 
     render_frame(&mut out, flow, &frame, template, page_badge);
+    if left_gutter > 0.0 {
+        let _ = writeln!(out, r#"<g transform="translate({left_gutter:.2},0)">"#);
+    }
     render_connectors(&mut out, flow, &layout);
     for step in &flow.steps {
         if let Some(rect) = layout.step_rect(&step.id) {
             render_step(&mut out, step, rect);
         }
     }
-    render_off_page_connectors(&mut out, &frame, &layout, off_page);
+    if left_gutter > 0.0 {
+        out.push_str("</g>\n");
+    }
+    render_off_page_connectors(&mut out, flow, &frame, &layout, off_page, left_gutter);
 
     out.push_str("</g>\n</svg>\n");
     out
@@ -440,137 +444,62 @@ fn write_wrapped_text(out: &mut String, rect: Rect, text: &str, font_size: f64, 
 
 fn render_off_page_connectors(
     out: &mut String,
+    flow: &Flow,
     frame: &crate::geometry::Frame,
     layout: &ComputedLayout,
     off_page: &[OffPageConnector],
+    left_gutter: f64,
 ) {
-    if off_page.is_empty() {
-        return;
-    }
-    let badge_w = 34.0;
-    let badge_h = 30.0;
-    let tip = 9.0;
-    let mut right_slots_used: std::collections::HashMap<(&str, u16), usize> =
-        std::collections::HashMap::new();
-    let mut left_slots_used: std::collections::HashMap<(&str, u16), usize> =
-        std::collections::HashMap::new();
-
-    for opc in off_page {
-        let Some(step_rect) = layout.step_rect(&opc.local_step_id) else {
-            continue;
-        };
-        let on_right = (opc.direction == OffPageDirection::Outgoing && opc.is_forward)
-            || (opc.direction == OffPageDirection::Incoming && !opc.is_forward);
-        let slot_map = if on_right {
-            &mut right_slots_used
-        } else {
-            &mut left_slots_used
-        };
-        let stack_idx = {
-            let entry = slot_map.entry((opc.lane.as_str(), opc.track)).or_insert(0);
-            let cur = *entry;
-            *entry += 1;
-            cur
-        };
-
-        let lane_header_r = frame
-            .lanes
-            .first()
-            .map_or(128.0, |lane| lane.header.right());
-        let bx = if on_right {
-            frame.width - badge_w - 18.0
-        } else {
-            lane_header_r + 10.0
-        };
-        let by = step_rect.center().y - badge_h / 2.0 + (stack_idx as f64) * (badge_h + 12.0);
-        let badge_rect = Rect::new(bx, by, badge_w, badge_h);
-
-        let (start_pt, from_side, end_pt, to_side) = match (opc.direction, on_right) {
-            (OffPageDirection::Outgoing, true) => (
-                end_point_rect(step_rect, Side::Right),
-                Side::Right,
-                end_point_rect(badge_rect, Side::Left),
-                Side::Left,
-            ),
-            (OffPageDirection::Outgoing, false) => (
-                end_point_rect(step_rect, Side::Left),
-                Side::Left,
-                end_point_rect(badge_rect, Side::Right),
-                Side::Right,
-            ),
-            (OffPageDirection::Incoming, false) => (
-                end_point_rect(badge_rect, Side::Right),
-                Side::Right,
-                end_point_rect(step_rect, Side::Left),
-                Side::Left,
-            ),
-            (OffPageDirection::Incoming, true) => (
-                end_point_rect(badge_rect, Side::Left),
-                Side::Left,
-                end_point_rect(step_rect, Side::Right),
-                Side::Right,
-            ),
-        };
-        let path = orthogonal_path(start_pt, from_side, end_pt, to_side, None);
-        if path.len() >= 2 {
-            let d = svg_path_with_hops(&path, &[]);
+    let badges = compute_opc_layouts(flow, layout, off_page, frame.width, left_gutter);
+    for badge in &badges {
+        if badge.connector_path.len() >= 2 {
+            let d = svg_path_with_hops(&badge.connector_path, &[]);
             let _ = writeln!(
                 out,
                 r#"<path d="{d}" fill="none" stroke="{INK}" stroke-width="{STROKE:.2}" stroke-linejoin="round" stroke-linecap="round"/>"#
             );
-            if let (Some(&prev), Some(&end)) = (path.get(path.len() - 2), path.last()) {
+            if let (Some(&prev), Some(&end)) = (
+                badge.connector_path.get(badge.connector_path.len() - 2),
+                badge.connector_path.last(),
+            ) {
                 render_arrowhead(out, prev, end);
             }
-            if let Some(ref lbl) = opc.line_label
+            if let Some(ref lbl) = badge.line_label
                 && !lbl.trim().is_empty()
-                && let Some(lpt) = line_label_point(&path)
             {
                 let _ = writeln!(
                     out,
                     r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{LINE_FONT_SIZE:.2}" text-anchor="middle" dominant-baseline="central">{}</text>"#,
-                    lpt.x,
-                    lpt.y - 8.0,
+                    badge.label_center.x,
+                    badge.label_center.y,
                     xml_escape(lbl)
                 );
             }
         }
 
-        // Standard Visio Off-Page Reference pentagon (home-plate pointing in flow direction).
-        let x0 = badge_rect.x;
-        let y0 = badge_rect.y;
-        let x1 = badge_rect.right();
-        let y1 = badge_rect.bottom();
-        let cy = badge_rect.center().y;
-        let poly = if opc.is_forward {
-            format!(
-                "{x0:.2},{y0:.2} {:.2},{y0:.2} {x1:.2},{cy:.2} {:.2},{y1:.2} {x0:.2},{y1:.2}",
-                x1 - tip,
-                x1 - tip
-            )
-        } else {
-            format!(
-                "{:.2},{y0:.2} {x1:.2},{y0:.2} {x1:.2},{y1:.2} {:.2},{y1:.2} {x0:.2},{cy:.2}",
-                x0 + tip,
-                x0 + tip
-            )
-        };
+        // Horizontal flow-direction Off-Page Reference pentagon (`[A>` forward, `<B]` return).
+        let p = &badge.pentagon;
+        let poly = format!(
+            "{:.2},{:.2} {:.2},{:.2} {:.2},{:.2} {:.2},{:.2} {:.2},{:.2}",
+            p[0].x, p[0].y, p[1].x, p[1].y, p[2].x, p[2].y, p[3].x, p[3].y, p[4].x, p[4].y
+        );
         let _ = writeln!(
             out,
             r#"<polygon points="{poly}" fill="{PAPER}" stroke="{INK}" stroke-width="{STROKE:.2}" stroke-linejoin="miter"/>"#
         );
-        let cx = badge_rect.center().x + if opc.is_forward { -2.0 } else { 2.0 };
         let _ = writeln!(
             out,
-            r#"<text x="{cx:.2}" y="{cy:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{NUMBER_FONT_SIZE:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{}</text>"#,
-            xml_escape(&opc.tag)
+            r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="{NUMBER_FONT_SIZE:.2}" font-weight="700" text-anchor="middle" dominant-baseline="central">{}</text>"#,
+            badge.tag_center.x,
+            badge.tag_center.y,
+            xml_escape(&badge.tag)
         );
-        let page_ref = format!("p. {}", opc.remote_page);
         let _ = writeln!(
             out,
             r#"<text x="{:.2}" y="{:.2}" fill="{INK}" font-family="{FONT}, {FONT_FALLBACK_SANS}" font-size="8.00" text-anchor="middle" dominant-baseline="central">{}</text>"#,
-            badge_rect.center().x,
-            y1 + 8.0,
-            xml_escape(&page_ref)
+            badge.page_ref_center.x,
+            badge.page_ref_center.y,
+            xml_escape(&badge.page_ref)
         );
     }
 }

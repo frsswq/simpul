@@ -3,6 +3,7 @@
 
 mod artifacts;
 mod prop_export;
+mod prop_features;
 mod prop_layout;
 mod properties;
 

@@ -1,8 +1,10 @@
 //! Multi-page print split guides (dashed column break lines in `All` view) and Visio
 //! Off-Page Connector pentagon badges in single-page print preview mode.
 
+use flow_core::style::{ARROW_SIZE, FONT, LINE_FONT_SIZE, STROKE};
 use flow_core::{
-    ComputedLayout, OffPageConnector, OffPageDirection, Point, Rect, Side, end_point_rect,
+    ComputedLayout, Flow, OffPageConnector, Point, Rect, compute_opc_layouts,
+    opc_gutters as core_opc_gutters,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,
@@ -87,102 +89,108 @@ pub(super) fn paint_page_breaks(
     }
 }
 
-/// Paint Visio Off-Page Connector pentagons (`A` + `p. N`) and connecting arrows on a single page.
+/// Return `(left_gutter, right_gutter)` world-pixel expansion required by Off-Page Connectors.
+pub(super) fn opc_gutters(connectors: &[OffPageConnector]) -> (f64, f64) {
+    core_opc_gutters(connectors)
+}
+
+/// Paint ISO 5807 / Visio Off-Page Reference downward home-plate pentagons (`A` + `p. N`),
+/// straight horizontal connectors, arrowheads, and labels on a single split page.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_off_page_connectors(
     viewport: Bounds<Pixels>,
     camera: Camera,
+    flow: &Flow,
+    frame_width: f64,
+    left_gutter: f64,
     layout: &ComputedLayout,
     connectors: &[OffPageConnector],
     window: &mut Window,
     cx: &mut App,
 ) {
-    if connectors.is_empty() {
+    let badges = compute_opc_layouts(flow, layout, connectors, frame_width, left_gutter);
+    if badges.is_empty() {
         return;
     }
-    let badge_w = 24.0_f64;
-    let badge_h = 26.0_f64;
-    let body_h = 18.0_f64;
-    let stub = 24.0_f64;
-    let mut slot_counts: std::collections::HashMap<(String, u8), usize> =
-        std::collections::HashMap::new();
+    let stroke_w = px(((STROKE * camera.zoom).max(1.2)) as f32);
 
-    for opc in connectors {
-        let Some(rect) = layout.step_rect(&opc.local_step_id) else {
-            continue;
-        };
-        let is_right = match opc.direction {
-            OffPageDirection::Outgoing => opc.is_forward,
-            OffPageDirection::Incoming => !opc.is_forward,
-        };
-        let side = if is_right { Side::Right } else { Side::Left };
-        let occ = slot_counts
-            .entry((opc.local_step_id.clone(), u8::from(is_right)))
-            .or_insert(0);
-        let stack_dy = (*occ as f64) * (badge_h + 12.0);
-        *occ += 1;
+    for badge in &badges {
+        if badge.connector_path.len() >= 2 {
+            let mut pb = PathBuilder::stroke(stroke_w);
+            for (i, &pt) in badge.connector_path.iter().enumerate() {
+                let sp = to_screen(viewport, camera, pt);
+                if i == 0 {
+                    pb.move_to(sp);
+                } else {
+                    pb.line_to(sp);
+                }
+            }
+            if let Ok(built) = pb.build() {
+                window.paint_path(built, color_ink());
+            }
 
-        let anchor = end_point_rect(rect, side);
-        let cy = anchor.y + stack_dy;
-        let bx = if is_right {
-            rect.right() + stub
-        } else {
-            (rect.x - stub - badge_w).max(
-                layout
-                    .frame
-                    .lanes
-                    .first()
-                    .map_or(4.0, |l| l.header.right() + 4.0),
-            )
-        };
-        let by = cy - badge_h / 2.0;
+            if let (Some(&prev_world), Some(&tip_world)) = (
+                badge.connector_path.get(badge.connector_path.len() - 2),
+                badge.connector_path.last(),
+            ) {
+                let vx = tip_world.x - prev_world.x;
+                let vy = tip_world.y - prev_world.y;
+                let len = vx.hypot(vy);
+                if len > 1e-3 {
+                    let ux = vx / len;
+                    let uy = vy / len;
+                    let px_perp = -uy;
+                    let py_perp = ux;
+                    let wing = ARROW_SIZE * 0.45;
+                    let left_wing = Point::new(
+                        tip_world.x - ux * ARROW_SIZE + px_perp * wing,
+                        tip_world.y - uy * ARROW_SIZE + py_perp * wing,
+                    );
+                    let right_wing = Point::new(
+                        tip_world.x - ux * ARROW_SIZE - px_perp * wing,
+                        tip_world.y - uy * ARROW_SIZE - py_perp * wing,
+                    );
+                    let mut arrow_pb = PathBuilder::stroke(stroke_w);
+                    arrow_pb.move_to(to_screen(viewport, camera, left_wing));
+                    arrow_pb.line_to(to_screen(viewport, camera, tip_world));
+                    arrow_pb.line_to(to_screen(viewport, camera, right_wing));
+                    if let Ok(built) = arrow_pb.build() {
+                        window.paint_path(built, color_ink());
+                    }
+                }
+            }
 
-        let badge_port = if is_right {
-            Point::new(bx, cy)
-        } else {
-            Point::new(bx + badge_w, cy)
-        };
-        let (start, end) = match opc.direction {
-            OffPageDirection::Outgoing => (anchor, badge_port),
-            OffPageDirection::Incoming => (badge_port, anchor),
-        };
-
-        // Connecting stub line
-        let mid_x = f64::midpoint(start.x, end.x);
-        let pts = if (start.y - end.y).abs() < 0.5 {
-            vec![start, end]
-        } else {
-            vec![
-                start,
-                Point::new(mid_x, start.y),
-                Point::new(mid_x, end.y),
-                end,
-            ]
-        };
-        let stroke_w = (1.5 * camera.zoom as f32).max(1.0);
-        let mut pb = PathBuilder::stroke(px(stroke_w));
-        for (i, &pt) in pts.iter().enumerate() {
-            let sp = to_screen(viewport, camera, pt);
-            if i == 0 {
-                pb.move_to(sp);
-            } else {
-                pb.line_to(sp);
+            if let Some(ref lbl) = badge.line_label
+                && !lbl.trim().is_empty()
+            {
+                let lbl_rect = super::rect_to_screen(
+                    viewport,
+                    camera,
+                    Rect::new(
+                        badge.label_center.x - 36.0,
+                        badge.label_center.y - 7.0,
+                        72.0,
+                        14.0,
+                    ),
+                );
+                paint_wrapped_text(
+                    lbl_rect,
+                    lbl,
+                    FONT,
+                    (LINE_FONT_SIZE * camera.zoom).clamp(6.0, 14.0) as f32,
+                    FontWeight::NORMAL,
+                    color_ink(),
+                    TextAlign::Center,
+                    window,
+                    cx,
+                );
             }
         }
-        if let Ok(built) = pb.build() {
-            window.paint_path(built, color_ink());
-        }
 
-        // Home-plate pentagon outline + fill
-        let pent = [
-            Point::new(bx, by),
-            Point::new(bx + badge_w, by),
-            Point::new(bx + badge_w, by + body_h),
-            Point::new(bx + badge_w / 2.0, by + badge_h),
-            Point::new(bx, by + body_h),
-        ];
+        // Horizontal flow-direction Off-Page Reference pentagon (`[A>` forward, `<B]` return)
         let mut fill_pb = PathBuilder::fill();
-        let mut stroke_pb = PathBuilder::stroke(px(stroke_w));
-        for (i, &pt) in pent.iter().enumerate() {
+        let mut stroke_pb = PathBuilder::stroke(stroke_w);
+        for (i, &pt) in badge.pentagon.iter().enumerate() {
             let sp = to_screen(viewport, camera, pt);
             if i == 0 {
                 fill_pb.move_to(sp);
@@ -201,11 +209,20 @@ pub(super) fn paint_off_page_connectors(
             window.paint_path(built, color_ink());
         }
 
-        // Tag letter inside pentagon
-        let tag_rect = super::rect_to_screen(viewport, camera, Rect::new(bx, by, badge_w, body_h));
+        // Tag letter inside horizontal pentagon body
+        let tag_rect = super::rect_to_screen(
+            viewport,
+            camera,
+            Rect::new(
+                badge.tag_center.x - 12.0,
+                badge.tag_center.y - 8.0,
+                24.0,
+                16.0,
+            ),
+        );
         paint_wrapped_text(
             tag_rect,
-            &opc.tag,
+            &badge.tag,
             UI_FONT_FAMILY,
             (10.0 * camera.zoom as f32).clamp(6.0, 14.0),
             FontWeight::BOLD,
@@ -219,11 +236,16 @@ pub(super) fn paint_off_page_connectors(
         let cap_rect = super::rect_to_screen(
             viewport,
             camera,
-            Rect::new(bx - 6.0, by + badge_h + 2.0, badge_w + 12.0, 12.0),
+            Rect::new(
+                badge.page_ref_center.x - 22.0,
+                badge.page_ref_center.y - 6.0,
+                44.0,
+                12.0,
+            ),
         );
         paint_wrapped_text(
             cap_rect,
-            &format!("p. {}", opc.remote_page),
+            &badge.page_ref,
             UI_FONT_FAMILY,
             (8.5 * camera.zoom as f32).clamp(5.0, 12.0),
             FontWeight::MEDIUM,

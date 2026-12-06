@@ -24,7 +24,17 @@ impl FlowchartEditor {
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (live, off_page_connectors, page_break_cols, page_banner) = self.active_page_info();
+        let (live, off_page_connectors, mut page_break_cols, page_banner) = self.active_page_info();
+        if let EditorMode::DraggingPageBreak {
+            original_col,
+            target_col,
+        } = self.mode
+        {
+            page_break_cols.retain(|&c| c != original_col);
+            page_break_cols.push(target_col);
+            page_break_cols.sort_unstable();
+            page_break_cols.dedup();
+        }
         let layout = layout_flow(&live);
         let is_page_preview = self.page_view_mode() != PageViewMode::All;
         let camera = self.camera;

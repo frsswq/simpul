@@ -21,7 +21,7 @@ use gpui::{
 
 use self::connectors::{paint_connector, paint_preview_line};
 use self::frame::{paint_frame, paint_swimlane_overlays};
-use self::pagination::{paint_off_page_connectors, paint_page_breaks};
+use self::pagination::{opc_gutters, paint_off_page_connectors, paint_page_breaks};
 use self::rulers::{
     paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview, paint_page_sheet,
 };
@@ -191,12 +191,24 @@ pub fn paint_canvas(
     cx: &mut App,
 ) {
     let layout = layout_flow(state.flow);
-    let frame = &layout.frame;
+    let (left_gutter, right_gutter) = opc_gutters(state.off_page_connectors);
+    let mut expanded_frame = layout.frame.clone();
+    if left_gutter > 0.0 || right_gutter > 0.0 {
+        expanded_frame.width += left_gutter + right_gutter;
+        expanded_frame.title.width = expanded_frame.width;
+        expanded_frame.code.x = expanded_frame.width - expanded_frame.code.width;
+        for lane in &mut expanded_frame.lanes {
+            lane.rect.width = expanded_frame.width;
+        }
+    }
+    let frame = &expanded_frame;
     let template = template_for(&state.flow.template);
+    let mut content_camera = state.camera;
+    content_camera.offset.x += left_gutter * content_camera.zoom;
 
     // 1. Neutral pasteboard and elevated white page sheet
     window.paint_quad(fill(viewport, color_canvas_bg()));
-    paint_page_sheet(viewport, state.camera, &layout, window);
+    paint_page_sheet(viewport, state.camera, frame, window);
 
     // 2. Template frame (title bar, logo box, vector logo, code, swimlanes, vertical headers)
     paint_frame(
@@ -212,12 +224,12 @@ pub fn paint_canvas(
     );
 
     // 3. Optional faint alignment guides clipped inside swimlanes (off by default)
-    paint_alignment_guides(viewport, state.camera, &layout, state.show_grid, window);
+    paint_alignment_guides(viewport, content_camera, &layout, state.show_grid, window);
 
     // 3b. Print page-break guides when the flowchart spans multiple export pages
     paint_page_breaks(
         viewport,
-        state.camera,
+        content_camera,
         &layout,
         state.page_break_cols,
         window,
@@ -245,7 +257,7 @@ pub fn paint_canvas(
         let selected = state.selection.contains(&line.id);
         paint_connector(
             viewport,
-            state.camera,
+            content_camera,
             &paths[index],
             &hops[index],
             line.label.as_deref(),
@@ -275,7 +287,7 @@ pub fn paint_canvas(
 
         paint_step(
             viewport,
-            state.camera,
+            content_camera,
             step,
             rect,
             StepPaintFlags {
@@ -289,7 +301,7 @@ pub fn paint_canvas(
         );
 
         if state.connect_source_step == Some(step.id.as_str()) {
-            paint_connect_source_ring(viewport, state.camera, rect, window);
+            paint_connect_source_ring(viewport, content_camera, rect, window);
         }
     }
 
@@ -297,6 +309,9 @@ pub fn paint_canvas(
     paint_off_page_connectors(
         viewport,
         state.camera,
+        state.flow,
+        frame.width,
+        left_gutter,
         &layout,
         state.off_page_connectors,
         window,

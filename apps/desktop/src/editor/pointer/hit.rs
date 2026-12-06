@@ -3,12 +3,14 @@
 //! One classifier ([`FlowchartEditor::hit_canvas`]) decides what a press at a screen point
 //! does, so the cursor shown on hover always matches the action a click starts.
 
-use flow_core::{End, Side, StepKind, layout_flow};
+use flow_core::{
+    ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, Side, StepKind, layout_flow, page_break_columns,
+};
 use gpui::{CursorStyle, Pixels, Point as GpuiPoint};
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
-use super::super::state::EditorMode;
+use super::super::state::{EditorMode, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_point,
     hit_lane_header, hit_line, hit_line_endpoint, hit_step, is_side_occupied,
@@ -54,6 +56,7 @@ pub(in crate::editor) enum CanvasHit {
     HeaderLogo,
     HeaderTitle,
     HeaderCode,
+    PageBreak(u16),
     Empty,
 }
 
@@ -73,6 +76,7 @@ impl CanvasHit {
             | Self::Line(_)
             | Self::HeaderLogo => CursorStyle::PointingHand,
             Self::HeaderTitle | Self::HeaderCode => CursorStyle::IBeam,
+            Self::PageBreak(_) => CursorStyle::ResizeLeftRight,
             Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => CursorStyle::Crosshair,
             Self::Step(_) | Self::LaneHeader { .. } => CursorStyle::OpenHand,
         }
@@ -95,6 +99,7 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             Some(CursorStyle::Crosshair)
         }
         EditorMode::MarqueeSelect { .. } => Some(CursorStyle::Arrow),
+        EditorMode::DraggingPageBreak { .. } => Some(CursorStyle::ResizeLeftRight),
         EditorMode::DraggingPaletteShape {
             cursor_world,
             dragged,
@@ -216,6 +221,34 @@ impl FlowchartEditor {
         if layout.frame.title.contains(world_pt) {
             return CanvasHit::HeaderTitle;
         }
+        if self.page_view_mode() == PageViewMode::All
+            && let Some(first_lane) = layout.lanes.first()
+            && let Some(last_lane) = layout.lanes.last()
+        {
+            let top_y = first_lane.rect.y;
+            let bot_y = last_lane.rect.bottom();
+            let line_tol = (8.0 / zoom).max(6.0);
+            let pill_half_w = (30.0 / zoom).max(20.0);
+            let pill_top = top_y - (24.0 / zoom).max(16.0);
+            for split_col in page_break_columns(flow, DEFAULT_MAX_COLS_PER_PAGE) {
+                let col_idx = usize::from(split_col);
+                if col_idx > 0
+                    && let (Some(prev), Some(next)) =
+                        (layout.columns.get(col_idx - 1), layout.columns.get(col_idx))
+                {
+                    let seam_x = f64::midpoint(prev.right(), next.x);
+                    let on_line = (world_pt.x - seam_x).abs() <= line_tol
+                        && world_pt.y >= pill_top
+                        && world_pt.y <= bot_y;
+                    let on_pill = (world_pt.x - seam_x).abs() <= pill_half_w
+                        && world_pt.y >= pill_top
+                        && world_pt.y <= top_y;
+                    if on_line || on_pill {
+                        return CanvasHit::PageBreak(split_col);
+                    }
+                }
+            }
+        }
         CanvasHit::Empty
     }
 
@@ -246,4 +279,28 @@ impl FlowchartEditor {
             .get(&HOVER_CURSOR_SLOT)
             .map_or(CursorStyle::Arrow, |cursor| cursor.0)
     }
+}
+
+/// Find the nearest valid column boundary `1..layout.columns.len()` to `world_x` for page cuts.
+pub(in crate::editor) fn nearest_page_break_column(
+    layout: &ComputedLayout,
+    world_x: f64,
+) -> Option<u16> {
+    if layout.columns.len() < 2 {
+        return None;
+    }
+    let mut best: Option<(u16, f64)> = None;
+    for col_idx in 1..layout.columns.len() {
+        let seam_x = f64::midpoint(
+            layout.columns[col_idx - 1].right(),
+            layout.columns[col_idx].x,
+        );
+        let dist = (world_x - seam_x).abs();
+        if best.is_none_or(|(_, best_dist)| dist < best_dist)
+            && let Ok(col_u16) = u16::try_from(col_idx)
+        {
+            best = Some((col_u16, dist));
+        }
+    }
+    best.map(|(col, _)| col)
 }

@@ -412,3 +412,48 @@ pub fn set_logo(flow: &Flow, logo: Option<FlowLogo>) -> Flow {
     out.logo = logo;
     out
 }
+
+/// Set explicit manual page-break column indices (normalized to strictly increasing values `> 0`).
+pub fn set_page_breaks(flow: &Flow, breaks: Vec<u16>) -> Flow {
+    let mut normalized: Vec<u16> = breaks.into_iter().filter(|&c| c > 0).collect();
+    normalized.sort_unstable();
+    normalized.dedup();
+    let mut out = flow.clone();
+    out.page_breaks = Some(normalized);
+    out
+}
+
+/// Toggle a manual page break before column `col` (materializing automatic breaks first if needed).
+pub fn toggle_page_break(flow: &Flow, col: u16, default_max_cols: u16) -> Flow {
+    if col == 0 {
+        return flow.clone();
+    }
+    let mut breaks = crate::pagination::page_break_columns(flow, default_max_cols);
+    if let Some(pos) = breaks.iter().position(|&c| c == col) {
+        breaks.remove(pos);
+    } else {
+        breaks.push(col);
+    }
+    set_page_breaks(flow, breaks)
+}
+
+/// Move an existing page break from `old_col` to `new_col` (materializing automatic breaks first).
+pub fn move_page_break(flow: &Flow, old_col: u16, new_col: u16, default_max_cols: u16) -> Flow {
+    if new_col == 0 || old_col == new_col {
+        return flow.clone();
+    }
+    let mut breaks = crate::pagination::page_break_columns(flow, default_max_cols);
+    if let Some(pos) = breaks.iter().position(|&c| c == old_col) {
+        breaks[pos] = new_col;
+    } else {
+        breaks.push(new_col);
+    }
+    set_page_breaks(flow, breaks)
+}
+
+/// Clear manual page breaks and return to automatic splitting every `DEFAULT_MAX_COLS_PER_PAGE`.
+pub fn reset_page_breaks(flow: &Flow) -> Flow {
+    let mut out = flow.clone();
+    out.page_breaks = None;
+    out
+}

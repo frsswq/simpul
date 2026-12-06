@@ -10,7 +10,7 @@ use flow_core::{
     set_lanes, toggle_step_number, update_step_kind, update_step_number, update_step_text,
 };
 
-use crate::{check, prop_export, prop_layout};
+use crate::{check, prop_export, prop_features, prop_layout};
 
 /// Deterministic `SplitMix64` PRNG for reproducible property generation without extra dependencies.
 pub(crate) struct Rng {
@@ -86,6 +86,7 @@ pub(crate) fn gen_valid_flow(rng: &mut Rng, max_lanes: usize, max_steps: usize) 
             ("version".to_owned(), format!("{}.0", 1 + rng.usize(5))),
         ]),
         logo: None,
+        page_breaks: None,
         lanes: (0..lane_count)
             .map(|i| Lane {
                 id: format!("l{i}"),
@@ -559,9 +560,9 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_layout::prop_routing_path_through_and_simplify(&mut rng)?;
     prop_export::prop_vsdx_export_invariants(&mut rng)?;
     prop_export::prop_roundtrip_json_drawio_vsdx_svg(&mut rng)?;
-    prop_export::prop_clipboard_and_duplicate(&mut rng)?;
-    prop_export::prop_pagination_and_multipage_exports(&mut rng)?;
-    prop_export::prop_draft_library_persistence()?;
-    prop_export::prop_custom_logo_roundtrip()?;
+    prop_features::prop_clipboard_and_duplicate(&mut rng)?;
+    prop_features::prop_pagination_and_multipage_exports(&mut rng)?;
+    prop_features::prop_draft_library_persistence()?;
+    prop_features::prop_custom_logo_roundtrip()?;
     Ok(())
 }

@@ -3,15 +3,17 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    ComputedLayout, End, Flow, Point, Rect, Side, add_line, end_point_rect, insert_lane_at,
-    layout_flow, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
-    move_steps_by_delta, nearest_side_rect, orthogonal_path, place_step, place_step_in_new_column,
-    place_step_in_new_track, reconnect_line, reorder_lane, step_at_slot,
+    ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, End, Flow, Point, Rect, Side, add_line,
+    end_point_rect, insert_lane_at, layout_flow, move_page_break, move_step_to_new_column,
+    move_step_to_new_track, move_step_to_slot, move_steps_by_delta, nearest_side_rect,
+    orthogonal_path, place_step, place_step_in_new_column, place_step_in_new_track, reconnect_line,
+    reorder_lane, step_at_slot,
 };
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, Window};
 
 use super::super::FlowchartEditor;
 use super::super::state::EditorMode;
+use super::hit::nearest_page_break_column;
 use crate::canvas_geom::{
     GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_connection_point, hit_drop_target,
     hit_step, is_side_occupied, lane_insert_index_at, lane_reorder_target_index,
@@ -124,6 +126,14 @@ impl FlowchartEditor {
                 self.pan_to_minimap_screen(event.position);
                 cx.notify();
             }
+            EditorMode::DraggingPageBreak { target_col, .. } => {
+                if let Some(next_col) = nearest_page_break_column(&layout, world_pt.x)
+                    && *target_col != next_col
+                {
+                    *target_col = next_col;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -162,6 +172,33 @@ impl FlowchartEditor {
             | EditorMode::ConnectingFromStep { .. }
             | EditorMode::Panning { .. }
             | EditorMode::DraggingMinimap => {}
+            EditorMode::DraggingPageBreak {
+                original_col,
+                target_col,
+            } => {
+                if target_col != original_col {
+                    self.apply_edit_and_sync(
+                        |flow| {
+                            move_page_break(
+                                flow,
+                                original_col,
+                                target_col,
+                                DEFAULT_MAX_COLS_PER_PAGE,
+                            )
+                        },
+                        window,
+                        cx,
+                    );
+                    self.set_status(
+                        format!(
+                            "Moved page break before column {}.",
+                            usize::from(target_col) + 1
+                        ),
+                        false,
+                        cx,
+                    );
+                }
+            }
             EditorMode::MovingSteps {
                 anchor_id,
                 step_ids,

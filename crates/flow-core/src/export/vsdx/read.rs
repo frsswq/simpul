@@ -434,6 +434,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
         template: template_id,
         fields,
         logo,
+        page_breaks: None,
         lanes,
         steps,
         lines,

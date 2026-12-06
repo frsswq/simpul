@@ -353,6 +353,11 @@ pub struct Flow {
     /// Optional custom or hidden logo overriding the template brand mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<FlowLogo>,
+    /// Optional explicit manual page-break column indices (`None` = automatic splitting every
+    /// `DEFAULT_MAX_COLS_PER_PAGE`; `Some(vec![])` = force 1 page; `Some(cols)` = strictly
+    /// increasing column indices `> 0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_breaks: Option<Vec<u16>>,
     pub lanes: Vec<Lane>,
     pub steps: Vec<Step>,
     pub lines: Vec<Line>,
@@ -371,6 +376,22 @@ impl Flow {
             return Err(
                 "ValidCustomLogo violated: PNG logo must have positive size and data".to_owned(),
             );
+        }
+
+        if let Some(ref breaks) = self.page_breaks {
+            for (idx, &col) in breaks.iter().enumerate() {
+                if col == 0 {
+                    return Err(
+                        "ValidPageBreaks violated: page break column must be > 0".to_owned()
+                    );
+                }
+                if idx > 0 && col <= breaks[idx - 1] {
+                    return Err(
+                        "ValidPageBreaks violated: page breaks must be strictly increasing"
+                            .to_owned(),
+                    );
+                }
+            }
         }
 
         if self.lanes.is_empty() {

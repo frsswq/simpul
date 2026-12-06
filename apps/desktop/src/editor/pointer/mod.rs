@@ -12,7 +12,7 @@ use flow_core::{
 };
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
-pub(super) use self::hit::{CanvasHit, mode_cursor};
+pub(super) use self::hit::{CanvasHit, mode_cursor, nearest_page_break_column};
 use super::FlowchartEditor;
 use super::state::{EditorMode, HoverEffect, HoverEvent, PageViewMode};
 use crate::canvas_geom::{
@@ -247,6 +247,14 @@ impl FlowchartEditor {
             }
             CanvasHit::HeaderCode => {
                 self.begin_inline_header_edit("code", window, cx);
+                return;
+            }
+            CanvasHit::PageBreak(col) => {
+                self.mode = EditorMode::DraggingPageBreak {
+                    original_col: col,
+                    target_col: col,
+                };
+                cx.notify();
                 return;
             }
             CanvasHit::Empty => {

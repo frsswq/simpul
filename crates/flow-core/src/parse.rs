@@ -25,6 +25,8 @@ struct WireFlow {
     fields: BTreeMap<String, String>,
     #[serde(default)]
     logo: Option<FlowLogo>,
+    #[serde(default)]
+    page_breaks: Option<Vec<u16>>,
     lanes: Vec<WireLane>,
     steps: Vec<WireStep>,
     lines: Vec<WireLine>,
@@ -262,6 +264,7 @@ pub fn parse_flow_json(input: &str) -> Result<Flow, FlowError> {
         template: wire.template,
         fields: wire.fields,
         logo: wire.logo,
+        page_breaks: wire.page_breaks,
         lanes,
         steps,
         lines,

@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    FlowLogo, Point, StepKind, frame_of, has_side_override, insert_lane_at, layout_flow,
-    place_step, place_step_in_new_column, place_step_in_new_track, remove_items, remove_lane,
-    reset_line_sides, step_at_slot, update_step_kind,
+    DEFAULT_MAX_COLS_PER_PAGE, FlowLogo, Point, StepKind, frame_of, has_side_override,
+    insert_lane_at, layout_flow, page_break_columns, place_step, place_step_in_new_column,
+    place_step_in_new_track, remove_items, remove_lane, reset_line_sides, reset_page_breaks,
+    step_at_slot, toggle_page_break, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -16,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 
 use super::FlowchartEditor;
 use super::actions::{CopySelected, DuplicateSelected, PasteClipboard, StartConnectMode, ZoomFit};
-use super::pointer::CanvasHit;
+use super::pointer::{CanvasHit, nearest_page_break_column};
 use super::state::{
     CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, PageViewMode, ToolbarMenu,
 };
@@ -118,6 +119,7 @@ impl FlowchartEditor {
                 self.begin_inline_header_edit("code", window, cx);
                 return;
             }
+            CanvasHit::PageBreak(col) => ContextMenuTarget::PageBreak { col },
             _ => ContextMenuTarget::Empty { world_pt },
         };
 
@@ -472,7 +474,49 @@ impl FlowchartEditor {
                     ));
                 }
             }
+            ContextMenuTarget::PageBreak { col } => {
+                let col_display = usize::from(col) + 1;
+                panel = panel
+                    .child(ctx_section_label("Page Break"))
+                    .child(ctx_item(
+                        "ctx-pb-remove",
+                        format!("Remove Page Break (Col {col_display})"),
+                        None,
+                        true,
+                        cx.listener(move |this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(
+                                |flow| toggle_page_break(flow, col, DEFAULT_MAX_COLS_PER_PAGE),
+                                window,
+                                cx,
+                            );
+                            this.set_status(
+                                format!("Removed page break before column {col_display}."),
+                                false,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(ctx_divider())
+                    .child(ctx_item(
+                        "ctx-pb-reset",
+                        "Reset to Automatic Breaks",
+                        None,
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(reset_page_breaks, window, cx);
+                            this.set_status("Reset page breaks to automatic.", false, cx);
+                        }),
+                    ));
+            }
             ContextMenuTarget::Empty { world_pt } => {
+                let layout = layout_flow(self.flow());
+                let nearest_col = nearest_page_break_column(&layout, world_pt.x);
+                let active_breaks = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
+                let has_custom_breaks = self.flow().page_breaks.is_some();
                 panel = panel
                     .child(ctx_section_label("Add Shape Here"))
                     .children(StepKind::STENCIL.into_iter().map(|kind| {
@@ -487,6 +531,56 @@ impl FlowchartEditor {
                         )
                     }))
                     .child(ctx_divider());
+                if let Some(seam_col) = nearest_col {
+                    let col_display = usize::from(seam_col) + 1;
+                    let exists = active_breaks.contains(&seam_col);
+                    let label = if exists {
+                        format!("Remove Page Break (Col {col_display})")
+                    } else {
+                        format!("Insert Page Break Before Col {col_display}")
+                    };
+                    panel = panel.child(ctx_item(
+                        "ctx-empty-toggle-pb",
+                        label,
+                        None,
+                        false,
+                        cx.listener(move |this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(
+                                |flow| toggle_page_break(flow, seam_col, DEFAULT_MAX_COLS_PER_PAGE),
+                                window,
+                                cx,
+                            );
+                            this.set_status(
+                                if exists {
+                                    format!("Removed page break before column {col_display}.")
+                                } else {
+                                    format!("Inserted page break before column {col_display}.")
+                                },
+                                false,
+                                cx,
+                            );
+                        }),
+                    ));
+                }
+                if has_custom_breaks {
+                    panel = panel.child(ctx_item(
+                        "ctx-empty-reset-pb",
+                        "Reset to Automatic Breaks",
+                        None,
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(reset_page_breaks, window, cx);
+                            this.set_status("Reset page breaks to automatic.", false, cx);
+                        }),
+                    ));
+                }
+                if nearest_col.is_some() || has_custom_breaks {
+                    panel = panel.child(ctx_divider());
+                }
                 if self.has_clipboard() {
                     panel = panel.child(ctx_item(
                         "ctx-empty-paste",

@@ -93,6 +93,11 @@ pub(super) enum EditorMode {
         dragged: bool,
     },
     DraggingMinimap,
+    /// Dragging a vertical dashed multi-page cut line to snap it to another column boundary.
+    DraggingPageBreak {
+        original_col: u16,
+        target_col: u16,
+    },
 }
 
 impl EditorMode {
@@ -165,7 +170,8 @@ impl EditorMode {
             | Self::Panning { .. }
             | Self::MarqueeSelect { .. }
             | Self::DraggingPaletteLane { .. }
-            | Self::DraggingMinimap => true,
+            | Self::DraggingMinimap
+            | Self::DraggingPageBreak { .. } => true,
             Self::DraggingPaletteShape { target, .. } => {
                 if target
                     .as_ref()
@@ -403,7 +409,8 @@ pub(super) fn check_editor_invariants(
         | EditorMode::Panning { .. }
         | EditorMode::MarqueeSelect { .. }
         | EditorMode::DraggingPaletteLane { .. }
-        | EditorMode::DraggingMinimap => {}
+        | EditorMode::DraggingMinimap
+        | EditorMode::DraggingPageBreak { .. } => {}
         EditorMode::DraggingPaletteShape { target, .. } => {
             if let Some(drop_target) = target
                 && !valid_lanes.contains(drop_target.lane_id())

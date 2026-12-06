@@ -2,7 +2,8 @@
 //! insertion guides (`Cell`, `InsertColumn`, `InsertTrack`) shown only during active drags.
 
 use flow_core::{
-    CELL_HEIGHT, CELL_WIDTH, COL_GAP, ComputedLayout, Flow, Point, Rect, StepKind, template_for,
+    CELL_HEIGHT, CELL_WIDTH, COL_GAP, ComputedLayout, Flow, Frame, Point, Rect, StepKind,
+    template_for,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, FontWeight, Pixels, TextAlign, Window, fill, point,
@@ -25,14 +26,14 @@ const PAGE_MARGIN_WORLD: f64 = 24.0;
 pub(super) fn paint_page_sheet(
     viewport: Bounds<Pixels>,
     camera: Camera,
-    layout: &ComputedLayout,
+    frame: &Frame,
     window: &mut Window,
 ) {
     let sheet_world = Rect::new(
         -PAGE_MARGIN_WORLD,
         -PAGE_MARGIN_WORLD,
-        layout.frame.width + PAGE_MARGIN_WORLD * 2.0,
-        layout.frame.height + PAGE_MARGIN_WORLD * 2.0,
+        frame.width + PAGE_MARGIN_WORLD * 2.0,
+        frame.height + PAGE_MARGIN_WORLD * 2.0,
     );
     let sheet = rect_to_screen(viewport, camera, sheet_world);
 

@@ -491,6 +491,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         template: template_id,
         fields,
         logo,
+        page_breaks: None,
         lanes,
         steps,
         lines,

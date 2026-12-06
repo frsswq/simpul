@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use flow_core::{
     DEFAULT_MAX_COLS_PER_PAGE, DraftStore, duplicate_steps, extract_clipboard, new_flow,
-    paste_clipboard, remove_items, split_flow_pages,
+    paste_clipboard, remove_items, reset_page_breaks, split_flow_pages,
 };
 use gpui::{Context, Window};
 use simpul_kernel::{CommandRegistry, CommandSpec};
@@ -172,6 +172,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
+            id: "design.reset_page_breaks",
+            title: "Reset Page Breaks to Automatic",
+            category: "Design",
+            shortcut: None,
+        },
+        CommandSpec {
             id: "view.zoom_in",
             title: "Zoom In",
             category: "View",
@@ -253,6 +259,10 @@ impl FlowchartEditor {
             "design.replace_logo" => self.action_replace_logo(cx),
             "design.reset_logo" => self.action_reset_logo(cx),
             "design.hide_logo" => self.action_hide_logo(cx),
+            "design.reset_page_breaks" => {
+                self.apply_edit_and_sync(reset_page_breaks, window, cx);
+                self.set_status("Reset page breaks to automatic.", false, cx);
+            }
             "view.zoom_in" => self.action_zoom_in(&ZoomIn, window, cx),
             "view.zoom_out" => self.action_zoom_out(&ZoomOut, window, cx),
             "view.zoom_fit" => self.action_zoom_fit(&ZoomFit, window, cx),

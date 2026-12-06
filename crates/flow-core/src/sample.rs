@@ -88,6 +88,7 @@ pub fn sample_flow() -> Flow {
         template: "sop".to_owned(),
         fields,
         logo: None,
+        page_breaks: None,
         lanes: vec![
             Lane {
                 id: "l0".to_owned(),
