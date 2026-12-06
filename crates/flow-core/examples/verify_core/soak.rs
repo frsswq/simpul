@@ -214,7 +214,77 @@ pub(crate) fn verify_edit_undo_layout_export_soak() -> Result<(), String> {
     )?;
 
     verify_multiline_document_callouts()?;
+    verify_drawio_importer_edge_cases()?;
 
+    Ok(())
+}
+
+/// Verify external `.drawio` files containing `shape=offPageConnector` badges + `p. N` labels
+/// and accidentally nested swimlanes import cleanly without phantom steps or dropped lanes.
+fn verify_drawio_importer_edge_cases() -> Result<(), String> {
+    // 1. External draw.io with offPageConnector badges + `p. 2` captions + wired edge.
+    let opc_xml = r#"<mxfile host="app.diagrams.net"><diagram id="d1" name="Page 1 of 2"><mxGraphModel><root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="lane1" value="Operations" style="swimlane;horizontal=0;" vertex="1" parent="1"><mxGeometry x="0" y="80" width="900" height="160" as="geometry"/></mxCell>
+        <mxCell id="s1" value="Prepare Order" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="lane1"><mxGeometry x="120" y="40" width="120" height="80" as="geometry"/></mxCell>
+        <mxCell id="opcA" value="A" style="shape=offPageConnector;rounded=0;size=0.5;whiteSpace=wrap;html=1;direction=north;" vertex="1" parent="lane1"><mxGeometry x="760" y="65" width="34" height="26" as="geometry"/></mxCell>
+        <mxCell id="opcRef" value="p. 2" style="rounded=0;whiteSpace=wrap;" vertex="1" parent="lane1"><mxGeometry x="755" y="94" width="44" height="16" as="geometry"/></mxCell>
+        <mxCell id="e1" value="" style="edgeStyle=orthogonalEdgeStyle;" edge="1" parent="1" source="s1" target="opcA"><mxGeometry relative="1" as="geometry"/></mxCell>
+    </root></mxGraphModel></diagram></mxfile>"#;
+    let opc_flow = load_flow_bytes(opc_xml.as_bytes())
+        .map_err(|e| format!("import offPageConnector drawio failed: {e}"))?;
+    opc_flow.check_invariants()?;
+    check(
+        opc_flow.steps.len() == 1 && opc_flow.steps[0].text == "Prepare Order",
+        format!(
+            "offPageConnector or p. 2 leaked into imported steps: {:?}",
+            opc_flow.steps.iter().map(|s| &s.text).collect::<Vec<_>>()
+        ),
+    )?;
+
+    // 2. Accidentally nested swimlane (single child lane OR multiple children whose combined
+    // height exceeds parent height) must NOT drop the outer lane as a pool.
+    let nested_xml = r#"<mxfile host="app.diagrams.net"><diagram id="d2" name="Nested"><mxGraphModel><root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="l1" value="Requester" style="swimlane;horizontal=0;" vertex="1" parent="1"><mxGeometry x="0" y="80" width="900" height="160" as="geometry"/></mxCell>
+        <mxCell id="l2" value="Reviewer" style="swimlane;horizontal=0;" vertex="1" parent="l1"><mxGeometry x="0" y="160" width="900" height="154" as="geometry"/></mxCell>
+        <mxCell id="l3" value="Approver" style="swimlane;horizontal=0;" vertex="1" parent="l1"><mxGeometry x="0" y="314" width="900" height="154" as="geometry"/></mxCell>
+        <mxCell id="a" value="Draft" style="rounded=0;" vertex="1" parent="l1"><mxGeometry x="120" y="40" width="120" height="80" as="geometry"/></mxCell>
+        <mxCell id="b" value="Review" style="rounded=0;" vertex="1" parent="l2"><mxGeometry x="300" y="40" width="120" height="80" as="geometry"/></mxCell>
+        <mxCell id="c" value="Approve" style="rounded=0;" vertex="1" parent="l3"><mxGeometry x="480" y="40" width="120" height="80" as="geometry"/></mxCell>
+    </root></mxGraphModel></diagram></mxfile>"#;
+    let nested_flow = load_flow_bytes(nested_xml.as_bytes())
+        .map_err(|e| format!("import nested swimlane drawio failed: {e}"))?;
+    nested_flow.check_invariants()?;
+    let lane_names: Vec<&str> = nested_flow.lanes.iter().map(|l| l.name.as_str()).collect();
+    check(
+        lane_names == vec!["Requester", "Reviewer", "Approver"] && nested_flow.steps.len() == 3,
+        format!("accidental nested swimlane dropped a lane: lanes={lane_names:?}"),
+    )?;
+
+    // 3. Genuine enclosing pool (spans combined height of >= 2 child lanes) IS dropped as a pool.
+    let pool_xml = r#"<mxfile host="app.diagrams.net"><diagram id="d3" name="Pool"><mxGraphModel><root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="pool" value="Procurement SOP" style="swimlane;horizontal=0;" vertex="1" parent="1"><mxGeometry x="0" y="40" width="900" height="360" as="geometry"/></mxCell>
+        <mxCell id="p1" value="Buyer" style="swimlane;horizontal=0;" vertex="1" parent="pool"><mxGeometry x="0" y="40" width="900" height="160" as="geometry"/></mxCell>
+        <mxCell id="p2" value="Finance" style="swimlane;horizontal=0;" vertex="1" parent="pool"><mxGeometry x="0" y="200" width="900" height="160" as="geometry"/></mxCell>
+        <mxCell id="x" value="Submit" style="rounded=0;" vertex="1" parent="p1"><mxGeometry x="120" y="40" width="120" height="80" as="geometry"/></mxCell>
+    </root></mxGraphModel></diagram></mxfile>"#;
+    let pool_flow = load_flow_bytes(pool_xml.as_bytes())
+        .map_err(|e| format!("import pool drawio failed: {e}"))?;
+    pool_flow.check_invariants()?;
+    let pool_lane_names: Vec<&str> = pool_flow.lanes.iter().map(|l| l.name.as_str()).collect();
+    check(
+        pool_lane_names == vec!["Buyer", "Finance"]
+            && pool_flow.fields.get("title").map(String::as_str) == Some("Procurement SOP"),
+        format!(
+            "real pool was not unwrapped properly: lanes={pool_lane_names:?} title={:?}",
+            pool_flow.fields.get("title")
+        ),
+    )?;
     Ok(())
 }
 

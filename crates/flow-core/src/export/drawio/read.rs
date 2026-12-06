@@ -19,8 +19,9 @@ use crate::template::SOP_TEMPLATE;
 use crate::workbook::{Sheet, Workbook};
 
 use super::parse::{
-    ParsedDiagram, RawCell, decode_drawio_style_value, find_owning_lane, parse_all_diagrams,
-    parse_first_diagram, unique_id,
+    ParsedDiagram, RawCell, cell_role, compute_abs_positions, decode_drawio_style_value,
+    find_owning_lane, infer_step_kind, is_off_page_connector_style, is_off_page_ref_label,
+    is_swimlane_cell, parse_all_diagrams, parse_first_diagram, unique_id,
 };
 
 /// Read any draw.io (`.drawio`) diagram natively into a validated strict-grid `Flow`.
@@ -205,12 +206,32 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
         .map(|c| c.id.as_str())
         .collect();
 
-    let mut pool_ids: HashSet<&str> = HashSet::new();
+    let mut child_lanes_by_parent: HashMap<&str, Vec<&RawCell>> = HashMap::new();
     for &lid in &swimlane_ids {
         if let Some(cell) = cells_by_id.get(lid)
             && swimlane_ids.contains(cell.parent.as_str())
         {
-            pool_ids.insert(cell.parent.as_str());
+            child_lanes_by_parent
+                .entry(cell.parent.as_str())
+                .or_default()
+                .push(cell);
+        }
+    }
+    // Only treat an enclosing swimlane as a pool container when it genuinely wraps multiple
+    // child swimlanes and spans their combined height; accidental nesting of sibling lanes
+    // inside a single real lane must keep all lanes intact.
+    let mut pool_ids: HashSet<&str> = HashSet::new();
+    for (parent_id, children) in &child_lanes_by_parent {
+        if children.len() < 2 {
+            continue;
+        }
+        let Some(parent_cell) = cells_by_id.get(parent_id) else {
+            continue;
+        };
+        let parent_h = parent_cell.height.max(0.0);
+        let combined_child_h: f64 = children.iter().map(|c| c.height.max(0.0)).sum();
+        if combined_child_h > 0.0 && parent_h >= combined_child_h * 0.85 {
+            pool_ids.insert(*parent_id);
         }
     }
 
@@ -261,6 +282,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
     let mut doc_by_step_cell: HashMap<&str, String> = HashMap::new();
     let mut doc_count_by_step_cell: HashMap<&str, usize> = HashMap::new();
     let mut loose_docs: Vec<(&RawCell, Rect)> = Vec::new();
+    let mut off_page_rects: Vec<Rect> = Vec::new();
     let mut step_cells: Vec<(&RawCell, Rect)> = Vec::new();
 
     for cell in &diagram.cells {
@@ -276,6 +298,22 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             continue;
         }
         let role = cell_role(cell);
+        if role == Some("off-page-connector") || is_off_page_connector_style(&cell.style) {
+            let p = abs_pos
+                .get(cell.id.as_str())
+                .copied()
+                .unwrap_or(Point::ZERO);
+            off_page_rects.push(Rect::new(
+                p.x,
+                p.y,
+                cell.width.max(1.0),
+                cell.height.max(1.0),
+            ));
+            continue;
+        }
+        if role == Some("off-page-ref") {
+            continue;
+        }
         if role == Some("number") || cell.id.starts_with("number-") {
             if !cell.parent.is_empty() && cell.parent != "1" {
                 number_by_step_cell.insert(cell.parent.as_str(), cell.value.clone());
@@ -329,13 +367,32 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             continue;
         }
         // Ignore floating text annotations or off-page page tags not wired as steps.
-        if cell.style.contains_key("text") && !edge_endpoints.contains(cell.id.as_str()) {
+        if !edge_endpoints.contains(cell.id.as_str())
+            && (cell.style.contains_key("text") || is_off_page_ref_label(&cell.value))
+        {
             continue;
         }
         step_cells.push((
             cell,
             Rect::new(p.x, p.y, cell.width.max(20.0), cell.height.max(20.0)),
         ));
+    }
+
+    if !off_page_rects.is_empty() {
+        step_cells.retain(|(cell, rect)| {
+            if !is_off_page_ref_label(&cell.value) {
+                return true;
+            }
+            !off_page_rects.iter().any(|opc| {
+                let near = Rect::new(
+                    opc.x - 48.0,
+                    opc.y - 48.0,
+                    opc.width + 96.0,
+                    opc.height + 96.0,
+                );
+                rect.intersects(near)
+            })
+        });
     }
 
     for (num_cell, num_rect) in loose_numbers {
@@ -674,93 +731,4 @@ fn compute_frame_offset(
         };
         (shift_x, shift_y)
     }
-}
-
-fn compute_abs_positions<'a>(
-    cells: &'a [RawCell],
-    by_id: &HashMap<&'a str, &'a RawCell>,
-) -> HashMap<&'a str, Point> {
-    let mut out: HashMap<&'a str, Point> = HashMap::with_capacity(cells.len());
-    for cell in cells {
-        if cell.id.is_empty() {
-            continue;
-        }
-        let mut x = cell.x;
-        let mut y = cell.y;
-        let mut cursor = cell.parent.as_str();
-        let mut depth = 0usize;
-        while !cursor.is_empty() && cursor != "0" && cursor != "1" && depth < 16 {
-            let Some(parent) = by_id.get(cursor) else {
-                break;
-            };
-            x += parent.x;
-            y += parent.y;
-            cursor = parent.parent.as_str();
-            depth += 1;
-        }
-        out.insert(cell.id.as_str(), Point::new(x, y));
-    }
-    out
-}
-
-fn cell_role(cell: &RawCell) -> Option<&str> {
-    cell.object_attrs
-        .get("simpulRole")
-        .map(String::as_str)
-        .or_else(|| cell.style.get("simpulRole").map(String::as_str))
-        .or(match cell.id.as_str() {
-            "title" => Some("title"),
-            "code" => Some("code"),
-            "logo" => Some("logo"),
-            "logo-image" => Some("logo-image"),
-            _ => None,
-        })
-}
-
-fn is_swimlane_cell(cell: &RawCell) -> bool {
-    cell.style.contains_key("swimlane")
-        || cell.style.get("shape").map(String::as_str) == Some("swimlane")
-        || cell.style.get("simpulRole").map(String::as_str) == Some("lane")
-}
-
-fn infer_step_kind(cell: &RawCell, in_deg: usize, out_deg: usize) -> StepKind {
-    if let Some(tag) = cell.style.get("simpulKind").map(String::as_str) {
-        return match tag {
-            "decision" => StepKind::Decision,
-            "subprocess" => StepKind::Subprocess,
-            "start" => StepKind::Start,
-            "end" => StepKind::End,
-            _ => StepKind::Process,
-        };
-    }
-    let shape = cell.style.get("shape").map_or("", String::as_str);
-    if cell.style.contains_key("rhombus")
-        || shape == "rhombus"
-        || shape == "mxgraph.flowchart.decision"
-    {
-        return StepKind::Decision;
-    }
-    if shape == "process" || shape == "mxgraph.flowchart.predefined_process" {
-        return StepKind::Subprocess;
-    }
-    let is_terminal = shape == "mxgraph.dfd.start"
-        || shape == "mxgraph.flowchart.terminator"
-        || shape == "mxgraph.flowchart.start_1"
-        || shape == "mxgraph.flowchart.start_2"
-        || cell.style.contains_key("ellipse")
-        || shape == "ellipse";
-    if is_terminal {
-        let lower = cell.value.trim().to_ascii_lowercase();
-        let looks_like_end = lower == "end"
-            || lower == "finish"
-            || lower == "stop"
-            || lower == "selesai"
-            || (in_deg > 0 && out_deg == 0);
-        return if looks_like_end {
-            StepKind::End
-        } else {
-            StepKind::Start
-        };
-    }
-    StepKind::Process
 }

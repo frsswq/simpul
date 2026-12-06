@@ -9,7 +9,7 @@ use flate2::read::DeflateDecoder;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use crate::model::Point;
+use crate::model::{Point, StepKind};
 use crate::parse::FlowError;
 
 #[derive(Debug, Default)]
@@ -444,4 +444,122 @@ pub(super) fn unique_id(base: String, used: &mut HashSet<String>) -> String {
         }
         n += 1;
     }
+}
+
+pub(super) fn compute_abs_positions<'a>(
+    cells: &'a [RawCell],
+    by_id: &HashMap<&'a str, &'a RawCell>,
+) -> HashMap<&'a str, Point> {
+    let mut out: HashMap<&'a str, Point> = HashMap::with_capacity(cells.len());
+    for cell in cells {
+        if cell.id.is_empty() {
+            continue;
+        }
+        let mut x = cell.x;
+        let mut y = cell.y;
+        let mut cursor = cell.parent.as_str();
+        let mut depth = 0usize;
+        while !cursor.is_empty() && cursor != "0" && cursor != "1" && depth < 16 {
+            let Some(parent) = by_id.get(cursor) else {
+                break;
+            };
+            x += parent.x;
+            y += parent.y;
+            cursor = parent.parent.as_str();
+            depth += 1;
+        }
+        out.insert(cell.id.as_str(), Point::new(x, y));
+    }
+    out
+}
+
+pub(super) fn cell_role(cell: &RawCell) -> Option<&str> {
+    cell.object_attrs
+        .get("simpulRole")
+        .map(String::as_str)
+        .or_else(|| cell.style.get("simpulRole").map(String::as_str))
+        .or(match cell.id.as_str() {
+            "title" => Some("title"),
+            "code" => Some("code"),
+            "logo" => Some("logo"),
+            "logo-image" => Some("logo-image"),
+            _ => None,
+        })
+}
+
+pub(super) fn is_swimlane_cell(cell: &RawCell) -> bool {
+    cell.style.contains_key("swimlane")
+        || cell.style.get("shape").map(String::as_str) == Some("swimlane")
+        || cell.style.get("simpulRole").map(String::as_str) == Some("lane")
+}
+
+pub(super) fn is_off_page_connector_style(style: &HashMap<String, String>) -> bool {
+    style
+        .get("shape")
+        .is_some_and(|s| s.eq_ignore_ascii_case("offpageconnector"))
+        || style
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("offpageconnector"))
+}
+
+/// True when `value` is a page reference caption such as `"p. 2"`, `"p.1"`, or `"Page 2"`.
+pub(super) fn is_off_page_ref_label(value: &str) -> bool {
+    let trimmed = value.trim();
+    let rest = if let Some(r) = trimmed
+        .strip_prefix("p.")
+        .or_else(|| trimmed.strip_prefix("P."))
+    {
+        r.trim()
+    } else if let Some(r) = trimmed
+        .strip_prefix("page ")
+        .or_else(|| trimmed.strip_prefix("Page "))
+        .or_else(|| trimmed.strip_prefix("PAGE "))
+    {
+        r.trim()
+    } else {
+        return false;
+    };
+    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+}
+
+pub(super) fn infer_step_kind(cell: &RawCell, in_deg: usize, out_deg: usize) -> StepKind {
+    if let Some(tag) = cell.style.get("simpulKind").map(String::as_str) {
+        return match tag {
+            "decision" => StepKind::Decision,
+            "subprocess" => StepKind::Subprocess,
+            "start" => StepKind::Start,
+            "end" => StepKind::End,
+            _ => StepKind::Process,
+        };
+    }
+    let shape = cell.style.get("shape").map_or("", String::as_str);
+    if cell.style.contains_key("rhombus")
+        || shape == "rhombus"
+        || shape == "mxgraph.flowchart.decision"
+    {
+        return StepKind::Decision;
+    }
+    if shape == "process" || shape == "mxgraph.flowchart.predefined_process" {
+        return StepKind::Subprocess;
+    }
+    let is_terminal = shape == "mxgraph.dfd.start"
+        || shape == "mxgraph.flowchart.terminator"
+        || shape == "mxgraph.flowchart.start_1"
+        || shape == "mxgraph.flowchart.start_2"
+        || cell.style.contains_key("ellipse")
+        || shape == "ellipse";
+    if is_terminal {
+        let lower = cell.value.trim().to_ascii_lowercase();
+        let looks_like_end = lower == "end"
+            || lower == "finish"
+            || lower == "stop"
+            || lower == "selesai"
+            || (in_deg > 0 && out_deg == 0);
+        return if looks_like_end {
+            StepKind::End
+        } else {
+            StepKind::Start
+        };
+    }
+    StepKind::Process
 }
