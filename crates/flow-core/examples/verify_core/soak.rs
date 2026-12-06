@@ -1,15 +1,19 @@
 //! Soak verification: repeated edit/undo/redo/layout/export cycles staying invariant-clean
 //! while confirming custom logo `Arc<str>` bytes stay pointer-shared across 200 undo snapshots.
 
+use std::io::Cursor;
+use std::path::Path;
 use std::sync::Arc;
 
 use flow_core::{
-    DocumentStyle, FlowLogo, GridSlot, History, Side, StepKind, add_lane, add_line, chain_step,
-    compact_grid, document_box_rect, import_logo_bytes, layout_flow, line_hops, load_flow_bytes,
-    move_step_to_slot, renumber, reorder_lane, sample_flow, set_document, set_document_style,
-    set_logo, step_visual_bottom_rect, step_visual_right_rect, update_step_text, write_drawio,
-    write_pdf, write_svg, write_vsdx,
+    DocumentStyle, FlowLogo, GridSlot, History, Sheet, Side, StepKind, Workbook, add_lane,
+    add_line, chain_step, compact_grid, document_box_rect, import_logo_bytes, layout_flow,
+    line_hops, load_flow_bytes, load_workbook_bytes, move_step_to_slot, renumber, reorder_lane,
+    sample_flow, set_document, set_document_style, set_logo, set_page_breaks,
+    step_visual_bottom_rect, step_visual_right_rect, update_step_text, write_drawio, write_pdf,
+    write_svg, write_vsdx, write_workbook_drawio, write_workbook_vsdx,
 };
+use zip::ZipArchive;
 
 use crate::properties::Rng;
 use crate::{check, is_orthogonal};
@@ -17,7 +21,7 @@ use crate::{check, is_orthogonal};
 const SOAK_STEPS: usize = 220;
 const EXPORT_INTERVAL: usize = 25;
 
-pub(crate) fn verify_edit_undo_layout_export_soak() -> Result<(), String> {
+pub(crate) fn verify_edit_undo_layout_export_soak(out_dir: Option<&Path>) -> Result<(), String> {
     let svg_logo = br##"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="72" viewBox="0 0 180 72"><rect width="180" height="72" rx="8" fill="#1D3863"/></svg>"##;
     let logo =
         import_logo_bytes(svg_logo).map_err(|e| format!("soak import_logo_bytes failed: {e}"))?;
@@ -215,7 +219,104 @@ pub(crate) fn verify_edit_undo_layout_export_soak() -> Result<(), String> {
 
     verify_multiline_document_callouts()?;
     verify_drawio_importer_edge_cases()?;
+    verify_split_pages_export_and_roundtrip(out_dir)?;
 
+    Ok(())
+}
+
+/// Verify split-pages export to `.drawio` and `.vsdx` emits both the full sheet and split pages
+/// (`- Page X of Y`) with native Off-Page Connector pentagons, `p. N` labels, and glued edges,
+/// while re-opening restores the exact original editable sheets without duplicating split tabs.
+fn verify_split_pages_export_and_roundtrip(out_dir: Option<&Path>) -> Result<(), String> {
+    let mut split_flow = set_page_breaks(&sample_flow(), vec![3]);
+    "sheet-1".clone_into(&mut split_flow.id);
+    let mut single_flow = sample_flow();
+    "sheet-2".clone_into(&mut single_flow.id);
+    let wb = Workbook {
+        sheets: vec![
+            Sheet {
+                id: "sheet-1".to_owned(),
+                name: "Main Process".to_owned(),
+                flow: split_flow.clone(),
+            },
+            Sheet {
+                id: "sheet-2".to_owned(),
+                name: "Overview".to_owned(),
+                flow: single_flow,
+            },
+        ],
+        active_sheet: 0,
+    };
+    wb.check_invariants()?;
+
+    // 1. draw.io workbook export: 2 editable sheets + 2 generated split pages = 4 <diagram> tabs.
+    let drawio_xml = write_workbook_drawio(&wb);
+    let diagram_count = drawio_xml.matches("<diagram ").count();
+    check(
+        diagram_count == 4,
+        format!("expected 4 <diagram> tabs (2 sheets + 2 split pages), got {diagram_count}"),
+    )?;
+    check(
+        drawio_xml.contains("Main Process - Page 1 of 2")
+            && drawio_xml.contains("Main Process - Page 2 of 2")
+            && drawio_xml.contains(" - Page 1 of 2")
+            && drawio_xml.contains(" - Page 2 of 2")
+            && drawio_xml.contains("shape=offPageConnector")
+            && drawio_xml.contains("simpulSplitPage=\"1\"")
+            && drawio_xml.contains("p. 2")
+            && drawio_xml.contains("p. 1"),
+        "split-pages draw.io XML missing expected split page tabs, titles, or offPageConnector shapes",
+    )?;
+    let reloaded_drawio = load_workbook_bytes(drawio_xml.as_bytes())
+        .map_err(|e| format!("split-pages load_workbook_bytes(drawio) failed: {e}"))?;
+    check(
+        reloaded_drawio.sheets.len() == 2 && reloaded_drawio == wb,
+        format!(
+            "split-pages draw.io round-trip duplicated or altered sheets: got {} sheets",
+            reloaded_drawio.sheets.len()
+        ),
+    )?;
+
+    // 2. Visio .vsdx workbook export: 2 editable sheets + 2 generated split pages = 4 Visio pages.
+    let vsdx_bytes = write_workbook_vsdx(&wb)
+        .map_err(|e| format!("split-pages write_workbook_vsdx failed: {e}"))?;
+    let mut zip = ZipArchive::new(Cursor::new(&vsdx_bytes))
+        .map_err(|e| format!("split-pages open vsdx zip: {e}"))?;
+    for page_idx in 1..=4 {
+        let part_name = format!("visio/pages/page{page_idx}.xml");
+        let mut entry = zip
+            .by_name(&part_name)
+            .map_err(|e| format!("split-pages vsdx missing {part_name}: {e}"))?;
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut xml)
+            .map_err(|e| format!("split-pages read {part_name}: {e}"))?;
+        if page_idx == 2 || page_idx == 3 {
+            check(
+                xml.contains("SimpulSplitPage")
+                    && xml.contains("Off-page reference")
+                    && xml.contains("off-page-connector")
+                    && xml.contains("off-page-ref"),
+                format!("split-pages vsdx {part_name} missing split tag or Off-page reference"),
+            )?;
+        }
+    }
+    let reloaded_vsdx = load_workbook_bytes(&vsdx_bytes)
+        .map_err(|e| format!("split-pages load_workbook_bytes(vsdx) failed: {e}"))?;
+    check(
+        reloaded_vsdx.sheets.len() == 2 && reloaded_vsdx == wb,
+        format!(
+            "split-pages vsdx round-trip duplicated or altered sheets: got {} sheets",
+            reloaded_vsdx.sheets.len()
+        ),
+    )?;
+
+    // 3. Emit standalone split-page VSDX fixture for live Microsoft Visio COM verification.
+    if let Some(dir) = out_dir {
+        let single_split_vsdx = write_vsdx(&split_flow)
+            .map_err(|e| format!("split-pages single write_vsdx failed: {e}"))?;
+        std::fs::write(dir.join("split_pages.vsdx"), single_split_vsdx)
+            .map_err(|e| format!("write split_pages.vsdx fixture failed: {e}"))?;
+    }
     Ok(())
 }
 

@@ -75,6 +75,9 @@ function Check-PageGeometry {
 
     $laneCount = 0
     $dividerCount = 0
+    $opcCount = 0
+    $opcRefCount = 0
+    $isSplitPage = $false
     $topLaneTop = -1.0
     $titleBorderBottom = -1.0
 
@@ -85,6 +88,9 @@ function Check-PageGeometry {
         $role = if ($s.CellExistsU("Prop.SimpulRole", 0)) { $s.CellsU("Prop.SimpulRole").ResultStr("") } else { "" }
 
         if ($m -eq "CFF Container") {
+            if ($s.CellExistsU("Prop.SimpulSplitPage", 0) -and $s.CellsU("Prop.SimpulSplitPage").ResultStr("") -eq "1") {
+                $isSplitPage = $true
+            }
             $body = $s.Shapes.Item(1)
             $title = $s.Shapes.Item(2)
             $bw = $body.CellsU("Width").ResultIU
@@ -154,7 +160,15 @@ function Check-PageGeometry {
             if ($s.CellsU("FillPattern").ResultIU -ne 1) {
                 $LayoutErrors.Add("[$Phase] number badge $($s.ID) FillPattern != 1 (not opaque white)")
             }
+        } elseif ($role -eq "off-page-connector") {
+            $opcCount += 1
+        } elseif ($role -eq "off-page-ref") {
+            $opcRefCount += 1
         }
+    }
+
+    if ($isSplitPage -and ($opcCount -lt 1 -or $opcRefCount -lt 1)) {
+        $LayoutErrors.Add("[$Phase] Split page missing off-page-connector ($opcCount) or off-page-ref ($opcRefCount)")
     }
 
     if ($dividerCount -ne $laneCount) {

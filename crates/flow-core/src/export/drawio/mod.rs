@@ -2,6 +2,7 @@
 
 mod parse;
 mod read;
+mod split;
 mod write;
 
 pub use read::read_drawio;

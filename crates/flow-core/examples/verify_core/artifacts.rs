@@ -164,6 +164,7 @@ fn parse_xml_strict(label: &str, xml: &str) -> Result<(), String> {
 fn verify_drawio(label: &str, flow: &Flow, xml: &str) -> Result<(), String> {
     parse_xml_strict(label, xml)?;
     let mut reader = Reader::from_str(xml);
+    let mut diagram_index = 0usize;
     let mut vertices = 0usize;
     let mut edges = 0usize;
     let mut has_jump_arc = false;
@@ -172,7 +173,12 @@ fn verify_drawio(label: &str, flow: &Flow, xml: &str) -> Result<(), String> {
     loop {
         match reader.read_event() {
             Ok(Event::Eof) => break,
-            Ok(Event::Start(e) | Event::Empty(e)) if e.name().as_ref() == b"mxCell" => {
+            Ok(Event::Start(e)) if e.name().as_ref() == b"diagram" => {
+                diagram_index += 1;
+            }
+            Ok(Event::Start(e) | Event::Empty(e))
+                if diagram_index <= 1 && e.name().as_ref() == b"mxCell" =>
+            {
                 for attr in e.attributes().flatten() {
                     let key = attr.key.as_ref();
                     let val = attr
@@ -344,9 +350,9 @@ fn verify_vsdx(label: &str, flow: &Flow, bytes: &[u8], expect_hops: bool) -> Res
                                 }
                             }
                             if let (Some(n), Some(v)) = (cell_n.as_deref(), cell_v.as_deref()) {
-                                if n == "PageWidth" {
+                                if n == "PageWidth" && page_width_in.is_none() {
                                     page_width_in = v.parse::<f64>().ok();
-                                } else if n == "PageHeight" {
+                                } else if n == "PageHeight" && page_height_in.is_none() {
                                     page_height_in = v.parse::<f64>().ok();
                                 }
                             }

@@ -97,16 +97,27 @@ pub(super) fn is_swimlane(s: &ResolvedShape<'_>) -> bool {
 pub(super) fn is_structural_chrome(s: &ResolvedShape<'_>) -> bool {
     if matches!(
         s.raw.props.get("SimpulRole").map(String::as_str),
-        Some("logo" | "logo-image" | "code" | "title" | "title-border" | "lane-divider")
+        Some(
+            "logo"
+                | "logo-image"
+                | "code"
+                | "title"
+                | "title-border"
+                | "lane-divider"
+                | "off-page-connector"
+                | "off-page-ref"
+        )
     ) {
         return true;
     }
     let m = s.master_name.to_ascii_lowercase();
     m == "phase list"
         || m == "separator"
+        || m.contains("off-page")
         || s.raw.name_u.eq_ignore_ascii_case("Logo")
         || s.raw.name_u.eq_ignore_ascii_case("Phase List")
         || s.raw.name_u.eq_ignore_ascii_case("Separator")
+        || s.raw.name_u.eq_ignore_ascii_case("Off-page reference")
 }
 
 pub(super) fn is_connector(s: &ResolvedShape<'_>) -> bool {

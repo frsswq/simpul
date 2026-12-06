@@ -69,13 +69,6 @@ pub(super) struct ParsedPage {
     pub connects: Vec<RawConnect>,
 }
 
-pub(super) fn parse_first_page(parts: &Parts) -> Result<ParsedPage, VsdxError> {
-    let mut all = parse_all_pages(parts)?;
-    all.drain(..1)
-        .next()
-        .ok_or_else(|| VsdxError::MissingPart("visio/pages/page1.xml".to_owned()))
-}
-
 pub(super) fn parse_all_pages(parts: &Parts) -> Result<Vec<ParsedPage>, VsdxError> {
     let page_entries = read_all_page_meta(parts)?;
 

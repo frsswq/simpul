@@ -21,21 +21,46 @@ use crate::workbook::{Sheet, Workbook};
 use super::parse::{
     ParsedDiagram, RawCell, cell_role, compute_abs_positions, decode_drawio_style_value,
     find_owning_lane, infer_step_kind, is_off_page_connector_style, is_off_page_ref_label,
-    is_swimlane_cell, parse_all_diagrams, parse_first_diagram, unique_id,
+    is_swimlane_cell, parse_all_diagrams, unique_id,
 };
+
+fn is_simpul_split_page(diagram: &ParsedDiagram) -> bool {
+    diagram.cells.iter().any(|cell| {
+        cell.object_attrs.get("simpulSplitPage").map(String::as_str) == Some("1")
+            || cell.style.get("simpulSplitPage").map(String::as_str) == Some("1")
+    })
+}
 
 /// Read any draw.io (`.drawio`) diagram natively into a validated strict-grid `Flow`.
 ///
 /// Supports both uncompressed `<mxGraphModel>` XML and diagrams.net's default
 /// base64 + raw-deflate + URL-encoded `<diagram>` payload.
 pub fn read_drawio(xml: &str) -> Result<Flow, FlowError> {
-    let diagram = parse_first_diagram(xml)?;
+    let diagrams = parse_all_diagrams(xml)?;
+    let chosen = diagrams
+        .iter()
+        .position(|d| !is_simpul_split_page(d))
+        .unwrap_or(0);
+    let diagram = diagrams
+        .into_iter()
+        .nth(chosen)
+        .ok_or_else(|| FlowError::Validation("draw.io file has no diagrams".to_owned()))?;
     build_flow_from_diagram(diagram)
 }
 
-/// Read all `<diagram>` tabs of a `.drawio` file into a multi-sheet [`Workbook`].
+/// Read all editable `<diagram>` tabs of a `.drawio` file into a multi-sheet [`Workbook`],
+/// ignoring Simpul-generated split-page tabs (`simpulSplitPage="1"`) when full sheets exist.
 pub(crate) fn read_workbook_drawio(xml: &str) -> Result<Workbook, FlowError> {
-    let diagrams = parse_all_diagrams(xml)?;
+    let all_diagrams = parse_all_diagrams(xml)?;
+    let has_non_split = all_diagrams.iter().any(|d| !is_simpul_split_page(d));
+    let diagrams: Vec<ParsedDiagram> = if has_non_split {
+        all_diagrams
+            .into_iter()
+            .filter(|d| !is_simpul_split_page(d))
+            .collect()
+    } else {
+        all_diagrams
+    };
     let mut sheets = Vec::with_capacity(diagrams.len());
     let mut used_ids = HashSet::new();
     for (idx, diagram) in diagrams.into_iter().enumerate() {

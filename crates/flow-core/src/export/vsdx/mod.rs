@@ -8,6 +8,7 @@ mod parse;
 mod read;
 mod resolve;
 mod span;
+mod split;
 
 use std::collections::HashMap;
 
@@ -18,7 +19,7 @@ use crate::header_layout::logo_fit_rect_scaled;
 use crate::model::{
     DocumentStyle, Flow, FlowLogo, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
-use crate::pagination::encode_page_breaks;
+use crate::pagination::{DEFAULT_MAX_COLS_PER_PAGE, split_flow_pages};
 use crate::style::{FRAME_LINE, FRAME_STROKE, INK, PAPER, PX_PER_INCH, STROKE, TEXT_SPACING};
 use crate::template::SOP_TEMPLATE;
 use crate::workbook::Workbook;
@@ -173,12 +174,32 @@ pub(crate) fn write_workbook_vsdx_with_starter(
     };
 
     let mut page_metas: Vec<(String, f64, f64)> = Vec::with_capacity(workbook.sheets.len());
-    for (idx, sheet) in workbook.sheets.iter().enumerate() {
-        let page_num = idx + 1;
+    for sheet in &workbook.sheets {
+        let page_num = page_metas.len() + 1;
         let (page_bytes, page_w, page_h) =
-            build_vsdx_page_xml(&sheet.flow, page_num, masters, &mut parts)?;
+            build_vsdx_page_xml(&sheet.flow, page_num, masters, &mut parts, None)?;
         parts.insert(format!("visio/pages/page{page_num}.xml"), page_bytes);
         page_metas.push((sheet.name.clone(), page_w, page_h));
+
+        let split_pages = split_flow_pages(&sheet.flow, DEFAULT_MAX_COLS_PER_PAGE);
+        if split_pages.len() > 1 {
+            for sp in &split_pages {
+                let sp_num = page_metas.len() + 1;
+                let sp_name = format!(
+                    "{} - Page {} of {}",
+                    sheet.name, sp.page_number, sp.total_pages
+                );
+                let ctx = split::VsdxSplitPageContext {
+                    page_number: sp.page_number,
+                    total_pages: sp.total_pages,
+                    connectors: &sp.off_page_connectors,
+                };
+                let (sp_bytes, sp_w, sp_h) =
+                    build_vsdx_page_xml(&sp.flow, sp_num, masters, &mut parts, Some(ctx))?;
+                parts.insert(format!("visio/pages/page{sp_num}.xml"), sp_bytes);
+                page_metas.push((sp_name, sp_w, sp_h));
+            }
+        }
     }
 
     let metas_ref: Vec<PageMeta<'_>> = page_metas
@@ -194,12 +215,12 @@ pub(crate) fn write_workbook_vsdx_with_starter(
     parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
     parts.insert(
         "visio/pages/_rels/pages.xml.rels".to_owned(),
-        build_pages_rels_xml(workbook.sheets.len())?,
+        build_pages_rels_xml(page_metas.len())?,
     );
     let ct_xml = part_text(&parts, "[Content_Types].xml")?;
     parts.insert(
         "[Content_Types].xml".to_owned(),
-        ensure_page_content_types(&ct_xml, workbook.sheets.len())?,
+        ensure_page_content_types(&ct_xml, page_metas.len())?,
     );
 
     if let Some((_, first_w, first_h)) = page_metas.first()
@@ -222,6 +243,7 @@ fn build_vsdx_page_xml(
     page_num: usize,
     masters: &HashMap<String, MasterInfo>,
     parts: &mut package::Parts,
+    split_ctx: Option<split::VsdxSplitPageContext<'_>>,
 ) -> Result<(Vec<u8>, f64, f64), VsdxError> {
     let cff_master = require_master(masters, CFF_CONTAINER_MASTER)?.clone();
     let list_master = require_master(masters, SWIMLANE_LIST_MASTER)?.clone();
@@ -229,16 +251,21 @@ fn build_vsdx_page_xml(
     let doc_master = require_master(masters, DOCUMENT_MASTER)?.clone();
     let connector_master = require_master(masters, CONNECTOR_MASTER)?.clone();
 
-    let layout = layout_flow(flow);
+    let unshifted_layout = layout_flow(flow);
+    let (layout, left_gutter) = split::expand_split_layout(&unshifted_layout, split_ctx.as_ref());
     let frame = &layout.frame;
     let page_width = (frame.width + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
     let page_height = (frame.height + 2.0 * PAGE_MARGIN_PX) / PX_PER_INCH;
     let mut page = PageWriter::new(page_height, PAGE_MARGIN_PX);
     let template = &SOP_TEMPLATE;
-    let title = flow
+    let base_title = flow
         .fields
         .get(template.title_field)
         .map_or("", String::as_str);
+    let owned_split_title = split_ctx
+        .as_ref()
+        .map(|ctx| split::split_page_title(base_title, ctx.page_number, ctx.total_pages));
+    let title = owned_split_title.as_deref().unwrap_or(base_title);
     let code = flow
         .fields
         .get(template.code_field)
@@ -364,51 +391,7 @@ fn build_vsdx_page_xml(
     let first_lane_y = frame.lanes.first().map_or(frame.title.height, |l| l.rect.y);
     let title_gap_px = (first_lane_y - frame.title.height).max(0.0);
     let cff_rel = format!("SUM(DEPENDSON(1,Sheet.{list_id}!SheetRef()))");
-    let mut cff_prop_storage: Vec<(String, String)> = vec![
-        ("SimpulFlowId".to_owned(), flow.id.clone()),
-        ("SimpulTemplate".to_owned(), flow.template.clone()),
-    ];
-    if let Some(encoded) = encode_page_breaks(flow.page_breaks.as_deref()) {
-        cff_prop_storage.push(("SimpulPageBreaks".to_owned(), encoded));
-    }
-    if let Some(h) = flow.spacing.horizontal {
-        cff_prop_storage.push(("SimpulSpacingH".to_owned(), h.to_string()));
-    }
-    if let Some(v) = flow.spacing.vertical {
-        cff_prop_storage.push(("SimpulSpacingV".to_owned(), v.to_string()));
-    }
-    if let Some(ml) = flow.spacing.left_margin {
-        cff_prop_storage.push(("SimpulMarginL".to_owned(), ml.to_string()));
-    }
-    if let Some(mr) = flow.spacing.right_margin {
-        cff_prop_storage.push(("SimpulMarginR".to_owned(), mr.to_string()));
-    }
-    if let Some(cg) = flow.spacing.encode_col_gaps() {
-        cff_prop_storage.push(("SimpulColGaps".to_owned(), cg));
-    }
-    if let Some(rg) = flow.spacing.encode_row_gaps() {
-        cff_prop_storage.push(("SimpulRowGaps".to_owned(), rg));
-    }
-    if let Some(ls) = flow.logo_scale_pct {
-        cff_prop_storage.push(("SimpulLogoScale".to_owned(), ls.to_string()));
-    }
-    if let Some(ref font) = flow.title_style.font {
-        cff_prop_storage.push(("SimpulTitleFont".to_owned(), font.clone()));
-    }
-    if let Some(size) = flow.title_style.size {
-        cff_prop_storage.push(("SimpulTitleFontSize".to_owned(), size.to_string()));
-    }
-    if let Some(bold) = flow.title_style.bold {
-        cff_prop_storage.push((
-            "SimpulTitleBold".to_owned(),
-            if bold { "1" } else { "0" }.to_owned(),
-        ));
-    }
-    for (key, val) in &flow.fields {
-        if key != template.title_field && key != template.code_field {
-            cff_prop_storage.push((format!("SimpulField_{key}"), val.clone()));
-        }
-    }
+    let cff_prop_storage = split::build_cff_props(flow, template, split_ctx.is_some());
     let cff_props: Vec<(&str, &str)> = cff_prop_storage
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -746,6 +729,21 @@ fn build_vsdx_page_xml(
         &doc_back_sheet_ids,
         &doc_sheet_ids,
     )?;
+
+    // 8. Emit native Visio Off-Page Reference pentagons, `p. N` labels, and glued connectors.
+    if let Some(ref ctx) = split_ctx {
+        split::emit_vsdx_off_page_connectors(
+            &mut page,
+            flow,
+            &unshifted_layout,
+            ctx.connectors,
+            frame.width,
+            left_gutter,
+            &step_sheet_by_id,
+            &connector_master,
+            &mut alloc,
+        )?;
+    }
 
     Ok((page.into_xml_bytes()?, page_width, page_height))
 }

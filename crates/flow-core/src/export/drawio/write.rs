@@ -13,15 +13,19 @@ use crate::geometry::{
 };
 use crate::header_layout::logo_fit_rect_scaled;
 use crate::model::{
-    DocumentStyle, Flow, FlowLogo, Point, Side, Step, StepKind, TextStyle, Waypoint,
+    DocumentStyle, Flow, FlowLogo, Point, Rect, Side, Step, StepKind, TextStyle, Waypoint,
 };
-use crate::pagination::encode_page_breaks;
+use crate::pagination::{
+    DEFAULT_MAX_COLS_PER_PAGE, encode_page_breaks, opc_gutters, split_flow_pages,
+};
 use crate::style::{
     DOCUMENT_FONT_SIZE, FONT, FRAME_LINE, FRAME_STROKE, INK, JUMP_SIZE, LANE_DIVIDER,
     NUMBER_FONT_SIZE, STROKE, TEXT_SPACING,
 };
 use crate::template::SOP_TEMPLATE;
-use crate::workbook::Workbook;
+use crate::workbook::{Sheet, Workbook};
+
+use super::split::{SplitPageContext, split_page_title, write_drawio_off_page_connectors};
 
 fn box_style() -> String {
     format!(
@@ -121,7 +125,7 @@ fn document_back_style() -> String {
     )
 }
 
-fn line_style() -> String {
+pub(super) fn line_style() -> String {
     format!(
         "edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=0;jettySize=20;endArrow=open;strokeWidth={STROKE};jumpStyle=arc;jumpSize={JUMP_SIZE};"
     )
@@ -146,7 +150,7 @@ fn escape_xml_attr_multiline(value: &str) -> String {
     out
 }
 
-fn write_vertex(
+pub(super) fn write_vertex(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     id: &str,
     parent: &str,
@@ -194,6 +198,7 @@ fn write_title_object(
     style: &str,
     width: f64,
     height: f64,
+    is_split_page: bool,
 ) -> std::io::Result<()> {
     let w_s = num(width);
     let h_s = num(height);
@@ -203,6 +208,9 @@ fn write_title_object(
         ("simpulRole", "title"),
         ("simpulTemplate", flow.template.as_str()),
     ]);
+    if is_split_page {
+        obj = obj.with_attribute(("simpulSplitPage", "1"));
+    }
 
     let page_breaks_attr = encode_page_breaks(flow.page_breaks.as_deref());
     let spacing_h_attr = flow.spacing.horizontal.map(|h| h.to_string());
@@ -277,6 +285,10 @@ fn is_valid_xml_attr_suffix(key: &str) -> bool {
 }
 
 /// Serialize a multi-sheet [`Workbook`] as a multi-`<diagram>` native draw.io `<mxfile>`.
+///
+/// When a sheet has `page_breaks` enabled and splits into multiple pages, both the full editable
+/// sheet and its split pages (`<Sheet> - Page X of Y`) are emitted with native off-page
+/// connectors and `simpulSplitPage="1"` metadata so re-opening restores the original sheets.
 pub fn write_workbook_drawio(workbook: &Workbook) -> String {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     if writer
@@ -284,7 +296,23 @@ pub fn write_workbook_drawio(workbook: &Workbook) -> String {
         .with_attribute(("host", "simpul"))
         .write_inner_content(|w| {
             for sheet in &workbook.sheets {
-                write_diagram_element(w, &sheet.flow, &sheet.id, &sheet.name)?;
+                write_diagram_element(w, &sheet.flow, &sheet.id, &sheet.name, None)?;
+                let split_pages = split_flow_pages(&sheet.flow, DEFAULT_MAX_COLS_PER_PAGE);
+                if split_pages.len() > 1 {
+                    for page in &split_pages {
+                        let tab_id = format!("{}-page-{}", sheet.id, page.page_number);
+                        let tab_name = format!(
+                            "{} - Page {} of {}",
+                            sheet.name, page.page_number, page.total_pages
+                        );
+                        let ctx = SplitPageContext {
+                            page_number: page.page_number,
+                            total_pages: page.total_pages,
+                            connectors: &page.off_page_connectors,
+                        };
+                        write_diagram_element(w, &page.flow, &tab_id, &tab_name, Some(ctx))?;
+                    }
+                }
             }
             Ok(())
         })
@@ -298,7 +326,8 @@ pub fn write_workbook_drawio(workbook: &Workbook) -> String {
 }
 
 /// Serialize `flow` as native draw.io XML with swimlane containers, child step badges,
-/// child document callouts, native shapes, and orthogonal connectors.
+/// child document callouts, native shapes, and orthogonal connectors (plus split-page tabs
+/// when `page_breaks` splits the diagram into multiple pages).
 pub fn write_drawio(flow: &Flow) -> String {
     let template = &SOP_TEMPLATE;
     let title = flow
@@ -306,18 +335,15 @@ pub fn write_drawio(flow: &Flow) -> String {
         .get(template.title_field)
         .map_or("", String::as_str);
     let diagram_name = if title.is_empty() { "Page-1" } else { title };
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    if writer
-        .create_element("mxfile")
-        .with_attribute(("host", "simpul"))
-        .write_inner_content(|w| write_diagram_element(w, flow, &flow.id, diagram_name))
-        .is_err()
-    {
-        return String::new();
-    }
-    let mut xml = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
-    xml.push('\n');
-    xml
+    let wb = Workbook {
+        sheets: vec![Sheet {
+            id: flow.id.clone(),
+            name: diagram_name.to_owned(),
+            flow: flow.clone(),
+        }],
+        active_sheet: 0,
+    };
+    write_workbook_drawio(&wb)
 }
 
 fn write_diagram_element(
@@ -325,17 +351,34 @@ fn write_diagram_element(
     flow: &Flow,
     diagram_id: &str,
     diagram_name: &str,
+    split_ctx: Option<SplitPageContext<'_>>,
 ) -> std::io::Result<()> {
     let layout = layout_flow(flow);
-    let frame = &layout.frame;
+    let (left_gutter, right_gutter) = split_ctx
+        .as_ref()
+        .map_or((0.0, 0.0), |ctx| opc_gutters(ctx.connectors));
+    let mut frame = layout.frame.clone();
+    if left_gutter > 0.0 || right_gutter > 0.0 {
+        frame.width += left_gutter + right_gutter;
+        frame.title.width = frame.width;
+        frame.code.x = frame.width - frame.code.width;
+        for lane in &mut frame.lanes {
+            lane.rect.width = frame.width;
+        }
+    }
+    let frame = &frame;
     let template = &SOP_TEMPLATE;
     let steps = step_by_id(flow);
     let paths = &layout.line_paths;
 
-    let title = flow
+    let base_title = flow
         .fields
         .get(template.title_field)
         .map_or("", String::as_str);
+    let owned_split_title = split_ctx
+        .as_ref()
+        .map(|ctx| split_page_title(base_title, ctx.page_number, ctx.total_pages));
+    let title = owned_split_title.as_deref().unwrap_or(base_title);
     let code = flow
         .fields
         .get(template.code_field)
@@ -383,6 +426,7 @@ fn write_diagram_element(
                             &title_style,
                             frame.title.width,
                             frame.title.height,
+                            split_ctx.is_some(),
                         )?;
 
                         let logo_box_style = format!(
@@ -529,7 +573,7 @@ fn write_diagram_element(
                                                     .with_attribute(("as", "points"))
                                                     .write_inner_content(|w| {
                                                         for pt in waypoints {
-                                                            let px_s = num(pt.x);
+                                                            let px_s = num(pt.x + left_gutter);
                                                             let py_s = num(pt.y);
                                                             w.create_element("mxPoint")
                                                                 .with_attributes([
@@ -575,9 +619,15 @@ fn write_diagram_element(
                                 let doc_style = document_style();
                                 let doc_back_style = document_back_style();
                                 for step in &flow.steps {
-                                    let Some(rect) = layout.step_rect(&step.id) else {
+                                    let Some(raw_rect) = layout.step_rect(&step.id) else {
                                         continue;
                                     };
+                                    let rect = Rect::new(
+                                        raw_rect.x + left_gutter,
+                                        raw_rect.y,
+                                        raw_rect.width,
+                                        raw_rect.height,
+                                    );
                                     let (parent, dy) = if step.is_multi_lane() {
                                         ("1".to_owned(), 0.0)
                                     } else {
@@ -643,6 +693,16 @@ fn write_diagram_element(
                                         )?;
                                     }
                                 }
+                                if let Some(ref ctx) = split_ctx {
+                                    write_drawio_off_page_connectors(
+                                        w,
+                                        flow,
+                                        &layout,
+                                        ctx.connectors,
+                                        frame.width,
+                                        left_gutter,
+                                    )?;
+                                }
                                 Ok(())
                             })?;
                             Ok(())
@@ -666,7 +726,7 @@ fn label_offset(path: &[Point]) -> f64 {
     -1.0 + (2.0 * along) / total
 }
 
-const fn fraction(side: Side, at: f64) -> (f64, f64) {
+pub(super) const fn fraction(side: Side, at: f64) -> (f64, f64) {
     match side {
         Side::Left => (0.0, at),
         Side::Right => (1.0, at),
@@ -675,7 +735,7 @@ const fn fraction(side: Side, at: f64) -> (f64, f64) {
     }
 }
 
-fn num(value: f64) -> String {
+pub(super) fn num(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
     let normalized = if rounded == 0.0 { 0.0 } else { rounded };
     format!("{normalized}")

@@ -721,7 +721,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     verify_edits_and_history()?;
     workbook::verify_workbook_header_and_spacing()?;
     prop_span::verify_multi_lane_support(out_dir.as_deref())?;
-    soak::verify_edit_undo_layout_export_soak()?;
+    soak::verify_edit_undo_layout_export_soak(out_dir.as_deref())?;
     properties::run_all_properties()?;
     if let Some(dir) = traces_dir.as_deref() {
         conformance::write_core_traces(dir)?;

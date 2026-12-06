@@ -673,6 +673,29 @@ impl PageWriter {
         Ok(())
     }
 
+    /// Emit a native Visio 5-vertex closed pentagon shape for an Off-Page Connector badge.
+    pub(super) fn pentagon_shape(
+        &mut self,
+        id: usize,
+        rect: Rect,
+        pentagon: &[Point; 5],
+        tag: &str,
+    ) -> Result<(), VsdxError> {
+        let width = rect.width / PX_PER_INCH;
+        let height = rect.height / PX_PER_INCH;
+        let pin_x = self.x(rect.x) + width / 2.0;
+        let pin_y = self.y(rect.y) - height / 2.0;
+        super::split::write_pentagon_shape(
+            &mut self.shapes_writer,
+            id,
+            rect,
+            pentagon,
+            pin_x,
+            pin_y,
+            tag,
+        )
+    }
+
     /// Emit a native Visio `Type="Foreign"` PNG bitmap shape linked via `rIdLogo`.
     pub(super) fn foreign_logo(&mut self, id: usize, rect: Rect) -> Result<(), VsdxError> {
         let width = rect.width / PX_PER_INCH;

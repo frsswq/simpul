@@ -15,13 +15,19 @@ use crate::workbook::{Sheet, Workbook};
 
 use super::media::extract_logo_from_vsdx;
 use super::package::{Parts, unzip_parts};
-use super::parse::{ParsedPage, parse_all_pages, parse_first_page};
+use super::parse::{ParsedPage, parse_all_pages};
 use super::resolve::{
     ResolvedShape, clean_visio_text, compute_frame_offset, extract_group_heading,
     find_callout_target, group_connects, infer_step_kind, is_cff_container, is_connector,
     is_structural_chrome, is_swimlane, is_swimlane_list, nearest_lane_band, resolve_shape, round2,
     unique_id,
 };
+
+fn is_simpul_split_page(page: &ParsedPage) -> bool {
+    page.shapes
+        .iter()
+        .any(|shape| shape.props.get("SimpulSplitPage").map(String::as_str) == Some("1"))
+}
 
 /// Read any Microsoft Visio `.vsdx` archive natively into a validated strict-grid `Flow`.
 ///
@@ -30,17 +36,35 @@ use super::resolve::{
 pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
     let parts = unzip_parts(bytes)
         .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
-    let parsed = parse_first_page(&parts)
+    let pages = parse_all_pages(&parts)
         .map_err(|err| FlowError::Validation(format!("could not parse Visio page: {err}")))?;
+    let chosen = pages
+        .iter()
+        .position(|p| !is_simpul_split_page(p))
+        .unwrap_or(0);
+    let parsed = pages
+        .into_iter()
+        .nth(chosen)
+        .ok_or_else(|| FlowError::Validation("Visio archive has no pages".to_owned()))?;
     build_flow_from_page(parsed, &parts)
 }
 
-/// Read every foreground page of a Microsoft Visio `.vsdx` archive into a multi-sheet [`Workbook`].
+/// Read every editable foreground page of a Microsoft Visio `.vsdx` archive into a multi-sheet
+/// [`Workbook`], ignoring Simpul-generated split pages (`SimpulSplitPage="1"`) when full sheets exist.
 pub(crate) fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
     let parts = unzip_parts(bytes)
         .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
-    let pages = parse_all_pages(&parts)
+    let all_pages = parse_all_pages(&parts)
         .map_err(|err| FlowError::Validation(format!("could not parse Visio pages: {err}")))?;
+    let has_non_split = all_pages.iter().any(|p| !is_simpul_split_page(p));
+    let pages: Vec<ParsedPage> = if has_non_split {
+        all_pages
+            .into_iter()
+            .filter(|p| !is_simpul_split_page(p))
+            .collect()
+    } else {
+        all_pages
+    };
 
     let mut sheets = Vec::with_capacity(pages.len());
     for (idx, parsed) in pages.into_iter().enumerate() {

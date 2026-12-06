@@ -36,12 +36,6 @@ pub(super) struct ParsedDiagram {
     pub cells: Vec<RawCell>,
 }
 
-pub(super) fn parse_first_diagram(xml: &str) -> Result<ParsedDiagram, FlowError> {
-    parse_all_diagrams(xml)?.into_iter().next().ok_or_else(|| {
-        FlowError::Validation("draw.io file does not contain a diagram or mxGraphModel".to_owned())
-    })
-}
-
 pub(super) fn parse_all_diagrams(xml: &str) -> Result<Vec<ParsedDiagram>, FlowError> {
     let mut reader = Reader::from_str(xml);
     let mut saw_any_diagram = false;

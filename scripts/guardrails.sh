@@ -623,7 +623,7 @@ if (( SKIP_CARGO == 0 )); then
             {
                 echo "["
                 first_item=1
-                for fixture in sample stress large large_workbook multilane; do
+                for fixture in sample stress large large_workbook multilane split_pages; do
                     win_vsdx="$(wslpath -w "$tmp_out/${fixture}.vsdx")"
                     min_shapes=12
                     min_connects=12
@@ -637,6 +637,9 @@ if (( SKIP_CARGO == 0 )); then
                     fi
                     if [[ "$fixture" == "large_workbook" ]]; then
                         min_pages=2
+                    fi
+                    if [[ "$fixture" == "split_pages" ]]; then
+                        min_pages=3
                     fi
                     win_png=""
                     if [[ -n "$png_dir" ]]; then
