@@ -1,9 +1,9 @@
 //! Step shape, document overlay, resize handles, ports, and `AutoConnect` painting.
 
 use flow_core::{
-    ComputedLayout, DOCUMENT_FONT_SIZE, DocumentStyle, FONT, Flow, NUMBER_FONT_SIZE, Point, Rect,
-    STROKE, SUBPROCESS_BAR, Side, Step, StepKind, TEXT_SPACING, anchor_permille_to_frac,
-    document_box_rect, document_stack_back_rect, end_point_step_at, number_box_rect, shows_number,
+    ComputedLayout, DOCUMENT_FONT_SIZE, DocumentStyle, FONT, Flow, NUMBER_FONT_SIZE, Rect, STROKE,
+    SUBPROCESS_BAR, Side, Step, StepKind, TEXT_SPACING, anchor_permille_to_frac, document_box_rect,
+    document_stack_back_rect, end_point_step_at, number_box_rect, shows_number,
     step_connection_ports,
 };
 use gpui::{
@@ -27,8 +27,11 @@ use crate::theme::{MUTED_FOREGROUND, UI_FONT_FAMILY};
 pub(super) enum PortDisplay {
     /// No glue points (the default outside connector drags).
     Hidden,
-    /// Every glue point, while a connector is being drawn and the step is a possible target.
-    All,
+    /// Every glue point, while a connector is being drawn and the step is a possible target,
+    /// with an optional actively snapped static glue point highlighted in red.
+    All {
+        snapped: Option<(Side, Option<u16>)>,
+    },
     /// Only the glue point under the idle pointer.
     One { side: Side, anchor: Option<u16> },
 }
@@ -209,35 +212,62 @@ pub(super) fn paint_step(
 
     // Connection points: every point during a connector drag, otherwise only the hovered one.
     if !editing {
-        let points: Vec<Point> = match ports {
-            PortDisplay::Hidden => Vec::new(),
-            PortDisplay::All => step_connection_ports(flow, layout, step)
-                .into_iter()
-                .map(|port| port.point)
-                .collect(),
-            PortDisplay::One { side, anchor } => vec![end_point_step_at(
-                step.kind,
-                rect,
-                side,
-                anchor_permille_to_frac(anchor),
-            )],
-        };
-        let active = matches!(ports, PortDisplay::One { .. });
-        for world in points {
-            let sp = to_screen(viewport, camera, world);
-            let r = px(if active { 4.5 } else { 3.5 });
-            window.paint_quad(quad(
-                Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
-                Corners::all(r),
-                if active {
-                    color_accent()
-                } else {
-                    color_paper()
-                },
-                Edges::all(px(1.5)),
-                color_accent(),
-                BorderStyle::Solid,
-            ));
+        match ports {
+            PortDisplay::Hidden => {}
+            PortDisplay::All { snapped } => {
+                for port in step_connection_ports(flow, layout, step) {
+                    let sp = to_screen(viewport, camera, port.point);
+                    let r = px(3.5);
+                    window.paint_quad(quad(
+                        Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
+                        Corners::all(r),
+                        color_paper(),
+                        Edges::all(px(1.5)),
+                        color_accent(),
+                        BorderStyle::Solid,
+                    ));
+                }
+                if let Some((side, anchor)) = snapped {
+                    let world =
+                        end_point_step_at(step.kind, rect, side, anchor_permille_to_frac(anchor));
+                    let sp = to_screen(viewport, camera, world);
+                    let outer = px(7.5);
+                    window.paint_quad(quad(
+                        Bounds::new(
+                            point(sp.x - outer, sp.y - outer),
+                            size(outer * 2.0, outer * 2.0),
+                        ),
+                        Corners::all(outer),
+                        gpui::transparent_black(),
+                        Edges::all(px(1.5)),
+                        color_danger(),
+                        BorderStyle::Solid,
+                    ));
+                    let r = px(4.5);
+                    window.paint_quad(quad(
+                        Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
+                        Corners::all(r),
+                        color_danger(),
+                        Edges::all(px(1.5)),
+                        color_paper(),
+                        BorderStyle::Solid,
+                    ));
+                }
+            }
+            PortDisplay::One { side, anchor } => {
+                let world =
+                    end_point_step_at(step.kind, rect, side, anchor_permille_to_frac(anchor));
+                let sp = to_screen(viewport, camera, world);
+                let r = px(4.5);
+                window.paint_quad(quad(
+                    Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
+                    Corners::all(r),
+                    color_accent(),
+                    Edges::all(px(1.5)),
+                    color_paper(),
+                    BorderStyle::Solid,
+                ));
+            }
         }
     }
 

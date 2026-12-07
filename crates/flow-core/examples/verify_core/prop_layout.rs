@@ -8,10 +8,10 @@ use flow_core::{
     document_box_rect, document_stack_back_rect, end_point_rect, insert_column, insert_lane_at,
     layout_flow, line_hops, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
     move_steps_by_delta, new_flow, orthogonal_path, path_through, place_step,
-    place_step_in_new_column, place_step_in_new_track, reconnect_line, remove_items, remove_lane,
-    rename_lane, renumber, reorder_lane, reset_line_sides, resolve_all_line_sides,
-    route_orthogonal_avoiding, set_document, set_label, set_layout_spacing, set_line_sides,
-    set_line_via, simplify, step_visual_bottom_rect, step_visual_right_rect,
+    place_step_in_new_column, place_step_in_new_track, preview_line_sides, reconnect_line,
+    remove_items, remove_lane, rename_lane, renumber, reorder_lane, reset_line_sides,
+    resolve_all_line_sides, route_orthogonal_avoiding, set_document, set_label, set_layout_spacing,
+    set_line_sides, set_line_via, simplify, step_visual_bottom_rect, step_visual_right_rect,
 };
 
 use crate::properties::{Rng, gen_valid_flow};
@@ -750,6 +750,45 @@ pub(crate) fn prop_connector_priority_vias_and_ports() -> Result<(), String> {
         format!(
             "Decision Yes with doc callout should choose (Right, Top), got {:?}",
             df_ends[0]
+        ),
+    )?;
+    // preview_line_sides must match resolve_all_line_sides for both new and reconnected lines,
+    // including Decision Yes/No conventions and port deconfliction.
+    let df_layout = layout_flow(&df);
+    let reconn_preview = preview_line_sides(
+        &df,
+        &df_layout,
+        Some(&dl),
+        &End::auto(&dec),
+        &End::auto(&tgt),
+    );
+    check(
+        reconn_preview == Some(df_ends[0]),
+        format!(
+            "preview_line_sides reconnect mismatch: preview={reconn_preview:?}, actual={:?}",
+            df_ends[0]
+        ),
+    )?;
+    let (df2, Some(extra)) = place_step(&df, StepKind::Process, GridSlot::new(&l0, 0, 1)) else {
+        return Err("failed placing extra step".to_owned());
+    };
+    let df2_layout = layout_flow(&df2);
+    let cand_from = End::auto(&dec);
+    let cand_to = End::auto(&extra);
+    let add_preview = preview_line_sides(&df2, &df2_layout, None, &cand_from, &cand_to);
+    let (df3, Some(new_lid)) = add_line(&df2, cand_from, cand_to) else {
+        return Err("failed adding extra line".to_owned());
+    };
+    let new_idx = df3
+        .lines
+        .iter()
+        .position(|l| l.id == new_lid)
+        .ok_or_else(|| "missing newly added line".to_owned())?;
+    let actual_new = resolve_all_line_sides(&df3)[new_idx];
+    check(
+        add_preview == Some(actual_new),
+        format!(
+            "preview_line_sides add mismatch with port deconfliction: preview={add_preview:?}, actual={actual_new:?}"
         ),
     )?;
 

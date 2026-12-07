@@ -4,6 +4,7 @@
 
 mod conformance;
 mod io;
+mod snap;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -773,6 +774,7 @@ pub fn verify_desktop_state_machines_with_traces(traces_dir: Option<&Path>) -> R
     prop_popovers_pages_and_commands(&mut rng)?;
     prop_paint_atlas_and_logo_cache()?;
     prop_ui_regressions(&mut rng)?;
+    snap::prop_connector_drop_snapping()?;
     if let Some(dir) = traces_dir {
         conformance::write_desktop_traces(dir)?;
     }

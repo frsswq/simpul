@@ -1,15 +1,14 @@
 //! Viewport scroll/zoom controls and live orthogonal connector preview.
 
 use flow_core::{
-    ComputedLayout, Flow, Point, StepKind, anchor_permille_to_frac, best_sides_between,
-    end_point_step_at, nearest_side_rect, orthogonal_path, resolve_end_anchor_frac,
+    ComputedLayout, End, Flow, Point, Side, StepKind, anchor_permille_to_frac, end_point_step_at,
+    nearest_side_rect, orthogonal_path, preview_line_sides, resolve_end_anchor_frac,
 };
 use gpui::{Context, ScrollDelta, ScrollEvent, Window};
 
 use super::super::FlowchartEditor;
 use super::super::state::EditorMode;
-use super::drag::DropTarget;
-use crate::canvas_geom::{hit_connection_port, hit_step};
+use crate::canvas_geom::{ConnectorDropTarget, hit_connector_drop_target};
 use crate::paint::ConnectionPreview;
 
 impl FlowchartEditor {
@@ -94,10 +93,21 @@ impl FlowchartEditor {
                 let from_rect = layout.step_rect(from_step)?;
                 let fs_step = live.steps.iter().find(|s| s.id == *from_step);
                 let from_kind = fs_step.map_or(StepKind::Process, |s| s.kind);
-                let side = from_side.unwrap_or_else(|| nearest_side_rect(from_rect, *cursor_world));
+                let from_end = match from_side {
+                    Some(side) => End::with_side_and_anchor(from_step, *side, *from_anchor),
+                    None => End::auto(from_step),
+                };
                 let target = self.resolve_drop_target(layout, *cursor_world, from_step);
-                let (end_pt, to_side, target_step, other_step, other_rect) = match target {
-                    Some(DropTarget::StaticPort {
+                let (
+                    side,
+                    end_pt,
+                    to_side,
+                    dynamic_target_step,
+                    snapped_port,
+                    other_step,
+                    other_rect,
+                ) = match target {
+                    Some(ConnectorDropTarget::StaticPort {
                         step_id,
                         side: ts,
                         anchor: ta,
@@ -105,20 +115,48 @@ impl FlowchartEditor {
                         let ts_rect = layout.step_rect(&step_id)?;
                         let ts_step = live.steps.iter().find(|s| s.id == step_id);
                         let ts_kind = ts_step.map_or(StepKind::Process, |s| s.kind);
-                        let end_pt =
-                            end_point_step_at(ts_kind, ts_rect, ts, anchor_permille_to_frac(ta));
-                        (end_pt, ts, Some(step_id), ts_step, Some(ts_rect))
+                        let to_end = End::with_side_and_anchor(&step_id, ts, ta);
+                        let (fs, resolved_ts) =
+                            preview_line_sides(live, layout, None, &from_end, &to_end).unwrap_or((
+                                from_side
+                                    .unwrap_or_else(|| nearest_side_rect(from_rect, *cursor_world)),
+                                ts,
+                            ));
+                        let to_frac = ts_step.map_or_else(
+                            || anchor_permille_to_frac(ta),
+                            |step| {
+                                resolve_end_anchor_frac(
+                                    step,
+                                    ts_rect,
+                                    resolved_ts,
+                                    ta,
+                                    fs_step,
+                                    Some(from_rect),
+                                )
+                            },
+                        );
+                        let end_pt = end_point_step_at(ts_kind, ts_rect, resolved_ts, to_frac);
+                        let snapped_anchor = ta
+                            .or_else(|| Some((to_frac * 1000.0).round().clamp(50.0, 950.0) as u16));
+                        (
+                            fs,
+                            end_pt,
+                            resolved_ts,
+                            None,
+                            Some((step_id, resolved_ts, snapped_anchor)),
+                            ts_step,
+                            Some(ts_rect),
+                        )
                     }
-                    Some(DropTarget::DynamicBody {
-                        step_id,
-                        preview_side,
-                    }) => {
+                    Some(ConnectorDropTarget::DynamicBody { step_id }) => {
                         let ts_rect = layout.step_rect(&step_id)?;
                         let ts_step = live.steps.iter().find(|s| s.id == step_id);
-                        let ts_side = match (fs_step, ts_step) {
-                            (Some(fs), Some(ts)) => best_sides_between(live, fs, ts).1,
-                            _ => preview_side,
-                        };
+                        let to_end = End::auto(&step_id);
+                        let fallback_fs = from_side
+                            .unwrap_or_else(|| nearest_side_rect(from_rect, *cursor_world));
+                        let (fs, ts_side) =
+                            preview_line_sides(live, layout, None, &from_end, &to_end)
+                                .unwrap_or((fallback_fs, Side::Left));
                         let to_frac = ts_step.map_or(0.5, |ts| {
                             resolve_end_anchor_frac(
                                 ts,
@@ -135,9 +173,21 @@ impl FlowchartEditor {
                             ts_side,
                             to_frac,
                         );
-                        (end_pt, ts_side, Some(step_id), ts_step, Some(ts_rect))
+                        (
+                            fs,
+                            end_pt,
+                            ts_side,
+                            Some(step_id),
+                            None,
+                            ts_step,
+                            Some(ts_rect),
+                        )
                     }
-                    None => (*cursor_world, side.opposite(), None, None, None),
+                    None => {
+                        let fs = from_side
+                            .unwrap_or_else(|| nearest_side_rect(from_rect, *cursor_world));
+                        (fs, *cursor_world, fs.opposite(), None, None, None, None)
+                    }
                 };
                 let from_frac = fs_step.map_or_else(
                     || anchor_permille_to_frac(*from_anchor),
@@ -155,58 +205,103 @@ impl FlowchartEditor {
                 let start = end_point_step_at(from_kind, from_rect, side, from_frac);
                 Some(ConnectionPreview {
                     path: orthogonal_path(start, side, end_pt, to_side, None),
-                    target_step,
+                    dynamic_target_step,
+                    snapped_port,
                 })
             }
             EditorMode::ReconnectingLine {
+                line_id,
                 moving_from,
                 fixed_end,
                 cursor_world,
-                ..
             } => {
                 let fixed_rect = layout.step_rect(&fixed_end.step)?;
                 let fixed_step = live.steps.iter().find(|s| s.id == fixed_end.step);
-                let fixed_side = fixed_end
+                let fallback_fixed_side = fixed_end
                     .side
                     .unwrap_or_else(|| nearest_side_rect(fixed_rect, *cursor_world));
                 let target = self.resolve_drop_target(layout, *cursor_world, &fixed_end.step);
-                let (drag_pt, drag_side, target_step, other_step, other_rect) = match target {
-                    Some(DropTarget::StaticPort {
+                let (
+                    fixed_side,
+                    drag_pt,
+                    drag_side,
+                    dynamic_target_step,
+                    snapped_port,
+                    other_step,
+                    other_rect,
+                ) = match target {
+                    Some(ConnectorDropTarget::StaticPort {
                         step_id,
                         side: ts,
                         anchor: ta,
                     }) => {
                         let ts_rect = layout.step_rect(&step_id)?;
                         let ts_step = live.steps.iter().find(|s| s.id == step_id);
+                        let moved_end = End::with_side_and_anchor(&step_id, ts, ta);
+                        let (cand_from, cand_to) = if *moving_from {
+                            (&moved_end, fixed_end)
+                        } else {
+                            (fixed_end, &moved_end)
+                        };
+                        let (resolved_fixed, resolved_drag) =
+                            preview_line_sides(live, layout, Some(line_id), cand_from, cand_to)
+                                .map_or((fallback_fixed_side, ts), |(fs, es)| {
+                                    if *moving_from { (es, fs) } else { (fs, es) }
+                                });
+                        let drag_frac = ts_step.map_or_else(
+                            || anchor_permille_to_frac(ta),
+                            |step| {
+                                resolve_end_anchor_frac(
+                                    step,
+                                    ts_rect,
+                                    resolved_drag,
+                                    ta,
+                                    fixed_step,
+                                    Some(fixed_rect),
+                                )
+                            },
+                        );
                         let pt = end_point_step_at(
                             ts_step.map_or(StepKind::Process, |s| s.kind),
                             ts_rect,
-                            ts,
-                            anchor_permille_to_frac(ta),
+                            resolved_drag,
+                            drag_frac,
                         );
-                        (pt, ts, Some(step_id), ts_step, Some(ts_rect))
+                        let snapped_anchor = ta.or_else(|| {
+                            Some((drag_frac * 1000.0).round().clamp(50.0, 950.0) as u16)
+                        });
+                        (
+                            resolved_fixed,
+                            pt,
+                            resolved_drag,
+                            None,
+                            Some((step_id, resolved_drag, snapped_anchor)),
+                            ts_step,
+                            Some(ts_rect),
+                        )
                     }
-                    Some(DropTarget::DynamicBody {
-                        step_id,
-                        preview_side,
-                    }) => {
+                    Some(ConnectorDropTarget::DynamicBody { step_id }) => {
                         let ts_rect = layout.step_rect(&step_id)?;
                         let other_step = live.steps.iter().find(|s| s.id == step_id);
-                        let ts_side = match (fixed_step, other_step) {
-                            (Some(fs), Some(os)) => {
-                                if *moving_from {
-                                    best_sides_between(live, os, fs).0
-                                } else {
-                                    best_sides_between(live, fs, os).1
-                                }
-                            }
-                            _ => preview_side,
+                        let moved_end = End::auto(&step_id);
+                        let (cand_from, cand_to) = if *moving_from {
+                            (&moved_end, fixed_end)
+                        } else {
+                            (fixed_end, &moved_end)
                         };
+                        let (resolved_fixed, resolved_drag) =
+                            preview_line_sides(live, layout, Some(line_id), cand_from, cand_to)
+                                .map_or(
+                                    (fallback_fixed_side, fallback_fixed_side.opposite()),
+                                    |(fs, es)| {
+                                        if *moving_from { (es, fs) } else { (fs, es) }
+                                    },
+                                );
                         let drag_frac = other_step.map_or(0.5, |os| {
                             resolve_end_anchor_frac(
                                 os,
                                 ts_rect,
-                                ts_side,
+                                resolved_drag,
                                 None,
                                 fixed_step,
                                 Some(fixed_rect),
@@ -215,12 +310,28 @@ impl FlowchartEditor {
                         let pt = end_point_step_at(
                             other_step.map_or(StepKind::Process, |s| s.kind),
                             ts_rect,
-                            ts_side,
+                            resolved_drag,
                             drag_frac,
                         );
-                        (pt, ts_side, Some(step_id), other_step, Some(ts_rect))
+                        (
+                            resolved_fixed,
+                            pt,
+                            resolved_drag,
+                            Some(step_id),
+                            None,
+                            other_step,
+                            Some(ts_rect),
+                        )
                     }
-                    None => (*cursor_world, fixed_side.opposite(), None, None, None),
+                    None => (
+                        fallback_fixed_side,
+                        *cursor_world,
+                        fallback_fixed_side.opposite(),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
                 };
                 let fixed_frac = fixed_step.map_or_else(
                     || anchor_permille_to_frac(fixed_end.anchor),
@@ -246,7 +357,11 @@ impl FlowchartEditor {
                 } else {
                     orthogonal_path(fixed_pt, fixed_side, drag_pt, drag_side, None)
                 };
-                Some(ConnectionPreview { path, target_step })
+                Some(ConnectionPreview {
+                    path,
+                    dynamic_target_step,
+                    snapped_port,
+                })
             }
             _ => None,
         }
@@ -257,32 +372,13 @@ impl FlowchartEditor {
         layout: &ComputedLayout,
         world_pt: Point,
         excluded_step: &str,
-    ) -> Option<DropTarget> {
-        let flow = self.flow();
-        for step in flow.steps.iter().rev() {
-            if step.id == excluded_step {
-                continue;
-            }
-            if let Some((side, anchor)) =
-                hit_connection_port(flow, layout, step, world_pt, self.camera.zoom)
-            {
-                return Some(DropTarget::StaticPort {
-                    step_id: step.id.clone(),
-                    side,
-                    anchor,
-                });
-            }
-        }
-        if let Some(step) = hit_step(flow, layout, world_pt)
-            && step.id != excluded_step
-            && let Some(rect) = layout.step_rect(&step.id)
-        {
-            let preview_side = nearest_side_rect(rect, world_pt);
-            return Some(DropTarget::DynamicBody {
-                step_id: step.id.clone(),
-                preview_side,
-            });
-        }
-        None
+    ) -> Option<ConnectorDropTarget> {
+        hit_connector_drop_target(
+            self.flow(),
+            layout,
+            world_pt,
+            excluded_step,
+            self.camera.zoom,
+        )
     }
 }

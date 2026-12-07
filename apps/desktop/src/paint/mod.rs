@@ -111,7 +111,10 @@ pub(crate) struct CanvasPaintState<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct ConnectionPreview {
     pub path: Vec<Point>,
-    pub target_step: Option<String>,
+    /// Whole-shape dynamic-glue target highlighted with a red outline when dropping in the center.
+    pub dynamic_target_step: Option<String>,
+    /// Active static glue port `(step_id, side, anchor)` highlighted distinctly from body glue.
+    pub snapped_port: Option<(String, Side, Option<u16>)>,
 }
 
 /// Minimap rectangle in viewport-local coordinates, used for both painting and pointer hit-testing.
@@ -362,10 +365,17 @@ pub(crate) fn paint_canvas(
             || state
                 .connection_preview
                 .as_ref()
-                .and_then(|p| p.target_step.as_deref())
+                .and_then(|p| p.dynamic_target_step.as_deref())
                 == Some(step.id.as_str());
+        let snapped_on_step = state
+            .connection_preview
+            .as_ref()
+            .and_then(|p| p.snapped_port.as_ref())
+            .and_then(|(id, side, anchor)| (*id == step.id).then_some((*side, *anchor)));
         let ports = if state.connection_preview.is_some() || state.connect_source_step.is_some() {
-            PortDisplay::All
+            PortDisplay::All {
+                snapped: snapped_on_step,
+            }
         } else {
             match state.hovered_port {
                 Some((id, side, anchor)) if id == step.id => PortDisplay::One { side, anchor },

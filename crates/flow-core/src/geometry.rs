@@ -510,6 +510,23 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
     }
 
     // Include attached document callouts as obstacles so connectors route cleanly around them.
+    let obstacles = collect_obstacles(flow, &step_rects);
+
+    GridGeometry {
+        columns,
+        lanes: lanes_layout,
+        step_rects,
+        obstacles,
+        header_height: header_metrics.title_height,
+        logo_width: header_metrics.logo_width,
+        code_width: header_metrics.code_width,
+        total_height: cur_y,
+    }
+}
+
+/// Collect obstacle rectangles (every step plus attached single/stacked document callouts)
+/// from precomputed `step_rects`.
+pub(crate) fn collect_obstacles(flow: &Flow, step_rects: &HashMap<String, Rect>) -> Vec<Rect> {
     let mut obstacles: Vec<Rect> = Vec::with_capacity(flow.steps.len() * 2);
     for step in &flow.steps {
         let Some(&rect) = step_rects.get(&step.id) else {
@@ -523,17 +540,7 @@ pub(crate) fn compute_grid_geometry(flow: &Flow) -> GridGeometry {
             }
         }
     }
-
-    GridGeometry {
-        columns,
-        lanes: lanes_layout,
-        step_rects,
-        obstacles,
-        header_height: header_metrics.title_height,
-        logo_width: header_metrics.logo_width,
-        code_width: header_metrics.code_width,
-        total_height: cur_y,
-    }
+    obstacles
 }
 
 /// Deterministic connector processing order returning indices into `flow.lines`.

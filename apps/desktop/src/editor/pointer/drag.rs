@@ -20,31 +20,6 @@ use crate::canvas_geom::{
     is_side_occupied, lane_insert_index_at, lane_reorder_target_index, row_at_world_y,
 };
 
-/// Visio-style drop classification for connector drawing and reconnecting.
-pub(super) enum DropTarget {
-    /// Dropped directly on a connection point or multi-row edge: locks to that port (static glue).
-    StaticPort {
-        step_id: String,
-        side: Side,
-        anchor: Option<u16>,
-    },
-    /// Dropped on a shape body: resolves port dynamically (Visio dynamic glue).
-    DynamicBody { step_id: String, preview_side: Side },
-}
-
-impl DropTarget {
-    fn into_end(self) -> End {
-        match self {
-            Self::StaticPort {
-                step_id,
-                side,
-                anchor,
-            } => End::with_side_and_anchor(step_id, side, anchor),
-            Self::DynamicBody { step_id, .. } => End::auto(step_id),
-        }
-    }
-}
-
 impl FlowchartEditor {
     pub(in crate::editor) fn on_global_mouse_move(
         &mut self,

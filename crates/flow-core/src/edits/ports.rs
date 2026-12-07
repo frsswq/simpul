@@ -5,11 +5,12 @@ use std::collections::HashMap;
 
 use crate::anchors::{end_point_step_at, resolve_end_anchor_frac};
 use crate::geometry::{
-    compute_grid_geometry, connector_priority_order, path_hits_any_obstacle,
-    path_violates_body_bounds,
+    ComputedLayout, collect_obstacles, compute_grid_geometry, connector_priority_order,
+    path_hits_any_obstacle, path_violates_body_bounds,
 };
 use crate::model::{
-    Flow, Line, MAX_ANCHOR_PERMILLE, MIN_ANCHOR_PERMILLE, Point, Rect, Side, Step, StepKind,
+    End, Flow, Line, MAX_ANCHOR_PERMILLE, MIN_ANCHOR_PERMILLE, Point, Rect, Side, Step, StepKind,
+    TextStyle,
 };
 use crate::route::{STUB, orthogonal_path, segment_hits_any_obstacle};
 
@@ -140,18 +141,49 @@ pub(crate) fn resolve_all_line_sides_with_geometry(
     out
 }
 
-/// Pure geometric fallback side selection between two steps in grid order (useful for callers
-/// checking the default pair for a single edge).
-pub fn best_sides_between(flow: &Flow, from: &Step, to: &Step) -> (Side, Side) {
-    let from_lane = flow
-        .lanes
-        .iter()
-        .position(|l| l.id == from.lane)
-        .unwrap_or(0);
-    let to_lane = flow.lanes.iter().position(|l| l.id == to.lane).unwrap_or(0);
-    let (from_prefs, to_prefs, _) =
-        preferred_sides(from, (from_lane, from.track), to, (to_lane, to.track), None);
-    (from_prefs[0], to_prefs[0])
+/// Resolve `(from_side, to_side)` for a candidate new or reconnected connector using the same
+/// obstacle-aware, SOP-convention, and port-deconfliction rules as full layout.
+///
+/// Pass `replacing_line_id = Some(id)` when reconnecting an existing line so its existing label
+/// is preserved for Decision `Yes`/`No` conventions and its old port reservations are excluded.
+pub fn preview_line_sides(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    replacing_line_id: Option<&str>,
+    from: &End,
+    to: &End,
+) -> Option<(Side, Side)> {
+    if from.step == to.step
+        || !layout.step_rects.contains_key(&from.step)
+        || !layout.step_rects.contains_key(&to.step)
+    {
+        return None;
+    }
+    if let (Some(fs), Some(ts)) = (from.side, to.side) {
+        return Some((fs, ts));
+    }
+    let mut preview = flow.clone();
+    let target_idx = if let Some(id) = replacing_line_id {
+        let idx = preview.lines.iter().position(|line| line.id == id)?;
+        preview.lines[idx].from = from.clone();
+        preview.lines[idx].to = to.clone();
+        preview.lines[idx].via.clear();
+        idx
+    } else {
+        preview.lines.push(Line {
+            id: String::new(),
+            from: from.clone(),
+            to: to.clone(),
+            label: None,
+            via: Vec::new(),
+            style: TextStyle::default(),
+        });
+        preview.lines.len() - 1
+    };
+    let obstacles = collect_obstacles(&preview, &layout.step_rects);
+    resolve_all_line_sides_with_geometry(&preview, &layout.step_rects, &obstacles)
+        .get(target_idx)
+        .copied()
 }
 
 /// Update optional port-side overrides on a connector (clears manual bend waypoints and clears

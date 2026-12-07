@@ -27,7 +27,7 @@ pub use self::lanes::{
 pub(crate) use self::lanes::{compact_lane_tracks_with_spacing, prune_spacing_for_flow};
 pub(crate) use self::ports::resolve_all_line_sides_with_geometry;
 pub use self::ports::{
-    best_sides_between, has_manual_routing, has_side_override, reset_line_routing,
+    has_manual_routing, has_side_override, preview_line_sides, reset_line_routing,
     reset_line_sides, resolve_all_line_sides, set_line_anchors, set_line_sides,
 };
 pub use self::span::{

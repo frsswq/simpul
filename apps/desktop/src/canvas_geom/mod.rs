@@ -1,8 +1,15 @@
 //! Pure geometric hit-testing and spatial strict-grid drop target resolution for the canvas.
 
+mod connect;
+
 use flow_core::{
     CELL_HEIGHT, ComputedLayout, Flow, GridSlot, Point, Rect, SOP_TEMPLATE, Side, Step, StepKind,
-    document_box_rect, nearest_multi_lane_edge_anchor, step_connection_ports,
+    document_box_rect,
+};
+
+pub(crate) use self::connect::{
+    ConnectorDropTarget, hit_connection_port, hit_connector_drop_target, hit_line,
+    hit_line_endpoint, hit_line_segment_handle, is_side_occupied, line_segment_handles,
 };
 
 /// Spatial target on the strict swimlane-column grid when dragging or dropping a shape.
@@ -365,31 +372,6 @@ pub(crate) fn hit_step<'a>(
     })
 }
 
-/// Hit-test all visible connection ports on `step` (4 canonical side midpoints, plus per-row
-/// ports and free edge snapping along tall multi-row steps' `Left`/`Right` edges).
-pub(crate) fn hit_connection_port(
-    flow: &Flow,
-    layout: &ComputedLayout,
-    step: &Step,
-    world_pt: Point,
-    zoom: f64,
-) -> Option<(Side, Option<u16>)> {
-    let radius = 8.0 / zoom;
-    let ports = step_connection_ports(flow, layout, step);
-    let mut best: Option<(f64, Side, Option<u16>)> = None;
-    for port in ports {
-        let d = port.point.distance(world_pt);
-        if d <= radius && best.is_none_or(|(bd, _, _)| d < bd) {
-            best = Some((d, port.side, port.anchor));
-        }
-    }
-    if let Some((_, side, anchor)) = best {
-        return Some((side, anchor));
-    }
-    let rect = layout.step_rect(&step.id)?;
-    nearest_multi_lane_edge_anchor(step, rect, world_pt, radius)
-}
-
 /// Resolve the nearest `(lane_id, track)` grid row to `world_y` across all swimlanes.
 pub(crate) fn row_at_world_y(layout: &ComputedLayout, world_y: f64) -> Option<(String, u16)> {
     let mut best: Option<(f64, &str, u16)> = None;
@@ -408,105 +390,6 @@ pub(crate) fn row_at_world_y(layout: &ComputedLayout, world_y: f64) -> Option<(S
 /// Total number of vertical grid rows across all swimlanes in `layout`.
 pub(crate) fn total_layout_rows(layout: &ComputedLayout) -> usize {
     layout.lanes.iter().map(|l| l.track_ys.len()).sum()
-}
-
-/// Hit-test a connector line within `tolerance_px` screen pixels.
-pub(crate) fn hit_line(
-    flow: &Flow,
-    layout: &ComputedLayout,
-    world_pt: Point,
-    zoom: f64,
-) -> Option<String> {
-    let tolerance = (8.0 / zoom).max(4.0);
-    for (line, path) in flow.lines.iter().zip(layout.line_paths.iter()).rev() {
-        for pair in path.windows(2) {
-            if point_to_segment_distance(world_pt, pair[0], pair[1]) <= tolerance {
-                return Some(line.id.clone());
-            }
-        }
-    }
-    None
-}
-
-/// Draggable orthogonal midpoint grip on a selected connector segment.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SegmentHandle {
-    pub seg_idx: usize,
-    pub midpoint: Point,
-    pub horizontal: bool,
-}
-
-/// Return the draggable segment handles for a selected connector polyline.
-///
-/// Multi-segment connectors (`len >= 4`) expose interior segments (`1..len - 2`), matching
-/// Visio. Single-segment (`len == 2`) and L-bend (`len == 3`) connectors expose their segments
-/// when long enough so users can drag a dogleg out of straight/L paths too.
-pub(crate) fn line_segment_handles(path: &[Point]) -> Vec<SegmentHandle> {
-    if path.len() < 2 {
-        return Vec::new();
-    }
-    let seg_count = path.len() - 1;
-    let (range, min_len) = if path.len() >= 4 {
-        (1..(seg_count - 1), 8.0)
-    } else {
-        (0..seg_count, 20.0)
-    };
-    let mut out = Vec::new();
-    for seg_idx in range {
-        let a = path[seg_idx];
-        let b = path[seg_idx + 1];
-        if a.distance(b) < min_len {
-            continue;
-        }
-        let horizontal = (a.y - b.y).abs() <= (a.x - b.x).abs();
-        out.push(SegmentHandle {
-            seg_idx,
-            midpoint: Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y)),
-            horizontal,
-        });
-    }
-    out
-}
-
-/// Hit-test the draggable segment handles of a selected connector polyline.
-pub(crate) fn hit_line_segment_handle(
-    path: &[Point],
-    world_pt: Point,
-    zoom: f64,
-) -> Option<(usize, bool)> {
-    let radius = 9.0 / zoom;
-    for handle in line_segment_handles(path) {
-        if handle.midpoint.distance(world_pt) <= radius {
-            return Some((handle.seg_idx, handle.horizontal));
-        }
-    }
-    None
-}
-
-/// Hit-test the endpoints of a selected line to allow reconnecting either end.
-pub(crate) fn hit_line_endpoint(path: &[Point], world_pt: Point, zoom: f64) -> Option<bool> {
-    let radius = 9.0 / zoom;
-    let first = *path.first()?;
-    let last = *path.last()?;
-    if first.distance(world_pt) <= radius {
-        return Some(true); // from-end
-    }
-    if last.distance(world_pt) <= radius {
-        return Some(false); // to-end
-    }
-    None
-}
-
-fn point_to_segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let len_sq = dx * dx + dy * dy;
-    if len_sq < 1e-9 {
-        return p.distance(a);
-    }
-    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len_sq).clamp(0.0, 1.0);
-    let proj = Point::new(a.x + t * dx, a.y + t * dy);
-    p.distance(proj)
 }
 
 /// Hit-test swimlane left header strips (lane selection, inline rename, and reorder handle).
@@ -552,22 +435,6 @@ pub(crate) fn lane_reorder_target_index(
     } else {
         insert_slot.min(count - 1)
     }
-}
-
-/// Return `true` when `step_id` already has a resolved connector attached on `side`.
-pub(crate) fn is_side_occupied(
-    flow: &Flow,
-    layout: &ComputedLayout,
-    step_id: &str,
-    side: Side,
-) -> bool {
-    flow.lines
-        .iter()
-        .zip(layout.resolved_ends.iter())
-        .any(|(line, &(from_side, to_side))| {
-            (line.from.step == step_id && from_side == side)
-                || (line.to.step == step_id && to_side == side)
-        })
 }
 
 /// World rectangles `(title, code)` of the header text. Canvas painting and the inline editor
