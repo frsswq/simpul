@@ -66,7 +66,7 @@ ToggleNumber ==
 
 \* edits::renumber
 Renumber ==
-    /\ hasNum' = IF kind \in {"process", "decision"} THEN TRUE
+    /\ hasNum' = IF kind = "process" THEN TRUE
                  ELSE IF AllowsDocument(kind) /\ hasNum THEN TRUE
                  ELSE FALSE
     /\ UNCHANGED <<kind, hasDoc, docMulti, isMultiLane>>

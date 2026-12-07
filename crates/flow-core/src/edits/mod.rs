@@ -86,9 +86,9 @@ fn next_allocated_number(flow: &Flow) -> String {
     (max_num + 1).to_string()
 }
 
-/// Highest existing step number + 1 for new Process and Decision steps; Subprocess starts unnumbered.
+/// Highest existing step number + 1 for new Process steps; Decision and Subprocess start unnumbered.
 fn next_number(flow: &Flow, kind: StepKind) -> String {
-    if !matches!(kind, StepKind::Process | StepKind::Decision) {
+    if kind != StepKind::Process {
         return String::new();
     }
     next_allocated_number(flow)
@@ -160,8 +160,8 @@ fn grid_reading_order(a: &Step, b: &Step, lane_rank: &HashMap<&str, usize>) -> s
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// Number Process and Decision steps `1, 2, 3, ...` in BFS flow order from Start/root steps,
-/// breaking ties deterministically by grid reading order `(col, lane, track)`.
+/// Number Process steps (plus any Decision or Subprocess that already carries a number) `1, 2, 3, ...`
+/// in BFS flow order from Start/root steps, breaking ties deterministically by grid reading order `(col, lane, track)`.
 pub fn renumber(flow: &Flow) -> Flow {
     let by_id: HashMap<&str, &Step> = flow.steps.iter().map(|s| (s.id.as_str(), s)).collect();
     let lane_rank: HashMap<&str, usize> = flow
@@ -221,7 +221,7 @@ pub fn renumber(flow: &Flow) -> Flow {
     let mut numbers: HashMap<&str, String> = HashMap::new();
     let mut counter = 0usize;
     for step in order {
-        let should_number = matches!(step.kind, StepKind::Process | StepKind::Decision)
+        let should_number = step.kind == StepKind::Process
             || (step.kind.allows_document() && !step.number.trim().is_empty());
         if should_number {
             counter += 1;

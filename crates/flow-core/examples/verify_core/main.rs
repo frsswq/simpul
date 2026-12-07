@@ -424,7 +424,7 @@ fn verify_edits_and_history() -> Result<(), String> {
         "auto-computed lane height did not fit attached document callout",
     )?;
 
-    // Verify Decision numbering toggle.
+    // Verify Decision defaults to unnumbered and supports optional numbering toggle.
     let (dec_flow, dec_opt) = place_step(&dyn_flow, StepKind::Decision, GridSlot::new(&dl1, 0, 2));
     let dec_id = dec_opt.ok_or_else(|| "missing decision step".to_owned())?;
     let dec_default = dec_flow
@@ -433,10 +433,28 @@ fn verify_edits_and_history() -> Result<(), String> {
         .find(|s| s.id == dec_id)
         .ok_or_else(|| "missing decision step".to_owned())?;
     check(
-        shows_number(dec_default),
-        "new Decision shape should start numbered by default",
+        !shows_number(dec_default),
+        "new Decision shape should start unnumbered by default",
     )?;
-    let dec_off = toggle_step_number(&dec_flow, &dec_id);
+    let dec_renumbered = renumber(&dec_flow);
+    check(
+        dec_renumbered
+            .steps
+            .iter()
+            .find(|s| s.id == dec_id)
+            .is_some_and(|s| !shows_number(s)),
+        "renumber should keep unnumbered Decision unnumbered",
+    )?;
+    let dec_on = toggle_step_number(&dec_flow, &dec_id);
+    check(
+        dec_on
+            .steps
+            .iter()
+            .find(|s| s.id == dec_id)
+            .is_some_and(shows_number),
+        "toggle_step_number ON did not enable Decision numbering",
+    )?;
+    let dec_off = toggle_step_number(&dec_on, &dec_id);
     check(
         dec_off
             .steps
@@ -444,15 +462,6 @@ fn verify_edits_and_history() -> Result<(), String> {
             .find(|s| s.id == dec_id)
             .is_some_and(|s| !shows_number(s)),
         "toggle_step_number OFF did not disable Decision numbering",
-    )?;
-    let dec_on = toggle_step_number(&dec_off, &dec_id);
-    check(
-        dec_on
-            .steps
-            .iter()
-            .find(|s| s.id == dec_id)
-            .is_some_and(shows_number),
-        "toggle_step_number ON did not re-enable Decision numbering",
     )?;
 
     let switched_to_end = update_step_kind(&with_multi_doc, &id_b, StepKind::End);

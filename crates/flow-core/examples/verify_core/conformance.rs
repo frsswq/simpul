@@ -166,7 +166,12 @@ fn record_step_policy(path: &Path) -> Result<(), String> {
         abstract_step_policy(&flow, &sid)?,
     )?;
 
-    // Toggle number OFF, then Renumber (Decision must regain number).
+    // Toggle number OFF, then Renumber (unnumbered Decision stays unnumbered),
+    // toggle back ON, then Renumber (explicitly numbered Decision keeps its number).
+    flow = toggle_step_number(&flow, &sid);
+    trace.step("ToggleNumber", None, abstract_step_policy(&flow, &sid)?)?;
+    flow = renumber(&flow);
+    trace.step("Renumber", None, abstract_step_policy(&flow, &sid)?)?;
     flow = toggle_step_number(&flow, &sid);
     trace.step("ToggleNumber", None, abstract_step_policy(&flow, &sid)?)?;
     flow = renumber(&flow);
