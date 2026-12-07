@@ -455,6 +455,55 @@ for pid in workspace_ids:
     if color[pid] == WHITE:
         dfs(pid)
 
+# Verify required target-specific GPUI platform features stay enabled for simpul-desktop.
+platform_feature_checks = [
+    ("aarch64-apple-darwin", "gpui-pre-macos", "font-kit"),
+    ("x86_64-apple-darwin", "gpui-pre-macos", "font-kit"),
+    ("aarch64-apple-darwin", "gpui-pre-apple", "font-kit"),
+    ("x86_64-apple-darwin", "gpui-pre-apple", "font-kit"),
+    ("x86_64-unknown-linux-gnu", "gpui-pre-linux", "wayland"),
+    ("x86_64-unknown-linux-gnu", "gpui-pre-linux", "x11"),
+]
+for target_triple, dep_crate, required_feature in platform_feature_checks:
+    tree_res = subprocess.run(
+        [
+            "cargo",
+            "tree",
+            "--locked",
+            "--target",
+            target_triple,
+            "-p",
+            "simpul-desktop",
+            "-i",
+            dep_crate,
+            "--depth",
+            "0",
+            "-f",
+            "{f}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if tree_res.returncode != 0:
+        print(
+            f"FAIL: cargo tree failed for {target_triple} ({dep_crate}): {tree_res.stderr.strip()}",
+            file=sys.stderr,
+        )
+        fail = 1
+        continue
+    resolved_features = {
+        feat.strip()
+        for line in tree_res.stdout.splitlines()
+        for feat in line.split(",")
+        if feat.strip()
+    }
+    if required_feature not in resolved_features:
+        print(
+            f"FAIL: simpul-desktop on {target_triple} resolves {dep_crate} without required feature '{required_feature}' (got: {sorted(resolved_features)}).",
+            file=sys.stderr,
+        )
+        fail = 1
+
 sys.exit(fail)
 PY
     then
