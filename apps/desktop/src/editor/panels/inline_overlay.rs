@@ -2,7 +2,7 @@
 
 use flow_core::{
     DOCUMENT_FONT_SIZE, FONT, Point, Rect, SUBPROCESS_BAR, StepKind, TEXT_SPACING,
-    document_box_rect, line_label_point,
+    document_box_rect, estimate_line_label_box, line_label_center_with_offset,
 };
 use gpui::{
     Font, FontFeatures, FontStyle, FontWeight, SharedString, TextAlign, TextRun, Window, px, rgb,
@@ -181,7 +181,11 @@ pub(super) fn build_inline_overlay_spec(
         InlineEditTarget::Line(line_id) => {
             let idx = live.lines.iter().position(|l| l.id == *line_id)?;
             let line = &live.lines[idx];
-            let anchor = line_label_point(layout.line_paths.get(idx)?)?;
+            let path = layout.line_paths.get(idx)?;
+            let sample = line.label.as_deref().unwrap_or("Yes");
+            let (est_w, est_h) =
+                estimate_line_label_box(sample, line.effective_font_size(), line.effective_bold());
+            let anchor = line_label_center_with_offset(path, est_w, est_h, line.label_offset)?;
             let local = camera.world_to_local(anchor);
             let box_w = (120.0 * zoom).clamp(80.0, 220.0);
             let box_h = (26.0 * zoom).clamp(22.0, 44.0);

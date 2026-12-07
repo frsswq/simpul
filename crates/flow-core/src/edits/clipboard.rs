@@ -259,6 +259,7 @@ pub fn paste_clipboard_at(
                 anchor: src_line.to.anchor,
             },
             label: src_line.label.clone().filter(|s| !s.is_empty()),
+            label_offset: src_line.label_offset,
             via: Vec::new(),
             style: src_line.style.clone(),
         });

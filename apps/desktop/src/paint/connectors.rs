@@ -1,14 +1,17 @@
 //! Orthogonal connector, crossing jump arc, arrowhead, label, and grip painting.
 
 use flow_core::{
-    ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, line_label_center, wrap_connector_label,
+    ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, Waypoint, label_overlaps_path,
+    line_label_center_with_offset, wrap_connector_label,
 };
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight,
     PathBuilder, Pixels, SharedString, TextAlign, TextRun, Window, fill, point, px, quad, size,
 };
 
-use super::{color_accent, color_ink, color_paper, paint_wrapped_text, to_screen};
+use super::{
+    color_accent, color_accent_soft, color_ink, color_paper, paint_wrapped_text, to_screen,
+};
 use crate::camera::Camera;
 use crate::canvas_geom::line_segment_handles;
 
@@ -124,16 +127,22 @@ pub(super) fn paint_connector(
     }
 }
 
-/// Paint a connector's opaque white label pill and multi-line text in a second pass after all
-/// connector strokes so crossing lines never slice through label text.
+/// Paint a connector's label text in a second pass after all connector strokes.
+///
+/// Labels placed cleanly beside the connector render with a transparent background so the
+/// stroke stays unbroken; a tight white knockout pill is painted only when the label overlaps
+/// the connector path (or a subtle accent frame is shown while dragging the label).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_connector_label(
     viewport: Bounds<Pixels>,
     camera: Camera,
     points: &[Point],
     label: &str,
+    label_offset: Option<Waypoint>,
     label_font: &str,
     label_font_size: f64,
     label_bold: bool,
+    dragging: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -186,14 +195,15 @@ pub(super) fn paint_connector_label(
     let pad_y = (1.0 * zoom_f32).clamp(0.5, 1.5);
     let pill_w = px((measured_w + pad_x * 2.0).max(10.0));
     let pill_h = px(line_count as f32 * font_size * 1.12 + pad_y * 2.0);
-    // Wrapped labels grow away from the source shape (same rule as the exports, world units).
-    let Some(anchor) = line_label_center(
-        points,
-        f64::from(f32::from(pill_w)) / zoom,
-        f64::from(f32::from(pill_h)) / zoom,
-    ) else {
+    let pill_w_world = f64::from(f32::from(pill_w)) / zoom;
+    let pill_h_world = f64::from(f32::from(pill_h)) / zoom;
+    // Beside-the-line default plus optional user drag offset (shared with all exporters).
+    let Some(anchor) =
+        line_label_center_with_offset(points, pill_w_world, pill_h_world, label_offset)
+    else {
         return;
     };
+    let overlaps = label_overlaps_path(points, anchor, pill_w_world, pill_h_world);
     let sp = to_screen(viewport, camera, anchor);
     let pill = Bounds::new(
         point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
@@ -205,7 +215,23 @@ pub(super) fn paint_connector_label(
         size(text_w, pill_h),
     );
     let joined = lines.join("\n");
-    window.paint_quad(fill(pill, color_paper()));
+    if dragging {
+        let bg = if overlaps {
+            color_paper()
+        } else {
+            color_accent_soft()
+        };
+        window.paint_quad(quad(
+            pill,
+            Corners::all(px(3.0)),
+            bg,
+            Edges::all(px(1.0)),
+            color_accent(),
+            BorderStyle::Solid,
+        ));
+    } else if overlaps {
+        window.paint_quad(fill(pill, color_paper()));
+    }
     paint_wrapped_text(
         text_bounds,
         &joined,

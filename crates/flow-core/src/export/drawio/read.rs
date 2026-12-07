@@ -10,8 +10,8 @@ use std::sync::Arc;
 use crate::logo::decode_logo_png_base64;
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, Lane, LayoutSpacing, Line,
-    MAX_ANCHOR_PERMILLE, MAX_LOGO_SCALE_PCT, MIN_ANCHOR_PERMILLE, MIN_LOGO_SCALE_PCT, Point, Rect,
-    Side, StepKind, TextStyle, Waypoint,
+    MAX_ANCHOR_PERMILLE, MAX_LABEL_OFFSET_PX, MAX_LOGO_SCALE_PCT, MIN_ANCHOR_PERMILLE,
+    MIN_LOGO_SCALE_PCT, Point, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
@@ -695,6 +695,17 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
             .style
             .get("simpulVia")
             .map_or_else(Vec::new, |raw| Waypoint::decode_list(raw, '|'));
+        let label_offset = cell
+            .style
+            .get("simpulLabelOffset")
+            .and_then(|raw| Waypoint::decode_one(raw))
+            .map(|wp| {
+                Waypoint::new(
+                    wp.x.clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX),
+                    wp.y.clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX),
+                )
+            })
+            .filter(|wp| wp.x != 0 || wp.y != 0);
 
         lines.push(Line {
             id: line_id,
@@ -709,6 +720,7 @@ fn build_flow_from_diagram(diagram: ParsedDiagram) -> Result<Flow, FlowError> {
                 anchor: to_anchor,
             },
             label,
+            label_offset,
             via,
             style: parse_drawio_text_style(&cell.style),
         });

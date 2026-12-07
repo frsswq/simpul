@@ -104,6 +104,14 @@ pub(super) enum EditorMode {
         preview_via: Vec<Waypoint>,
         moved: bool,
     },
+    /// Dragging a connector label to reposition it relative to its default beside-the-line anchor.
+    DraggingLineLabel {
+        line_id: String,
+        start_world: Point,
+        initial_offset: Waypoint,
+        current_offset: Waypoint,
+        moved: bool,
+    },
     MarqueeSelect {
         start_world: Point,
         current_world: Point,
@@ -373,7 +381,9 @@ impl EditorMode {
                             }
                     })
             }
-            Self::DraggingLineSegment { line_id, .. } => valid_lines.contains(line_id.as_str()),
+            Self::DraggingLineSegment { line_id, .. } | Self::DraggingLineLabel { line_id, .. } => {
+                valid_lines.contains(line_id.as_str())
+            }
         };
 
         if still_valid {

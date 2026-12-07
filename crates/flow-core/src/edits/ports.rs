@@ -175,6 +175,7 @@ pub fn preview_line_sides(
             from: from.clone(),
             to: to.clone(),
             label: None,
+            label_offset: None,
             via: Vec::new(),
             style: TextStyle::default(),
         });

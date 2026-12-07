@@ -529,17 +529,29 @@ impl Waypoint {
             if out.len() >= MAX_LINE_WAYPOINTS {
                 break;
             }
-            let Some((xs, ys)) = part.trim().split_once(',') else {
-                continue;
-            };
-            let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) else {
-                continue;
-            };
-            out.push(Self::new(x, y));
+            if let Some(wp) = Self::decode_one(part) {
+                out.push(wp);
+            }
         }
         out
     }
+
+    /// Encode a single offset/waypoint as `"x,y"`.
+    pub fn encode_one(self) -> String {
+        format!("{},{}", self.x, self.y)
+    }
+
+    /// Decode a single `"x,y"` pair, ignoring malformed entries.
+    pub fn decode_one(raw: &str) -> Option<Self> {
+        let (xs, ys) = raw.trim().split_once(',')?;
+        let x = xs.trim().parse::<i32>().ok()?;
+        let y = ys.trim().parse::<i32>().ok()?;
+        Some(Self { x, y })
+    }
 }
+
+/// Maximum absolute pixel offset for a manually dragged connector label (`-400..=400` px).
+pub const MAX_LABEL_OFFSET_PX: i32 = 400;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
@@ -548,6 +560,10 @@ pub struct Line {
     pub to: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Optional user-dragged pixel offset `(dx, dy)` relative to the default beside-the-line
+    /// connector label position (`None` = automatic beside-the-line placement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_offset: Option<Waypoint>,
     /// Optional user-adjusted orthogonal interior waypoints (empty = automatic routing).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<Waypoint>,

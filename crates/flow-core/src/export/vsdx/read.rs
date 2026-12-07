@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, Lane, LayoutSpacing, Line,
-    MAX_ANCHOR_PERMILLE, MAX_LOGO_SCALE_PCT, MIN_ANCHOR_PERMILLE, MIN_LOGO_SCALE_PCT, Rect, Side,
-    StepKind, TextStyle, Waypoint,
+    MAX_ANCHOR_PERMILLE, MAX_LABEL_OFFSET_PX, MAX_LOGO_SCALE_PCT, MIN_ANCHOR_PERMILLE,
+    MIN_LOGO_SCALE_PCT, Rect, Side, StepKind, TextStyle, Waypoint,
 };
 use crate::pagination::decode_page_breaks;
 use crate::parse::FlowError;
@@ -573,6 +573,18 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
             .props
             .get("SimpulVia")
             .map_or_else(Vec::new, |raw| Waypoint::decode_list(raw, ';'));
+        let label_offset = shape
+            .raw
+            .props
+            .get("SimpulLabelOffset")
+            .and_then(|raw| Waypoint::decode_one(raw))
+            .map(|wp| {
+                Waypoint::new(
+                    wp.x.clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX),
+                    wp.y.clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX),
+                )
+            })
+            .filter(|wp| wp.x != 0 || wp.y != 0);
 
         lines.push(Line {
             id: line_id,
@@ -587,6 +599,7 @@ fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowErr
                 anchor: to_anchor,
             },
             label,
+            label_offset,
             via,
             style: parse_vsdx_text_style(&shape.raw.props),
         });

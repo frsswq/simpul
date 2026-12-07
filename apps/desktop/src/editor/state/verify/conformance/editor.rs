@@ -124,6 +124,7 @@ impl EditorDriver {
                 from: End::auto("s1"),
                 to: End::auto("s2"),
                 label: None,
+                label_offset: None,
                 via: Vec::new(),
                 style: TextStyle::default(),
             }],

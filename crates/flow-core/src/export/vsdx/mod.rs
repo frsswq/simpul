@@ -591,6 +591,7 @@ fn build_vsdx_page_xml(
             None => format!("SUM(DEPENDSON(4,Sheet.{list_id}!SheetRef()))"),
         };
         let via_encoded = Waypoint::encode_list(&line.via, ';');
+        let label_offset_encoded = line.label_offset.map(Waypoint::encode_one);
         let from_anchor_s = line.from.anchor.map(|a| a.to_string());
         let to_anchor_s = line.to.anchor.map(|a| a.to_string());
         let line_size_s = line.style.size.map(|s| s.to_string());
@@ -609,6 +610,9 @@ fn build_vsdx_page_xml(
         }
         if let Some(ref encoded) = via_encoded {
             props.push(("SimpulVia", encoded.as_str()));
+        }
+        if let Some(ref encoded) = label_offset_encoded {
+            props.push(("SimpulLabelOffset", encoded.as_str()));
         }
         push_text_style_props(&mut props, &line.style, line_size_s.as_deref());
 
@@ -637,6 +641,7 @@ fn build_vsdx_page_xml(
             },
             &connector_master,
             line.label.as_deref(),
+            line.label_offset,
             line.effective_font(),
             line.effective_font_size(),
             line.effective_bold(),

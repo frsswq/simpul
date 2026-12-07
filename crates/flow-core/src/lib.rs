@@ -41,10 +41,10 @@ pub use edits::{
     reorder_lane, reset_layout_spacing, reset_line_routing, reset_line_sides, reset_line_via,
     reset_page_breaks, resolve_all_line_sides, set_column_gap, set_document, set_document_style,
     set_field, set_label, set_lanes, set_layout_spacing, set_left_margin, set_line_anchors,
-    set_line_sides, set_line_via, set_logo, set_logo_scale_pct, set_page_breaks, set_right_margin,
-    set_row_gap, set_step_end_lane, set_step_lane_span, set_step_row_span, step_at_slot,
-    step_toward, swap_steps, toggle_page_break, toggle_step_number, update_step_kind,
-    update_step_number, update_step_text, update_steps_kind,
+    set_line_label_offset, set_line_sides, set_line_via, set_logo, set_logo_scale_pct,
+    set_page_breaks, set_right_margin, set_row_gap, set_step_end_lane, set_step_lane_span,
+    set_step_row_span, step_at_slot, step_toward, swap_steps, toggle_page_break,
+    toggle_step_number, update_step_kind, update_step_number, update_step_text, update_steps_kind,
 };
 pub use export::drawio::{read_drawio, write_drawio, write_workbook_drawio};
 pub use export::render::{
@@ -67,15 +67,16 @@ pub use hops::{HOP_RADIUS, Hop, line_hops, line_hops_with_metrics, svg_path_with
 pub use library::{
     DraftMeta, DraftRecord, DraftStore, LibraryError, MAX_DRAFTS, write_file_atomic,
 };
-pub use line_label::{line_label_center, line_label_point};
+pub use line_label::{estimate_line_label_box, label_overlaps_path, line_label_center_with_offset};
 pub use logo::{LogoError, decode_logo_png_base64, import_logo_bytes};
 pub use metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 pub use model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, FONT_PRESETS, FONT_SIZE_PRESETS, Flow, FlowLogo,
     GridSlot, LOGO_SCALE_STEP_PCT, Lane, LayoutSpacing, Line, MAX_FONT_SIZE,
-    MAX_HORIZONTAL_SPACING, MAX_LOGO_SCALE_PCT, MAX_MARGIN_SPACING, MAX_VERTICAL_SPACING,
-    MIN_FONT_SIZE, MIN_HORIZONTAL_SPACING, MIN_LOGO_SCALE_PCT, MIN_MARGIN_SPACING,
-    MIN_VERTICAL_SPACING, Point, Rect, Side, Step, StepKind, TextStyle, Waypoint,
+    MAX_HORIZONTAL_SPACING, MAX_LABEL_OFFSET_PX, MAX_LOGO_SCALE_PCT, MAX_MARGIN_SPACING,
+    MAX_VERTICAL_SPACING, MIN_FONT_SIZE, MIN_HORIZONTAL_SPACING, MIN_LOGO_SCALE_PCT,
+    MIN_MARGIN_SPACING, MIN_VERTICAL_SPACING, Point, Rect, Side, Step, StepKind, TextStyle,
+    Waypoint,
 };
 pub use outline::{FlowOutline, OutlineNext, OutlineRow, project_flow_outline};
 pub use pagination::{

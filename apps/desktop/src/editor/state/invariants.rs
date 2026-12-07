@@ -227,10 +227,11 @@ pub(in crate::editor) fn check_editor_invariants(
                 ));
             }
         }
-        EditorMode::DraggingLineSegment { line_id, .. } => {
+        EditorMode::DraggingLineSegment { line_id, .. }
+        | EditorMode::DraggingLineLabel { line_id, .. } => {
             if !valid_lines.contains(line_id.as_str()) {
                 return Err(format!(
-                    "ModeTargetExistsInFlow violated: dragged segment line \"{line_id}\" missing from flow"
+                    "ModeTargetExistsInFlow violated: dragged line \"{line_id}\" missing from flow"
                 ));
             }
         }

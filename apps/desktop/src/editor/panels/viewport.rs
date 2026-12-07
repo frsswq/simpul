@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use flow_core::{
-    Rect, StepKind, set_line_via, set_row_gap, set_step_row_span, step_at_slot, step_toward,
+    Rect, StepKind, set_line_label_offset, set_line_via, set_row_gap, set_step_row_span,
+    step_at_slot, step_toward,
 };
 use gpui::{
     Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
@@ -102,6 +103,21 @@ impl FlowchartEditor {
         {
             live = set_step_row_span(&live, step_id, start_lane, start_track, end_lane, end_track);
             is_live_preview = true;
+        }
+        let mut dragging_line_label: Option<String> = None;
+        if let EditorMode::DraggingLineLabel {
+            ref line_id,
+            current_offset,
+            moved,
+            ..
+        } = self.mode
+        {
+            if moved {
+                let next_offset =
+                    (current_offset.x != 0 || current_offset.y != 0).then_some(current_offset);
+                live = set_line_label_offset(&live, line_id, next_offset);
+            }
+            dragging_line_label = Some(line_id.clone());
         }
         let cached = self.cached_displayed_layout(&live, is_live_preview);
         let layout = &*cached.layout;
@@ -394,6 +410,7 @@ impl FlowchartEditor {
                             selected_document_step: selected_document_step.as_deref(),
                             hovered_logo,
                             doc_drop_target: doc_drop_target.as_deref(),
+                            dragging_line_label: dragging_line_label.as_deref(),
                             gap_indicator: gap_indicator.clone(),
                             hovered_step: hovered_step.as_deref(),
                             show_span_handles: pointer_idle,

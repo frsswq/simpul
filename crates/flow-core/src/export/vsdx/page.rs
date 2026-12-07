@@ -6,16 +6,19 @@ use std::io::{Cursor, Write as _};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, Event};
 
-use crate::model::{Point, Rect};
+use crate::line_label::{
+    estimate_line_label_box, label_overlaps_path, line_label_center_with_offset,
+};
+use crate::model::{Point, Rect, Waypoint};
 use crate::style::{FRAME_LINE, FRAME_STROKE, INK, LANE_DIVIDER, PAPER, PX_PER_INCH, STROKE};
 
 use super::VsdxError;
 pub(super) use super::geometry::{Align, Margins, ShapeStyle};
 use super::geometry::{
-    ConnectRecord, RowKind, label_point_inches, padded_path, write_box_geometry,
-    write_common_style, write_connections, write_connects, write_inh_box_geometry,
-    write_inh_text_box, write_master_step_geometry, write_paragraph, write_properties,
-    write_text_block, write_text_elem, write_text_style, write_user_row,
+    ConnectRecord, RowKind, padded_path, write_box_geometry, write_common_style, write_connections,
+    write_connects, write_inh_box_geometry, write_inh_text_box, write_master_step_geometry,
+    write_paragraph, write_properties, write_text_block, write_text_elem, write_text_style,
+    write_user_row,
 };
 use super::package::{MasterInfo, XmlWriter, num, write_cell_num, write_cell_str};
 
@@ -538,6 +541,7 @@ impl PageWriter {
         to: Glue,
         master: &MasterInfo,
         label: Option<&str>,
+        label_offset: Option<Waypoint>,
         font: &str,
         font_size: f64,
         bold: bool,
@@ -575,7 +579,16 @@ impl PageWriter {
         let to_f = glue_formula(to, false);
         let beg_trig = format!("_XFTRIGGER(Sheet.{}!EventXFMod)", from.sheet);
         let end_trig = format!("_XFTRIGGER(Sheet.{}!EventXFMod)", to.sheet);
-        let label_at = label.map(|_| label_point_inches(&points));
+        let label_placement = label.and_then(|txt| {
+            let trimmed = txt.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (est_w, est_h) = estimate_line_label_box(trimmed, font_size, bold);
+            let world_center = line_label_center_with_offset(path, est_w, est_h, label_offset)?;
+            let overlaps = label_overlaps_path(path, world_center, est_w, est_h);
+            Some((page_pt(world_center), overlaps))
+        });
 
         self.shapes_writer
             .create_element("Shape")
@@ -607,9 +620,12 @@ impl PageWriter {
                     write_cell_str(w, "Relationships", "0", Some(rel))?;
                 }
 
-                if let Some(pos) = label_at {
+                if let Some((pos, overlaps)) = label_placement {
                     write_cell_num(w, "TxtPinX", pos.x - begin.x, None)?;
                     write_cell_num(w, "TxtPinY", pos.y - begin.y, None)?;
+                    if !overlaps {
+                        write_cell_str(w, "TextBkgnd", "0", Some("0"))?;
+                    }
                     w.create_element("Section")
                         .with_attribute(("N", "Control"))
                         .write_inner_content(|w| {

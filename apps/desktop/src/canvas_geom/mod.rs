@@ -9,7 +9,8 @@ use flow_core::{
 
 pub(crate) use self::connect::{
     ConnectorDropTarget, hit_connection_port, hit_connector_drop_target, hit_line,
-    hit_line_endpoint, hit_line_segment_handle, is_side_occupied, line_segment_handles,
+    hit_line_endpoint, hit_line_label, hit_line_segment_handle, is_side_occupied,
+    line_segment_handles,
 };
 
 /// Spatial target on the strict swimlane-column grid when dragging or dropping a shape.

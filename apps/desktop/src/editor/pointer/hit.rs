@@ -14,8 +14,8 @@ use super::super::FlowchartEditor;
 use super::super::state::{EditorMode, HorizontalGap, HoveredGap, HoveredPort, PageViewMode};
 use crate::canvas_geom::{
     autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane, hit_connection_port,
-    hit_lane_header, hit_line, hit_line_endpoint, hit_line_segment_handle, hit_step,
-    hit_step_span_handle, is_side_occupied, total_layout_rows,
+    hit_lane_header, hit_line, hit_line_endpoint, hit_line_label, hit_line_segment_handle,
+    hit_step, hit_step_span_handle, is_side_occupied, total_layout_rows,
 };
 use crate::paint::minimap_bounds;
 
@@ -60,6 +60,7 @@ pub(in crate::editor) enum CanvasHit {
         bottom: bool,
     },
     StepDocument(String),
+    LineLabel(String),
     Step(String),
     Line(String),
     LaneHeader {
@@ -106,7 +107,7 @@ impl CanvasHit {
                 }
             }
             Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => CursorStyle::Crosshair,
-            Self::Step(_) | Self::LaneHeader { .. } => CursorStyle::OpenHand,
+            Self::Step(_) | Self::LaneHeader { .. } | Self::LineLabel(_) => CursorStyle::OpenHand,
         }
     }
 }
@@ -122,6 +123,7 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
         EditorMode::Panning { .. }
         | EditorMode::MovingSteps { .. }
         | EditorMode::ReorderingLane { .. }
+        | EditorMode::DraggingLineLabel { .. }
         | EditorMode::DraggingMinimap => Some(CursorStyle::ClosedHand),
         EditorMode::ConnectingLine { .. } | EditorMode::ReconnectingLine { .. } => {
             Some(CursorStyle::Crosshair)
@@ -196,6 +198,9 @@ impl FlowchartEditor {
 
         // In keyboard connect mode (`C`), only target steps matter.
         if matches!(self.mode, EditorMode::ConnectingFromStep { .. }) {
+            if let Some(line_id) = hit_line_label(flow, layout, world_pt, zoom) {
+                return CanvasHit::LineLabel(line_id);
+            }
             if let Some(step) = hit_step(flow, layout, world_pt) {
                 return CanvasHit::Step(step.id.clone());
             }
@@ -304,6 +309,9 @@ impl FlowchartEditor {
                     return CanvasHit::StepDocument(step.id.clone());
                 }
             }
+        }
+        if let Some(line_id) = hit_line_label(flow, layout, world_pt, zoom) {
+            return CanvasHit::LineLabel(line_id);
         }
         if let Some(step) = hit_step(flow, layout, world_pt) {
             return CanvasHit::Step(step.id.clone());

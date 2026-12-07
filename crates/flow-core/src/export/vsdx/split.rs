@@ -200,6 +200,7 @@ pub(super) fn emit_vsdx_off_page_connectors(
             to_glue,
             connector_master,
             badge.line_label.as_deref(),
+            None,
             FONT,
             12.0,
             false,

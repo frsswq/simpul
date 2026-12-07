@@ -460,19 +460,6 @@ pub(super) fn write_box_geometry(
     Ok(())
 }
 
-pub(super) fn label_point_inches(points: &[Point]) -> Point {
-    let [a, b, ..] = points else {
-        return points.first().copied().unwrap_or(Point::ZERO);
-    };
-    let length = (b.x - a.x).hypot(b.y - a.y);
-    let denom = if length > 1e-6 { length } else { 1.0 };
-    let along = 0.25_f64.min(denom / 2.0);
-    Point::new(
-        a.x + ((b.x - a.x) / denom) * along,
-        a.y + ((b.y - a.y) / denom) * along,
-    )
-}
-
 pub(super) fn write_common_style(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
     let line_pattern = if style.line.is_none() {
         0.0

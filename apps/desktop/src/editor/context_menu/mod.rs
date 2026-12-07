@@ -9,8 +9,8 @@ use flow_core::{
     DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, expand_step_row_span, frame_of, has_side_override,
     insert_lane_at, ordered_flow_rows, place_step, place_step_in_new_column,
     place_step_in_new_track, remove_items, remove_lane, reset_line_routing, reset_line_sides,
-    reset_line_via, reset_page_breaks, set_document, set_step_row_span, step_at_slot,
-    toggle_page_break, update_step_kind,
+    reset_line_via, reset_page_breaks, set_document, set_line_label_offset, set_step_row_span,
+    step_at_slot, toggle_page_break, update_step_kind,
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -145,6 +145,7 @@ impl FlowchartEditor {
                 ContextMenuTarget::Step(id)
             }
             CanvasHit::Line(id)
+            | CanvasHit::LineLabel(id)
             | CanvasHit::LineSegmentHandle { line_id: id, .. }
             | CanvasHit::LineEndpoint { line_id: id, .. } => {
                 self.selected_lane = None;
@@ -517,7 +518,9 @@ impl FlowchartEditor {
                 let line_opt = self.flow().lines.iter().find(|l| l.id == line_id);
                 let has_override = line_opt.is_some_and(has_side_override);
                 let has_via = line_opt.is_some_and(|l| !l.via.is_empty());
+                let has_label_offset = line_opt.is_some_and(|l| l.label_offset.is_some());
                 let id_edit = line_id.clone();
+                let id_reset_label = line_id.clone();
                 let id_reset_via = line_id.clone();
                 let id_reset_sides = line_id.clone();
                 let id_reset_all = line_id.clone();
@@ -533,6 +536,23 @@ impl FlowchartEditor {
                         this.begin_inline_line_edit(&id_edit, window, cx);
                     }),
                 ));
+                if has_label_offset {
+                    panel = panel.child(ctx_item(
+                        "ctx-line-reset-label",
+                        "Reset Label Position",
+                        None,
+                        false,
+                        cx.listener(move |this, _, window, cx| {
+                            this.slots
+                                .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                            this.apply_edit_and_sync(
+                                |flow| set_line_label_offset(flow, &id_reset_label, None),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ));
+                }
                 if has_via {
                     panel = panel.child(ctx_item(
                         "ctx-line-reset-via",

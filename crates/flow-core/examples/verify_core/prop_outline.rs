@@ -4,8 +4,11 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    End, GridSlot, StepKind, add_line, expand_step_lane_span, move_step_to_lane, new_flow,
-    place_step, project_flow_outline, sample_flow, set_label, swap_steps,
+    End, GridSlot, MAX_LABEL_OFFSET_PX, Point, StepKind, Waypoint, add_line,
+    estimate_line_label_box, expand_step_lane_span, label_overlaps_path,
+    line_label_center_with_offset, move_step_to_lane, new_flow, place_step, project_flow_outline,
+    read_drawio, read_vsdx, sample_flow, set_label, set_line_label_offset, swap_steps,
+    write_drawio, write_vsdx,
 };
 
 use crate::check;
@@ -15,6 +18,7 @@ pub(crate) fn verify_outline_and_lane_moves() -> Result<(), String> {
     verify_diamond_merge_and_disconnected()?;
     verify_move_step_to_lane()?;
     verify_swap_steps()?;
+    verify_line_label_placement_and_roundtrip()?;
     Ok(())
 }
 
@@ -312,6 +316,128 @@ fn verify_swap_steps() -> Result<(), String> {
                 "End",
             ],
         format!("unexpected swapped outline order: {titles:?}"),
+    )?;
+    Ok(())
+}
+
+fn verify_line_label_placement_and_roundtrip() -> Result<(), String> {
+    let (w, h) = estimate_line_label_box("Yes", 10.0, false);
+
+    // 1. Horizontal first segment places label cleanly above the line without overlapping it.
+    let horiz = [Point::new(100.0, 200.0), Point::new(220.0, 200.0)];
+    let h_center = line_label_center_with_offset(&horiz, w, h, None)
+        .ok_or_else(|| "missing horiz label center".to_owned())?;
+    check(
+        h_center.y < 200.0 - h / 2.0,
+        format!(
+            "horizontal label should sit above line, got y={}",
+            h_center.y
+        ),
+    )?;
+    check(
+        !label_overlaps_path(&horiz, h_center, w, h),
+        "default horizontal label should not overlap connector path",
+    )?;
+
+    // Dragging the label down onto the horizontal stroke triggers overlap knockout detection.
+    let on_line = line_label_center_with_offset(&horiz, w, h, Some(Waypoint::new(0, 11)))
+        .ok_or_else(|| "missing offset label center".to_owned())?;
+    check(
+        label_overlaps_path(&horiz, on_line, w, h),
+        "label dragged onto horizontal stroke should report overlap",
+    )?;
+
+    // 2. Vertical first segment places label cleanly to the right without overlapping it.
+    let vert = [Point::new(200.0, 100.0), Point::new(200.0, 220.0)];
+    let v_center = line_label_center_with_offset(&vert, w, h, None)
+        .ok_or_else(|| "missing vert label center".to_owned())?;
+    check(
+        v_center.x > 200.0 + w / 2.0,
+        format!(
+            "vertical label should sit right of line, got x={}",
+            v_center.x
+        ),
+    )?;
+    check(
+        !label_overlaps_path(&vert, v_center, w, h),
+        "default vertical label should not overlap connector path",
+    )?;
+
+    // 3. set_line_label_offset clamping, zero normalization, clear-on-empty-label, and round-trip.
+    let flow = sample_flow();
+    let labeled_id = flow
+        .lines
+        .iter()
+        .find(|l| l.label.as_deref() == Some("Yes"))
+        .map(|l| l.id.clone())
+        .ok_or_else(|| "missing Yes connector in sample flow".to_owned())?;
+
+    let clamped = set_line_label_offset(&flow, &labeled_id, Some(Waypoint::new(999, -999)));
+    let clamped_off = clamped
+        .lines
+        .iter()
+        .find(|l| l.id == labeled_id)
+        .and_then(|l| l.label_offset);
+    check(
+        clamped_off == Some(Waypoint::new(MAX_LABEL_OFFSET_PX, -MAX_LABEL_OFFSET_PX)),
+        format!("expected clamped offset, got {clamped_off:?}"),
+    )?;
+
+    let zeroed = set_line_label_offset(&clamped, &labeled_id, Some(Waypoint::new(0, 0)));
+    check(
+        zeroed
+            .lines
+            .iter()
+            .find(|l| l.id == labeled_id)
+            .and_then(|l| l.label_offset)
+            .is_none(),
+        "(0, 0) label offset must normalize to None",
+    )?;
+
+    let moved = set_line_label_offset(&flow, &labeled_id, Some(Waypoint::new(14, -22)));
+    let cleared = set_label(&moved, &labeled_id, None);
+    check(
+        cleared
+            .lines
+            .iter()
+            .find(|l| l.id == labeled_id)
+            .and_then(|l| l.label_offset)
+            .is_none(),
+        "clearing connector label text must clear custom label_offset",
+    )?;
+
+    // Round-trip through .drawio (including labelBackgroundColor=none and <mxPoint as="offset"/>).
+    let drawio_xml = write_drawio(&moved);
+    check(
+        drawio_xml.contains("labelBackgroundColor=none;")
+            && drawio_xml.contains("simpulLabelOffset=14,-22;")
+            && drawio_xml.contains(r#"as="offset""#),
+        "draw.io export must emit transparent beside-line background, offset point, and simpulLabelOffset",
+    )?;
+    let from_drawio = read_drawio(&drawio_xml)
+        .map_err(|e| format!("read_drawio failed after label offset export: {e}"))?;
+    let drawio_off = from_drawio
+        .lines
+        .iter()
+        .find(|l| l.id == labeled_id)
+        .and_then(|l| l.label_offset);
+    check(
+        drawio_off == Some(Waypoint::new(14, -22)),
+        format!("draw.io round-trip lost label_offset: {drawio_off:?}"),
+    )?;
+
+    // Round-trip through .vsdx.
+    let vsdx_bytes = write_vsdx(&moved).map_err(|e| format!("write_vsdx failed: {e}"))?;
+    let from_vsdx =
+        read_vsdx(&vsdx_bytes).map_err(|e| format!("read_vsdx failed after label offset: {e}"))?;
+    let vsdx_off = from_vsdx
+        .lines
+        .iter()
+        .find(|l| l.id == labeled_id)
+        .and_then(|l| l.label_offset);
+    check(
+        vsdx_off == Some(Waypoint::new(14, -22)),
+        format!("vsdx round-trip lost label_offset: {vsdx_off:?}"),
     )?;
     Ok(())
 }

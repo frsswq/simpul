@@ -40,7 +40,7 @@ pub(crate) use self::span::{
     lane_max_tracks, normalize_spans_for_lanes, span_conflicts, step_vertical_interval,
 };
 pub(crate) use self::vias::reconcile_line_vias;
-pub use self::vias::{drag_path_segment, reset_line_via, set_line_via};
+pub use self::vias::{drag_path_segment, reset_line_via, set_line_label_offset, set_line_via};
 use crate::model::{
     DEFAULT_LOGO_SCALE_PCT, DocumentStyle, End, Flow, FlowLogo, GridSlot, LayoutSpacing, Line,
     MAX_FONT_SIZE, MAX_LOGO_SCALE_PCT, MIN_FONT_SIZE, MIN_LOGO_SCALE_PCT, Step, StepKind,
@@ -400,6 +400,7 @@ pub fn add_line(flow: &Flow, from: End, to: End) -> (Flow, Option<String>) {
         from,
         to,
         label: None,
+        label_offset: None,
         via: Vec::new(),
         style: TextStyle::default(),
     };
@@ -425,6 +426,9 @@ pub fn reconnect_line(flow: &Flow, id: &str, from: End, to: End) -> Flow {
     let mut out = flow.clone();
     for line in &mut out.lines {
         if line.id == id {
+            if line.from.step != from.step || line.to.step != to.step {
+                line.label_offset = None;
+            }
             line.from = from;
             line.to = to;
             line.via.clear();
@@ -439,6 +443,9 @@ pub fn set_label(flow: &Flow, id: &str, label: Option<String>) -> Flow {
     let mut out = flow.clone();
     for line in &mut out.lines {
         if line.id == id {
+            if clean.is_none() {
+                line.label_offset = None;
+            }
             line.label = clean;
             break;
         }

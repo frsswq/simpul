@@ -1,6 +1,7 @@
 //! Strict-grid canvas pointer interaction, swimlane reordering, and `AutoConnect` hover timers.
 
 mod drag;
+mod drag_up;
 mod hit;
 mod scroll;
 
@@ -9,9 +10,9 @@ use std::time::Duration;
 
 use flow_core::{
     End, Flow, MAX_HORIZONTAL_SPACING, MAX_MARGIN_SPACING, MIN_HORIZONTAL_SPACING,
-    MIN_MARGIN_SPACING, Point, Side, add_line, frame_of, place_step, place_step_in_new_column,
-    place_step_in_new_track, set_column_gap, set_left_margin, set_right_margin, set_row_gap,
-    step_at_slot,
+    MIN_MARGIN_SPACING, Point, Side, Waypoint, add_line, frame_of, place_step,
+    place_step_in_new_column, place_step_in_new_track, set_column_gap, set_left_margin,
+    set_right_margin, set_row_gap, step_at_slot,
 };
 use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
 
@@ -413,6 +414,26 @@ impl FlowchartEditor {
             }
             CanvasHit::StepDocument(step_id) => {
                 self.press_document(step_id, event.click_count, window, cx);
+                return;
+            }
+            CanvasHit::LineLabel(line_id) => {
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
+                self.selected_lane = None;
+                self.selection = HashSet::from([line_id.clone()]);
+                self.sync_inspector_inputs(window, cx);
+                if event.click_count >= 2 {
+                    self.begin_inline_line_edit(&line_id, window, cx);
+                } else if let Some(line) = self.flow().lines.iter().find(|l| l.id == line_id) {
+                    let initial_offset = line.label_offset.unwrap_or(Waypoint::new(0, 0));
+                    self.mode = EditorMode::DraggingLineLabel {
+                        line_id,
+                        start_world: world_pt,
+                        initial_offset,
+                        current_offset: initial_offset,
+                        moved: false,
+                    };
+                }
+                cx.notify();
                 return;
             }
             CanvasHit::Step(id) => id,

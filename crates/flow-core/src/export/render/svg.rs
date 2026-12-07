@@ -11,7 +11,9 @@ use crate::header_layout::{
     wrap_text_to_width,
 };
 use crate::hops::{line_hops, svg_path_with_hops};
-use crate::line_label::line_label_center;
+use crate::line_label::{
+    estimate_line_label_box, label_overlaps_path, line_label_center_with_offset,
+};
 use crate::model::{DocumentStyle, Flow, FlowLogo, Point, Rect, Step, StepKind};
 use crate::pagination::{
     FlowPage, OffPageConnector, compute_opc_layouts, opc_gutters, split_flow_pages,
@@ -268,21 +270,23 @@ fn render_connectors(out: &mut String, flow: &Flow, layout: &ComputedLayout) {
         {
             let font = line.effective_font();
             let font_size = line.effective_font_size();
-            let weight = if line.effective_bold() { "700" } else { "400" };
-            let lines = wrap_connector_label(label, font_size, line.effective_bold());
+            let bold = line.effective_bold();
+            let weight = if bold { "700" } else { "400" };
+            let lines = wrap_connector_label(label, font_size, bold);
             let line_h = font_size * 1.15;
-            let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-            let est_w = (widest as f64 * font_size * 0.48 + 4.0).max(12.0);
-            let est_h = lines.len().max(1) as f64 * line_h + 2.0;
-            let Some(pt) = line_label_center(points, est_w, est_h) else {
+            let (est_w, est_h) = estimate_line_label_box(label, font_size, bold);
+            let Some(pt) = line_label_center_with_offset(points, est_w, est_h, line.label_offset)
+            else {
                 continue;
             };
-            let _ = writeln!(
-                out,
-                r#"<rect x="{:.2}" y="{:.2}" width="{est_w:.2}" height="{est_h:.2}" fill="{PAPER}"/>"#,
-                pt.x - est_w / 2.0,
-                pt.y - est_h / 2.0
-            );
+            if label_overlaps_path(points, pt, est_w, est_h) {
+                let _ = writeln!(
+                    out,
+                    r#"<rect x="{:.2}" y="{:.2}" width="{est_w:.2}" height="{est_h:.2}" fill="{PAPER}"/>"#,
+                    pt.x - est_w / 2.0,
+                    pt.y - est_h / 2.0
+                );
+            }
             let first_y = pt.y - (lines.len().saturating_sub(1) as f64) * line_h / 2.0;
             for (k, text) in lines.iter().enumerate() {
                 let _ = writeln!(

@@ -80,6 +80,9 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
   The view moves to show the pasted shapes.
 - `Ctrl+D` inserts empty columns right after the selection and puts the copy there, in the same lanes and rows.
 - Pasted and duplicated numbered shapes get the next free step numbers, so numbers never repeat.
+- Connector labels default beside the first connector segment (above horizontal segments and to the right of vertical segments) with no white background so the connector line stays unbroken.
+  A tight white backing pill renders automatically only when a label overlaps the connector stroke.
+  Users can drag any connector label directly on the canvas to reposition it (round-tripped in `.vsdx` and `.drawio` files) or use `Reset Label Position` in the connector context menu to restore default placement.
 - Connector labels wrap at 120 px on the canvas and in SVG and PDF exports, and a wrapped label grows away from its source shape.
   Visio and draw.io files keep the label text unchanged.
 

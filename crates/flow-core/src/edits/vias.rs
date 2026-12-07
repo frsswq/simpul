@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use super::resolve_all_line_sides_with_geometry;
 use crate::anchors::{end_point_step_at, resolve_end_anchor_frac};
 use crate::geometry::{compute_grid_geometry, path_hits_any_obstacle, path_violates_body_bounds};
-use crate::model::{Flow, Line, MAX_LINE_WAYPOINTS, Point, Side, StepKind, Waypoint};
+use crate::model::{
+    Flow, Line, MAX_LABEL_OFFSET_PX, MAX_LINE_WAYPOINTS, Point, Side, StepKind, Waypoint,
+};
 use crate::route::{STUB, path_through};
 
 /// Reconcile manual `line.via` waypoints after a layout-affecting edit from `before` to `after`.
@@ -360,4 +362,22 @@ pub fn drag_path_segment(
         .take(MAX_LINE_WAYPOINTS)
         .map(Waypoint::from_point)
         .collect()
+}
+
+/// Set or reset (`None`) a connector's custom dragged label offset `(dx, dy)` relative to its
+/// default beside-the-line position.
+pub fn set_line_label_offset(flow: &Flow, line_id: &str, offset: Option<Waypoint>) -> Flow {
+    let clamped = offset.and_then(|off| {
+        let x = off.x.clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX);
+        let y = off.y.clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX);
+        (x != 0 || y != 0).then_some(Waypoint::new(x, y))
+    });
+    let mut out = flow.clone();
+    for line in &mut out.lines {
+        if line.id == line_id {
+            line.label_offset = clamped;
+            break;
+        }
+    }
+    out
 }

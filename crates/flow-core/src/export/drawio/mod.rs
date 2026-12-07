@@ -1,5 +1,6 @@
 //! Native draw.io (`.drawio`) XML export and import.
 
+mod edge;
 mod parse;
 mod read;
 mod split;

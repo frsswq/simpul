@@ -58,6 +58,7 @@ pub(super) fn make_line(
             anchor: None,
         },
         label: label.map(ToOwned::to_owned),
+        label_offset: None,
         via: Vec::new(),
         style: TextStyle::default(),
     }

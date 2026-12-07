@@ -12,9 +12,7 @@ use crate::geometry::{
     document_box_rect, document_stack_back_rect, layout_flow, shows_number, step_by_id,
 };
 use crate::header_layout::logo_fit_rect_scaled;
-use crate::model::{
-    DocumentStyle, Flow, FlowLogo, Point, Rect, Side, Step, StepKind, TextStyle, Waypoint,
-};
+use crate::model::{DocumentStyle, Flow, FlowLogo, Rect, Side, Step, StepKind, TextStyle};
 use crate::pagination::{
     DEFAULT_MAX_COLS_PER_PAGE, encode_page_breaks, opc_gutters, split_flow_pages,
 };
@@ -25,6 +23,7 @@ use crate::style::{
 use crate::template::SOP_TEMPLATE;
 use crate::workbook::{Sheet, Workbook};
 
+use super::edge::write_edges;
 use super::split::{SplitPageContext, split_page_title, write_drawio_off_page_connectors};
 
 fn box_style() -> String {
@@ -46,13 +45,13 @@ fn encode_drawio_style_value(value: &str) -> String {
     out
 }
 
-fn safe_drawio_display_font(font: &str) -> String {
+pub(super) fn safe_drawio_display_font(font: &str) -> String {
     font.chars()
         .map(|ch| if matches!(ch, ';' | '=') { ' ' } else { ch })
         .collect()
 }
 
-fn simpul_text_style_attrs(style: &TextStyle) -> String {
+pub(super) fn simpul_text_style_attrs(style: &TextStyle) -> String {
     let mut out = String::new();
     if let Some(ref font) = style.font {
         out.push_str("simpulFont=");
@@ -496,126 +495,7 @@ fn write_diagram_element(
                             frame.code.height,
                         )?;
 
-                                let edge_base = line_style();
-                                for (index, line) in flow.lines.iter().enumerate() {
-                                    let (Some(from), Some(to)) = (
-                                        steps.get(line.from.step.as_str()),
-                                        steps.get(line.to.step.as_str()),
-                                    ) else {
-                                        continue;
-                                    };
-                                    let path = &paths[index];
-                                    let (from_side, to_side) = layout
-                                        .resolved_ends
-                                        .get(index)
-                                        .copied()
-                                        .unwrap_or((Side::Right, Side::Left));
-                                    let (from_frac, to_frac) = layout
-                                        .resolved_anchors
-                                        .get(index)
-                                        .copied()
-                                        .unwrap_or((0.5, 0.5));
-                                    let (exit_x, exit_y) =
-                                        step_fraction(from.kind, from_side, from_frac);
-                                    let (entry_x, entry_y) =
-                                        step_fraction(to.kind, to_side, to_frac);
-                                    let from_override = line
-                                        .from
-                                        .side
-                                        .map_or_else(String::new, |s| {
-                                            format!("simpulFromSide={};", s.as_str())
-                                        });
-                                    let to_override = line
-                                        .to
-                                        .side
-                                        .map_or_else(String::new, |s| {
-                                            format!("simpulToSide={};", s.as_str())
-                                        });
-                                    let from_anchor_attr = line
-                                        .from
-                                        .anchor
-                                        .map_or_else(String::new, |a| {
-                                            format!("simpulFromAnchor={a};")
-                                        });
-                                    let to_anchor_attr = line
-                                        .to
-                                        .anchor
-                                        .map_or_else(String::new, |a| {
-                                            format!("simpulToAnchor={a};")
-                                        });
-                                    let via_override = Waypoint::encode_list(&line.via, '|')
-                                        .map_or_else(String::new, |v| format!("simpulVia={v};"));
-                                    let bold_part = if line.effective_bold() {
-                                        "fontStyle=1;"
-                                    } else {
-                                        ""
-                                    };
-                                    let custom_text = simpul_text_style_attrs(&line.style);
-                                    let edge_style = format!(
-                                        "{edge_base}fontFamily={};fontSize={};{bold_part}exitX={};exitY={};exitDx=0;exitDy=0;entryX={};entryY={};entryDx=0;entryDy=0;{from_override}{to_override}{from_anchor_attr}{to_anchor_attr}{via_override}{custom_text}",
-                                        safe_drawio_display_font(line.effective_font()),
-                                        num(line.effective_font_size()),
-                                        num(exit_x),
-                                        num(exit_y),
-                                        num(entry_x),
-                                        num(entry_y),
-                                    );
-                                    let cell_id = format!("line-{}", line.id);
-                                    let src_id = format!("step-{}", from.id);
-                                    let tgt_id = format!("step-{}", to.id);
-                                    let label_val = escape_xml_attr_multiline(
-                                        line.label.as_deref().unwrap_or(""),
-                                    );
-                                    let label_x = line.label.as_ref().map(|_| num(label_offset(path)));
-                                    let waypoints: &[Point] = if path.len() > 2 {
-                                        &path[1..path.len() - 1]
-                                    } else {
-                                        &[]
-                                    };
-
-                                    w.create_element("mxCell")
-                                        .with_attribute(("id", cell_id.as_str()))
-                                        .with_attribute(Attribute {
-                                            key: QName(b"value"),
-                                            value: Cow::Borrowed(label_val.as_bytes()),
-                                        })
-                                        .with_attributes([
-                                            ("style", edge_style.as_str()),
-                                            ("edge", "1"),
-                                            ("parent", "1"),
-                                            ("source", src_id.as_str()),
-                                            ("target", tgt_id.as_str()),
-                                        ])
-                                        .write_inner_content(|w| {
-                                            let mut geom = w.create_element("mxGeometry");
-                                            if let Some(ref lx) = label_x {
-                                                geom = geom.with_attribute(("x", lx.as_str()));
-                                            }
-                                            geom.with_attributes([
-                                                ("relative", "1"),
-                                                ("as", "geometry"),
-                                            ])
-                                            .write_inner_content(|w| {
-                                                w.create_element("Array")
-                                                    .with_attribute(("as", "points"))
-                                                    .write_inner_content(|w| {
-                                                        for pt in waypoints {
-                                                            let px_s = num(pt.x + left_gutter);
-                                                            let py_s = num(pt.y);
-                                                            w.create_element("mxPoint")
-                                                                .with_attributes([
-                                                                    ("x", px_s.as_str()),
-                                                                    ("y", py_s.as_str()),
-                                                                ])
-                                                                .write_empty()?;
-                                                        }
-                                                        Ok(())
-                                                    })?;
-                                                Ok(())
-                                            })?;
-                                            Ok(())
-                                        })?;
-                                }
+                                write_edges(w, flow, &layout, &steps, paths, left_gutter)?;
 
                                 let mut lane_top: HashMap<&str, f64> = HashMap::new();
                                 let pool_top = frame.lanes.first().map_or(0.0, |l| l.rect.y);
@@ -756,39 +636,12 @@ fn write_diagram_element(
     Ok(())
 }
 
-fn label_offset(path: &[Point]) -> f64 {
-    let lengths: Vec<f64> = path
-        .windows(2)
-        .map(|pair| (pair[1].x - pair[0].x).abs() + (pair[1].y - pair[0].y).abs())
-        .collect();
-    let total: f64 = lengths.iter().sum();
-    if total <= 0.0 {
-        return 0.0;
-    }
-    let first = lengths.first().copied().unwrap_or(0.0);
-    let along = 24.0_f64.min(first / 2.0);
-    -1.0 + (2.0 * along) / total
-}
-
 pub(super) const fn fraction(side: Side, at: f64) -> (f64, f64) {
     match side {
         Side::Left => (0.0, at),
         Side::Right => (1.0, at),
         Side::Top => (at, 0.0),
         Side::Bottom => (at, 1.0),
-    }
-}
-
-fn step_fraction(kind: StepKind, side: Side, at: f64) -> (f64, f64) {
-    if kind != StepKind::Decision {
-        return fraction(side, at);
-    }
-    let off = (0.5 - at).abs();
-    match side {
-        Side::Left => (off, at),
-        Side::Right => (1.0 - off, at),
-        Side::Top => (at, off),
-        Side::Bottom => (at, 1.0 - off),
     }
 }
 

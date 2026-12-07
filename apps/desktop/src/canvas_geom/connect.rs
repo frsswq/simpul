@@ -2,7 +2,8 @@
 
 use flow_core::{
     ComputedLayout, End, Flow, Point, Rect, Side, Step, StepKind, document_box_rect,
-    nearest_multi_lane_edge_anchor, step_connection_ports,
+    estimate_line_label_box, line_label_center_with_offset, nearest_multi_lane_edge_anchor,
+    step_connection_ports,
 };
 
 /// Visio-style drop classification for connector drawing and reconnecting.
@@ -260,6 +261,40 @@ fn snap_static_port_on_step(
     let (side, dist) = nearest_side_segments(step.kind, rect, world_pt);
     if step_body_contains(step.kind, rect, world_pt) || dist <= outer_pad {
         return Some((dist, side, None));
+    }
+    None
+}
+
+/// Hit-test a connector label box (with small screen-space grab padding) for drag-to-reposition.
+pub(crate) fn hit_line_label(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    world_pt: Point,
+    zoom: f64,
+) -> Option<String> {
+    let pad = (4.0 / zoom).clamp(2.0, 8.0);
+    for (line, path) in flow.lines.iter().zip(layout.line_paths.iter()).rev() {
+        let Some(label) = line.label.as_deref() else {
+            continue;
+        };
+        if label.trim().is_empty() || path.len() < 2 {
+            continue;
+        }
+        let (est_w, est_h) =
+            estimate_line_label_box(label, line.effective_font_size(), line.effective_bold());
+        let Some(center) = line_label_center_with_offset(path, est_w, est_h, line.label_offset)
+        else {
+            continue;
+        };
+        let rect = Rect::new(
+            center.x - est_w / 2.0 - pad,
+            center.y - est_h / 2.0 - pad,
+            est_w + pad * 2.0,
+            est_h + pad * 2.0,
+        );
+        if rect.contains(world_pt) {
+            return Some(line.id.clone());
+        }
     }
     None
 }

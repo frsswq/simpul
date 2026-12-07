@@ -42,6 +42,7 @@ fn line(id: String, from: &str, to: &str, label: Option<&str>) -> Line {
         from: end(from),
         to: end(to),
         label: label.map(ToOwned::to_owned),
+        label_offset: None,
         via: Vec::new(),
         style: TextStyle::default(),
     }

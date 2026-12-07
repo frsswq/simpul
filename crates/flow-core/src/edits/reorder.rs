@@ -182,6 +182,7 @@ pub fn swap_steps(flow: &Flow, step_a: &str, step_b: &str) -> Flow {
         }
         if touched {
             line.via.clear();
+            line.label_offset = None;
         }
     }
 
