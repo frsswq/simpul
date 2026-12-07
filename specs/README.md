@@ -27,7 +27,7 @@ Models step kind, document callout, stacked document style, and step numbering r
 
 - Bounds: all 5 `StepKind` variants (`process`, `decision`, `subprocess`, `start`, `end`).
 - Mapped actions: `update_step_kind`, `set_document`, `set_document_style`, `update_step_number`, `toggle_step_number`, `renumber`, and `set_step_end_lane`.
-- Invariants: `TypeOK`, `TerminalNoDocument`, `TerminalNoNumber`, `SpanRequiresSpanKind` (only Process and Subprocess span rows or lanes), and `DocumentStyleRequiresDocument`.
+- Invariants: `TypeOK`, `TerminalNoDocument`, `TerminalNoNumber`, `SpanRequiresSpanKind` (only Process, Decision, and Subprocess span rows or lanes), and `DocumentStyleRequiresDocument`.
 
 ### `UndoHistory.tla`
 

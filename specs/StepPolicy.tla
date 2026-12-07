@@ -14,8 +14,8 @@ vars == <<kind, hasDoc, docMulti, hasNum, isMultiLane>>
 
 AllowsDocument(k) == k \in {"process", "decision", "subprocess"}
 
-\* Only Process and Subprocess steps may span rows or lanes (a Decision stays one row).
-AllowsSpan(k) == k \in {"process", "subprocess"}
+\* Non-terminal steps (Process, Decision, Subprocess) may span rows or lanes; Start and End stay one row.
+AllowsSpan(k) == k \in {"process", "decision", "subprocess"}
 
 Init ==
     /\ kind = "process"

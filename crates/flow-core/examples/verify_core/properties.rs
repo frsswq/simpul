@@ -610,7 +610,7 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_features::prop_pagination_and_multipage_exports(&mut rng)?;
     prop_opc::prop_opc_crowded_pages(&mut rng)?;
     prop_decision::prop_drawio_child_edge_labels()?;
-    prop_decision::prop_decision_never_spans()?;
+    prop_decision::prop_decision_can_span()?;
     prop_features::prop_draft_library_persistence()?;
     prop_features::prop_custom_logo_roundtrip()?;
     prop_features::prop_page_breaks_atomic_and_zip_limits()?;

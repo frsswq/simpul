@@ -44,17 +44,6 @@ pub struct DraftRecord {
 }
 
 impl DraftRecord {
-    /// Bring a draft saved by an older version up to the current rules (decisions no longer
-    /// span rows or lanes).
-    fn migrate(&mut self) {
-        crate::edits::clear_disallowed_spans(&mut self.flow);
-        if let Some(wb) = self.workbook.as_mut() {
-            for sheet in &mut wb.sheets {
-                crate::edits::clear_disallowed_spans(&mut sheet.flow);
-            }
-        }
-    }
-
     /// Return the full persisted [`Workbook`], wrapping single-flow legacy drafts automatically.
     pub fn into_workbook(self) -> Workbook {
         if let Some(wb) = self.workbook
@@ -209,8 +198,7 @@ impl DraftStore {
     pub fn load_draft(&self, id: &str) -> Result<DraftRecord, LibraryError> {
         validate_draft_id(id)?;
         let bytes = fs::read(self.draft_path(id))?;
-        let mut record: DraftRecord = serde_json::from_slice(&bytes)?;
-        record.migrate();
+        let record: DraftRecord = serde_json::from_slice(&bytes)?;
         record
             .flow
             .check_invariants()
@@ -245,10 +233,9 @@ impl DraftStore {
             let Ok(bytes) = fs::read(&path) else {
                 continue;
             };
-            let Ok(mut record) = serde_json::from_slice::<DraftRecord>(&bytes) else {
+            let Ok(record) = serde_json::from_slice::<DraftRecord>(&bytes) else {
                 continue;
             };
-            record.migrate();
             if validate_draft_id(&record.meta.id).is_ok() && record.flow.check_invariants().is_ok()
             {
                 drafts.push(record.meta);

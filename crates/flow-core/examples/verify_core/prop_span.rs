@@ -452,15 +452,18 @@ fn verify_external_drawio_cross_lane_import() -> Result<(), String> {
             p2.spanned_lane_range(&flow.lanes)
         ),
     )?;
-    // A tall decision imports as a one-row Decision (decisions never span rows or lanes).
+    // A tall decision imports as a multi-lane Decision spanning all three lanes.
     let d1 = flow
         .steps
         .iter()
         .find(|s| s.text == "Tall Decision")
         .ok_or_else(|| "missing Tall Decision".to_owned())?;
     check(
-        d1.kind == StepKind::Decision && !d1.is_multi_row(),
-        format!("Tall Decision should import as a one-row Decision, got {d1:?}"),
+        d1.kind == StepKind::Decision && d1.spanned_lane_range(&flow.lanes) == Some((0, 2)),
+        format!(
+            "Tall Decision should import as a multi-lane Decision spanning 0..=2, got {:?}",
+            d1.spanned_lane_range(&flow.lanes)
+        ),
     )?;
     Ok(())
 }

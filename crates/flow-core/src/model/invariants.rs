@@ -81,7 +81,7 @@ impl Flow {
             };
             if step.is_multi_row() && !step.kind.allows_span() {
                 return Err(format!(
-                    "SpanRequiresSpanKind violated: step \"{}\" cannot span rows or lanes (only Process and Subprocess can)",
+                    "SpanRequiresSpanKind violated: step \"{}\" cannot span rows or lanes (only Process, Decision, and Subprocess can)",
                     step.id
                 ));
             }

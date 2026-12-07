@@ -200,12 +200,18 @@ fn record_step_policy(path: &Path) -> Result<(), String> {
         abstract_step_policy(&flow, &sid)?,
     )?;
 
-    // A spanned step switched to Decision loses its span but keeps its document and number;
-    // a Decision cannot take a span.
+    // A spanned step switched to Decision keeps its span, document, and number;
+    // a Decision can also collapse and re-span rows or lanes.
     flow = update_step_kind(&flow, &sid, StepKind::Decision);
     trace.step(
         "UpdateKind",
         Some(vec![json!("decision")]),
+        abstract_step_policy(&flow, &sid)?,
+    )?;
+    flow = set_step_end_lane(&flow, &sid, None);
+    trace.step(
+        "SetMultiLane",
+        Some(vec![json!(false)]),
         abstract_step_policy(&flow, &sid)?,
     )?;
     flow = set_step_end_lane(&flow, &sid, Some(&lane1));

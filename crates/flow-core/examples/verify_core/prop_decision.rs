@@ -1,4 +1,4 @@
-//! Decision label import and the one-row Decision rule (synthetic, non-confidential fixtures).
+//! Decision label import and Decision row/lane spans (synthetic, non-confidential fixtures).
 
 use std::collections::HashSet;
 
@@ -73,9 +73,10 @@ pub(crate) fn prop_drawio_child_edge_labels() -> Result<(), String> {
     Ok(())
 }
 
-/// A Decision never spans rows or lanes: span edits leave it one row, switching a spanned
-/// Process to Decision clears the span, and pasting keeps it one row.
-pub(crate) fn prop_decision_never_spans() -> Result<(), String> {
+/// A Decision can span rows and lanes like Process: span edits grow it across lanes, switching a
+/// spanned Process to Decision keeps the span, switching a spanned Decision to Start clears it,
+/// and pasting a spanned Decision preserves its span while keeping invariants.
+pub(crate) fn prop_decision_can_span() -> Result<(), String> {
     let base = new_flow("sop");
     let (lane0, lane1) = (base.lanes[0].id.clone(), base.lanes[1].id.clone());
     let (flow, Some(proc_id)) = place_step(&base, StepKind::Process, GridSlot::new(&lane0, 0, 0))
@@ -92,37 +93,38 @@ pub(crate) fn prop_decision_never_spans() -> Result<(), String> {
     let spanned_dec = set_step_end_lane(&flow, &dec_id, Some(&lane1));
     spanned_dec.check_invariants()?;
     check(
-        !is_multi(&spanned_dec, &dec_id),
-        "set_step_end_lane must not span a Decision",
+        is_multi(&spanned_dec, &dec_id),
+        "set_step_end_lane must allow spanning a Decision across lanes",
     )?;
     let grown_dec = expand_step_row_span(&flow, &dec_id, 1);
     grown_dec.check_invariants()?;
     check(
-        !is_multi(&grown_dec, &dec_id),
-        "expand_step_row_span must not span a Decision",
+        is_multi(&grown_dec, &dec_id),
+        "expand_step_row_span must allow expanding a Decision across rows",
     )?;
 
     let spanned_proc = set_step_end_lane(&flow, &proc_id, Some(&lane1));
     spanned_proc.check_invariants()?;
-    check(
-        is_multi(&spanned_proc, &proc_id),
-        "a Process must still be able to span lanes",
-    )?;
     let switched = update_step_kind(&spanned_proc, &proc_id, StepKind::Decision);
     switched.check_invariants()?;
     check(
-        !is_multi(&switched, &proc_id),
-        "switching a spanned Process to Decision must clear the span",
+        is_multi(&switched, &proc_id),
+        "switching a spanned Process to Decision must preserve the span",
+    )?;
+    let cleared = update_step_kind(&switched, &proc_id, StepKind::Start);
+    cleared.check_invariants()?;
+    check(
+        !is_multi(&cleared, &proc_id),
+        "switching a spanned Decision to Start must clear the span",
     )?;
 
     let ids: HashSet<String> = [dec_id.clone()].into_iter().collect();
-    let clip =
-        extract_clipboard(&spanned_proc, &ids).ok_or_else(|| "empty clipboard".to_owned())?;
-    let (pasted, new_ids) = paste_clipboard(&spanned_proc, &clip, 1);
+    let clip = extract_clipboard(&spanned_dec, &ids).ok_or_else(|| "empty clipboard".to_owned())?;
+    let (pasted, new_ids) = paste_clipboard(&spanned_dec, &clip, 1);
     pasted.check_invariants()?;
     check(
-        new_ids.iter().all(|id| !is_multi(&pasted, id)),
-        "a pasted Decision must stay one row",
+        !new_ids.is_empty() && new_ids.iter().all(|id| is_multi(&pasted, id)),
+        "pasting a spanned Decision onto source lanes must preserve its span",
     )?;
     Ok(())
 }

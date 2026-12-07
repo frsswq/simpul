@@ -71,8 +71,7 @@ One hit classifier (`apps/desktop/src/editor/pointer/hit.rs`) controls both the 
 
 ## Decisions
 
-- A Decision always stays one row and connects across lanes; only `Process` and `Subprocess` shapes span rows or lanes.
-  Import, span edits, `Change Shape`, paste, and older drafts all apply this rule.
+- A Decision can span rows and lanes like `Process` and `Subprocess`, while `Start` and `End` stay one row.
 - draw.io import keeps Yes/No labels whether the file stores them as the connector value or as separate label cells.
 
 ## Paste, Duplicate, and Labels
