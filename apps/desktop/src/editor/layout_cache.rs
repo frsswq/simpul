@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flow_core::{
-    ComputedLayout, Flow, Hop, LayoutMetrics, layout_flow_with_metrics, line_hops_with_metrics,
+    ComputedLayout, Flow, FlowOutline, Hop, LayoutMetrics, layout_flow_with_metrics,
+    line_hops_with_metrics, project_flow_outline,
 };
 
 use super::FlowchartEditor;
@@ -39,6 +40,7 @@ impl CachedLayout {
 pub(super) struct LayoutCache {
     full: RefCell<Option<(u64, String, CachedLayout)>>,
     page: RefCell<Option<(u64, String, PageViewMode, CachedLayout)>>,
+    outline: RefCell<Option<(u64, String, Arc<FlowOutline>)>>,
 }
 
 impl LayoutCache {
@@ -94,6 +96,23 @@ impl LayoutCache {
         *self.page.borrow_mut() = Some((doc_gen, sheet_id.to_owned(), page_view, computed.clone()));
         computed
     }
+
+    fn get_or_compute_outline(
+        &self,
+        doc_gen: u64,
+        sheet_id: &str,
+        flow: &Flow,
+    ) -> Arc<FlowOutline> {
+        if let Some((cached_gen, ref cached_id, ref cached)) = *self.outline.borrow()
+            && cached_gen == doc_gen
+            && cached_id == sheet_id
+        {
+            return Arc::clone(cached);
+        }
+        let computed = Arc::new(project_flow_outline(flow));
+        *self.outline.borrow_mut() = Some((doc_gen, sheet_id.to_owned(), Arc::clone(&computed)));
+        computed
+    }
 }
 
 impl FlowchartEditor {
@@ -132,5 +151,12 @@ impl FlowchartEditor {
             live_flow,
             perf.as_ref(),
         )
+    }
+
+    /// Return the cached start-to-finish [`FlowOutline`] for the active sheet.
+    pub(in crate::editor) fn cached_outline(&self) -> Arc<FlowOutline> {
+        let sheet = &self.sheets[self.active_sheet];
+        self.layout_cache
+            .get_or_compute_outline(self.doc_gen, &sheet.id, sheet.history.current())
     }
 }

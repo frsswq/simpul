@@ -41,8 +41,8 @@ use crate::editor::{
     CancelAction, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, FlowchartEditor, NewFlow,
     OpenCommandPalette, OpenFlow, PasteClipboard, PerfConfig, Quit, Redo, RenumberSteps, SaveFlow,
-    SaveFlowAs, SelectAll, StartConnectMode, StartupInspectOptions, TogglePerfHud, Undo, ZoomFit,
-    ZoomIn, ZoomOut, emit_launch_mark,
+    SaveFlowAs, SelectAll, StartConnectMode, StartupInspectOptions, ToggleOutline, TogglePerfHud,
+    Undo, ZoomFit, ZoomIn, ZoomOut, emit_launch_mark,
 };
 pub use crate::editor::{
     StartupDocument, StartupOverlay, verify_desktop_state_machines,
@@ -113,6 +113,8 @@ fn bind_shortcuts(cx: &mut gpui::App) {
         KeyBinding::new("cmd-k", OpenCommandPalette, Some("FlowchartEditor")),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("FlowchartEditor")),
         KeyBinding::new("cmd-shift-p", OpenCommandPalette, Some("FlowchartEditor")),
+        KeyBinding::new("ctrl-shift-o", ToggleOutline, Some("FlowchartEditor")),
+        KeyBinding::new("cmd-shift-o", ToggleOutline, Some("FlowchartEditor")),
         KeyBinding::new("ctrl-n", NewFlow, Some("FlowchartEditor")),
         KeyBinding::new("cmd-n", NewFlow, Some("FlowchartEditor")),
         KeyBinding::new("ctrl-o", OpenFlow, Some("FlowchartEditor")),
@@ -175,6 +177,7 @@ fn register_app_menus(cx: &mut gpui::App) {
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Fit to Window", ZoomFit),
             MenuItem::Separator,
+            MenuItem::action("Toggle Outline Sidebar", ToggleOutline),
             MenuItem::action("Toggle Performance HUD", TogglePerfHud),
             MenuItem::action("Command Palette...", OpenCommandPalette),
         ]),

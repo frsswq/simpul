@@ -16,7 +16,7 @@ use super::actions::{
     CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected, EditSelectedStep,
     ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, NewFlow, OpenCommandPalette,
     OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs, SelectAll,
-    StartConnectMode, ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
+    StartConnectMode, ToggleMinimap, ToggleOutline, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
 };
 use super::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, CommandPaletteState,
@@ -257,6 +257,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
+            id: "view.outline",
+            title: "Toggle Outline Sidebar",
+            category: "View",
+            shortcut: Some(mod_key!("Shift+O")),
+        },
+        CommandSpec {
             id: "view.minimap",
             title: "Toggle Pan & Zoom Minimap",
             category: "View",
@@ -351,6 +357,7 @@ impl FlowchartEditor {
                 self.update_chrome(|chrome| chrome.show_grid = !chrome.show_grid);
                 cx.notify();
             }
+            "view.outline" => self.action_toggle_outline(&ToggleOutline, window, cx),
             "view.minimap" => self.action_toggle_minimap(&ToggleMinimap, window, cx),
             "view.perf_hud" => self.action_toggle_perf_hud(&TogglePerfHud, window, cx),
             "app.quit" => self.action_quit(&Quit, window, cx),
@@ -364,11 +371,15 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_editing() || self.is_command_palette_open() {
+        if self.mode.is_editing()
+            || self.is_command_palette_open()
+            || self.outline_is_editing_text()
+        {
             return;
         }
         self.close_popovers();
         self.selected_lane = None;
+        self.update_chrome(super::state::ChromeState::clear_aux_selections);
         self.selection = self
             .flow()
             .steps
@@ -419,7 +430,10 @@ impl FlowchartEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_editing() || self.is_command_palette_open() {
+        if self.mode.is_editing()
+            || self.is_command_palette_open()
+            || self.outline_is_editing_text()
+        {
             return;
         }
         let step_ids = self.selected_step_ids();
@@ -440,7 +454,10 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_editing() || self.is_command_palette_open() {
+        if self.mode.is_editing()
+            || self.is_command_palette_open()
+            || self.outline_is_editing_text()
+        {
             return;
         }
         let step_ids = self.selected_step_ids();
@@ -463,7 +480,10 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_editing() || self.is_command_palette_open() {
+        if self.mode.is_editing()
+            || self.is_command_palette_open()
+            || self.outline_is_editing_text()
+        {
             return;
         }
         let Some(clip) = self.read_clipboard_any(cx) else {
@@ -486,7 +506,10 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_editing() || self.is_command_palette_open() {
+        if self.mode.is_editing()
+            || self.is_command_palette_open()
+            || self.outline_is_editing_text()
+        {
             return;
         }
         let step_ids = self.selected_step_ids();

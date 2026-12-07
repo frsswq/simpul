@@ -90,6 +90,7 @@ pub(crate) struct CanvasPaintState<'a> {
     pub editing_lane: Option<&'a str>,
     pub editing_field: Option<&'a str>,
     pub selected_header_field: Option<&'a str>,
+    pub selected_document_step: Option<&'a str>,
     pub hovered_logo: bool,
     pub doc_drop_target: Option<&'a str>,
     pub gap_indicator: Option<GapIndicator>,
@@ -358,6 +359,7 @@ pub(crate) fn paint_canvas(
             continue;
         }
         let selected = state.selection.contains(&step.id);
+        let document_selected = state.selected_document_step == Some(step.id.as_str());
         let editing = state.editing_step == Some(step.id.as_str());
         let editing_document = state.editing_document == Some(step.id.as_str());
         let is_target = state.autoconnect_target == Some(step.id.as_str())
@@ -399,6 +401,7 @@ pub(crate) fn paint_canvas(
             rect,
             StepPaintFlags {
                 selected,
+                document_selected,
                 editing,
                 editing_document,
                 is_target,

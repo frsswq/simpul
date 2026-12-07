@@ -16,7 +16,7 @@ pub use self::clipboard::{
 };
 pub use self::columns::{compact_grid, delete_column, insert_column};
 pub use self::grid::{
-    chain_step, chain_step_same_lane, connect_toward, move_step_to_new_column,
+    chain_step, chain_step_same_lane, connect_toward, move_step_to_lane, move_step_to_new_column,
     move_step_to_new_track, move_step_to_slot, move_steps_by_delta, place_step_in_new_column,
     place_step_in_new_track, step_toward,
 };

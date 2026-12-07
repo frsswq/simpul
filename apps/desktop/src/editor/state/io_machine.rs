@@ -191,12 +191,43 @@ pub(in crate::editor) struct ChromeState {
     pub toolbar_menu: ToolbarMenu,
     pub page_view: PageViewMode,
     pub selected_header: Option<HeaderSelection>,
+    pub selected_document: Option<String>,
     pub hovered_gap: Option<HoveredGap>,
     pub hovered_logo: bool,
     pub hovered_port: Option<HoveredPort>,
     /// World point of the last idle pointer position over the canvas (paste target).
     pub pointer_world: Option<Point>,
     pub status: Option<StatusMessage>,
+}
+
+impl ChromeState {
+    /// Clear auxiliary canvas selections (header fields and attached document callouts).
+    pub(in crate::editor) fn clear_aux_selections(&mut self) {
+        self.selected_header = None;
+        self.selected_document = None;
+    }
+
+    /// Clear `selected_document` if the owning step no longer carries a document callout
+    /// or if another selection target became active.
+    pub(in crate::editor) fn reconcile_document_selection(
+        &mut self,
+        flow: &flow_core::Flow,
+        has_other_selection: bool,
+    ) {
+        if has_other_selection || self.selected_header.is_some() {
+            self.selected_document = None;
+            return;
+        }
+        if let Some(step_id) = self.selected_document.as_deref() {
+            let valid = flow
+                .steps
+                .iter()
+                .any(|s| s.id == step_id && s.kind.allows_document() && s.document.is_some());
+            if !valid {
+                self.selected_document = None;
+            }
+        }
+    }
 }
 
 /// Async file-open state machine that guards against stale completions overwriting newer edits.
@@ -546,7 +577,6 @@ pub(in crate::editor) enum ToolbarMenu {
     Export,
     FontFamily,
     FontSize,
-    DocumentCallout,
     ConnectorPorts,
 }
 

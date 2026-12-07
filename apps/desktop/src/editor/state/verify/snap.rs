@@ -1,12 +1,15 @@
 //! Property checks for connector drop-target snapping (`hit_connector_drop_target`).
 
 use flow_core::{
-    GridSlot, Point, Side, StepKind, expand_step_row_span, layout_flow, new_flow, place_step,
-    set_document,
+    End, GridSlot, Point, Side, StepKind, add_line, expand_step_row_span, layout_flow, new_flow,
+    place_step, remove_items, set_document, update_step_kind,
 };
 
 use super::check;
 use crate::canvas_geom::{ConnectorDropTarget, hit_connector_drop_target};
+use crate::editor::state::{
+    ChromeState, HeaderSelection, OutlineInteraction, OutlineSidebarState, OutlineVisibility,
+};
 
 /// Verify that aiming at any side perimeter band locks to that exact side (`StaticPort`),
 /// aiming at the inner center selects Visio-style dynamic glue (`DynamicBody`), corners outside
@@ -226,6 +229,135 @@ pub(super) fn prop_connector_drop_snapping() -> Result<(), String> {
         format!(
             "multi-row left upper edge: expected StaticPort(Left, Some(_)), got {multi_left:?}"
         ),
+    )?;
+
+    Ok(())
+}
+
+/// Verify Visio-style attached Document selection stays valid across document deletion,
+/// terminal kind conversion, and mutually exclusive header/item/lane selections.
+pub(super) fn prop_document_selection_reconcile() -> Result<(), String> {
+    let flow = new_flow("Doc Sel Check");
+    let lane = flow.lanes[0].id.clone();
+    let (flow, Some(step_id)) = place_step(&flow, StepKind::Process, GridSlot::new(&lane, 0, 0))
+    else {
+        return Err("failed placing process for document selection check".to_owned());
+    };
+    let with_doc = set_document(&flow, &step_id, Some("Spec".to_owned()));
+
+    let mut chrome = ChromeState {
+        selected_document: Some(step_id.clone()),
+        ..ChromeState::default()
+    };
+    chrome.reconcile_document_selection(&with_doc, false);
+    check(
+        chrome.selected_document.as_deref() == Some(step_id.as_str()),
+        "valid selected document was cleared unexpectedly",
+    )?;
+
+    // Deleting the attached document must clear selected_document while keeping the step.
+    let without_doc = set_document(&with_doc, &step_id, None);
+    chrome.reconcile_document_selection(&without_doc, false);
+    check(
+        chrome.selected_document.is_none() && without_doc.steps.iter().any(|s| s.id == step_id),
+        "removing document must clear selected_document and preserve parent step",
+    )?;
+
+    // Converting step to terminal shape clears document and selected_document.
+    chrome.selected_document = Some(step_id.clone());
+    let as_terminal = update_step_kind(&with_doc, &step_id, StepKind::End);
+    chrome.reconcile_document_selection(&as_terminal, false);
+    check(
+        chrome.selected_document.is_none(),
+        "converting owning step to End must clear selected_document",
+    )?;
+
+    // Coexisting item/lane or header selection must clear selected_document.
+    chrome.selected_document = Some(step_id.clone());
+    chrome.reconcile_document_selection(&with_doc, true);
+    check(
+        chrome.selected_document.is_none(),
+        "other active selection must clear selected_document",
+    )?;
+
+    chrome.selected_document = Some(step_id);
+    chrome.selected_header = Some(HeaderSelection::Title);
+    chrome.reconcile_document_selection(&with_doc, false);
+    check(
+        chrome.selected_document.is_none(),
+        "selected header must clear selected_document",
+    )?;
+
+    Ok(())
+}
+
+/// Verify right outline sidebar state transitions, width clamping, and flow reconciliation.
+pub(super) fn prop_outline_sidebar_state() -> Result<(), String> {
+    let mut state = OutlineSidebarState::default();
+    check(
+        state.visibility == OutlineVisibility::Closed && !state.is_open(),
+        "outline sidebar should default to Closed",
+    )?;
+
+    state.set_width(50.0);
+    check(state.width >= 280.0, "outline width must clamp to minimum")?;
+    state.set_width(2000.0);
+    check(state.width <= 600.0, "outline width must clamp to maximum")?;
+    let clamped = state.width;
+    state.set_width(f32::NAN);
+    check(
+        (state.width - clamped).abs() < f32::EPSILON,
+        "NaN width must be ignored",
+    )?;
+
+    let flow = new_flow("Outline State");
+    let lane = flow.lanes[0].id.clone();
+    let (flow, Some(s1)) = place_step(&flow, StepKind::Process, GridSlot::new(&lane, 0, 0)) else {
+        return Err("failed placing s1 for outline state check".to_owned());
+    };
+    let (flow, Some(s2)) = place_step(&flow, StepKind::Process, GridSlot::new(&lane, 0, 1)) else {
+        return Err("failed placing s2 for outline state check".to_owned());
+    };
+    let (flow, Some(l1)) = add_line(&flow, End::auto(&s1), End::auto(&s2)) else {
+        return Err("failed adding l1 for outline state check".to_owned());
+    };
+
+    state.toggle();
+    check(state.is_open(), "toggle should open outline sidebar")?;
+    state.interaction = OutlineInteraction::EditingDocument {
+        step_id: s1.clone(),
+    };
+    state.reconcile(&flow);
+    check(
+        state.interaction.is_editing_text(),
+        "valid EditingDocument interaction should survive reconcile",
+    )?;
+
+    // Converting step to terminal clears EditingDocument and EditingNumber.
+    let as_end = update_step_kind(&flow, &s1, StepKind::End);
+    state.reconcile(&as_end);
+    check(
+        state.interaction == OutlineInteraction::None,
+        "converting step to End must clear EditingDocument",
+    )?;
+
+    // Removing a line clears EditingBranchLabel.
+    state.interaction = OutlineInteraction::EditingBranchLabel {
+        line_id: l1.clone(),
+    };
+    let without_line = remove_items(&flow, &std::collections::HashSet::from([l1]));
+    state.reconcile(&without_line);
+    check(
+        state.interaction == OutlineInteraction::None,
+        "deleting connector must clear EditingBranchLabel",
+    )?;
+
+    // Closing the sidebar clears active interaction.
+    state.interaction = OutlineInteraction::PickingRole { step_id: s2 };
+    state.toggle();
+    check(
+        !state.is_open() && state.interaction == OutlineInteraction::None,
+        "closing outline sidebar must clear active interaction",
     )?;
 
     Ok(())

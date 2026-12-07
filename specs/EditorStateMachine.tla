@@ -179,11 +179,11 @@ BeginInlineLineEdit(e) ==
                    openState, activeOpenReq, activeOpenGen, nextOpenReq, pendingOpens,
                    docGen, staleGraceHide, staleOpenApplied>>
 
-\* editor/actions.rs::begin_inline_document_edit (click document callout shape)
+\* editor/actions.rs::begin_inline_document_edit (double-click / F2 on document callout shape)
 BeginInlineDocumentEdit(s) ==
     /\ s \in steps
     /\ mode = "idle"
-    /\ selection' = {s}
+    /\ selection' = {}
     /\ selectedLane' = None
     /\ mode' = "edit_doc"
     /\ modeTarget' = s

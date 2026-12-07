@@ -1,6 +1,7 @@
 //! Visio-inspired Shapes stencil pane, canvas viewport, page tab strip, and bottom status/zoom bar.
 
 mod inline_overlay;
+mod outline;
 mod sheet_tabs;
 mod viewport;
 

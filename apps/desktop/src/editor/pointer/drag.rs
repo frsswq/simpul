@@ -13,7 +13,9 @@ use gpui::{Context, MouseMoveEvent, MouseUpEvent, Window};
 
 use super::super::FlowchartEditor;
 use super::super::panels::SHEET_TAB_SCROLL_SLOT;
-use super::super::state::{EditorMode, SHEET_TAB_DRAG_THRESHOLD_PX, sheet_tab_drop_target_index};
+use super::super::state::{
+    EditorMode, OUTLINE_SIDEBAR_SLOT, SHEET_TAB_DRAG_THRESHOLD_PX, sheet_tab_drop_target_index,
+};
 use super::hit::nearest_page_break_column;
 use crate::canvas_geom::{
     GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
@@ -293,6 +295,16 @@ impl FlowchartEditor {
                     cx.notify();
                 }
             }
+            EditorMode::ResizingOutlineSidebar {
+                start_screen_x,
+                initial_width,
+            } => {
+                let target_w =
+                    *initial_width + (*start_screen_x - f64::from(event.position.x)) as f32;
+                self.slots
+                    .update(&OUTLINE_SIDEBAR_SLOT, |s| s.set_width(target_w));
+                cx.notify();
+            }
         }
     }
 
@@ -331,7 +343,8 @@ impl FlowchartEditor {
             | EditorMode::ConnectingFromStep { .. }
             | EditorMode::Panning { .. }
             | EditorMode::DraggingMinimap
-            | EditorMode::DraggingZoomSlider { .. } => {}
+            | EditorMode::DraggingZoomSlider { .. }
+            | EditorMode::ResizingOutlineSidebar { .. } => {}
             EditorMode::DraggingPageBreak {
                 original_col,
                 target_col,
@@ -544,6 +557,7 @@ impl FlowchartEditor {
                         self.selection.clear();
                     }
                     self.selected_lane = None;
+                    self.update_chrome(super::super::state::ChromeState::clear_aux_selections);
                     let cached = self.cached_full_layout();
                     let layout = &*cached.layout;
                     for step in &self.sheets[self.active_sheet].history.current().steps {
@@ -688,7 +702,11 @@ impl FlowchartEditor {
                         );
                     }
                     self.selected_lane = None;
-                    self.selection = HashSet::from([step_id.clone()]);
+                    self.selection.clear();
+                    self.update_chrome(|chrome| {
+                        chrome.selected_header = None;
+                        chrome.selected_document = Some(step_id.clone());
+                    });
                     self.sync_inspector_inputs(window, cx);
                     self.begin_inline_document_edit(&step_id, window, cx);
                 } else if !dragged {

@@ -117,6 +117,7 @@ impl FlowchartEditor {
             HeaderSelection::Title => "title",
             HeaderSelection::Code => "code",
         });
+        let selected_document_step = self.selected_document();
         let doc_drop_target = match &self.mode {
             EditorMode::DraggingPaletteDocument {
                 target_step: Some(id),
@@ -390,6 +391,7 @@ impl FlowchartEditor {
                             editing_lane: editing_lane.as_deref(),
                             editing_field: editing_field.as_deref(),
                             selected_header_field,
+                            selected_document_step: selected_document_step.as_deref(),
                             hovered_logo,
                             doc_drop_target: doc_drop_target.as_deref(),
                             gap_indicator: gap_indicator.clone(),

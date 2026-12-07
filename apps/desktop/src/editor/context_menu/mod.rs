@@ -126,15 +126,18 @@ impl FlowchartEditor {
         let world_pt = self.screen_to_world(screen);
         let target = match self.hit_canvas(screen) {
             CanvasHit::StepDocument(id) => {
+                self.selection.clear();
                 self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = None);
-                self.selection = HashSet::from([id.clone()]);
+                self.update_chrome(|chrome| {
+                    chrome.selected_header = None;
+                    chrome.selected_document = Some(id.clone());
+                });
                 self.sync_inspector_inputs(window, cx);
                 ContextMenuTarget::StepDocument(id)
             }
             CanvasHit::Step(id) => {
                 self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 if !self.selection.contains(&id) {
                     self.selection = HashSet::from([id.clone()]);
                     self.sync_inspector_inputs(window, cx);
@@ -145,7 +148,7 @@ impl FlowchartEditor {
             | CanvasHit::LineSegmentHandle { line_id: id, .. }
             | CanvasHit::LineEndpoint { line_id: id, .. } => {
                 self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 if !self.selection.contains(&id) {
                     self.selection = HashSet::from([id.clone()]);
                     self.sync_inspector_inputs(window, cx);
@@ -154,7 +157,7 @@ impl FlowchartEditor {
             }
             CanvasHit::LaneHeader { lane_id, index } => {
                 self.selection.clear();
-                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 self.selected_lane = Some(lane_id.clone());
                 self.sync_inspector_inputs(window, cx);
                 ContextMenuTarget::Lane { lane_id, index }

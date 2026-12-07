@@ -39,6 +39,7 @@ pub(super) enum PortDisplay {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StepPaintFlags {
     pub selected: bool,
+    pub document_selected: bool,
     pub editing: bool,
     pub editing_document: bool,
     pub is_target: bool,
@@ -59,6 +60,7 @@ pub(super) fn paint_step(
 ) {
     let StepPaintFlags {
         selected,
+        document_selected,
         editing,
         editing_document,
         is_target,
@@ -174,16 +176,23 @@ pub(super) fn paint_step(
     if step.kind.allows_document()
         && let Some(ref doc_text) = step.document
     {
-        if step.document_style == DocumentStyle::Multiple {
-            paint_document_shape(
-                viewport,
-                camera,
-                document_stack_back_rect(rect, Some(doc_text)),
-                window,
-            );
+        let doc_stroke = if document_selected {
+            STROKE + 0.5
+        } else {
+            STROKE
+        };
+        let doc_border = if document_selected {
+            color_accent()
+        } else {
+            color_ink()
+        };
+        let back_rect = (step.document_style == DocumentStyle::Multiple)
+            .then(|| document_stack_back_rect(rect, Some(doc_text)));
+        if let Some(back) = back_rect {
+            paint_document_shape(viewport, camera, back, doc_border, doc_stroke, window);
         }
         let doc = document_box_rect(rect, Some(doc_text));
-        paint_document_shape(viewport, camera, doc, window);
+        paint_document_shape(viewport, camera, doc, doc_border, doc_stroke, window);
         if !editing_document {
             let text_rect = Rect::new(
                 doc.x + TEXT_SPACING,
@@ -207,6 +216,19 @@ pub(super) fn paint_step(
                 window,
                 cx,
             );
+        }
+        if document_selected && !editing_document {
+            let sel_rect = match back_rect {
+                Some(back) => {
+                    let min_x = doc.x.min(back.x);
+                    let min_y = doc.y.min(back.y);
+                    let max_x = doc.right().max(back.right());
+                    let max_y = doc.bottom().max(back.bottom());
+                    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
+                }
+                None => doc,
+            };
+            paint_document_selection_box(viewport, camera, sel_rect, window);
         }
     }
 
@@ -386,7 +408,14 @@ pub(super) fn paint_shape_outline(
     }
 }
 
-fn paint_document_shape(viewport: Bounds<Pixels>, camera: Camera, doc: Rect, window: &mut Window) {
+fn paint_document_shape(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    doc: Rect,
+    stroke_color: Hsla,
+    stroke_world: f64,
+    window: &mut Window,
+) {
     let bounds = rect_to_screen(viewport, camera, doc);
     let x = bounds.origin.x;
     let y = bounds.origin.y;
@@ -394,7 +423,7 @@ fn paint_document_shape(viewport: Bounds<Pixels>, camera: Camera, doc: Rect, win
     let h = bounds.size.height;
     let base = y + h * 0.85;
     let bulge = h * 0.12;
-    let sw = px((STROKE * camera.zoom).max(1.0) as f32);
+    let sw = px((stroke_world * camera.zoom).max(1.0) as f32);
 
     let build_doc = |mut pb: PathBuilder| -> Option<gpui::Path> {
         pb.move_to(point(x, y));
@@ -413,7 +442,50 @@ fn paint_document_shape(viewport: Bounds<Pixels>, camera: Camera, doc: Rect, win
         window.paint_path(path, color_paper());
     }
     if let Some(path) = build_doc(PathBuilder::stroke(sw)) {
-        window.paint_path(path, color_ink());
+        window.paint_path(path, stroke_color);
+    }
+}
+
+fn paint_document_selection_box(
+    viewport: Bounds<Pixels>,
+    camera: Camera,
+    doc: Rect,
+    window: &mut Window,
+) {
+    let raw = rect_to_screen(viewport, camera, doc);
+    let pad = px(3.0);
+    let bounds = Bounds::new(
+        point(raw.origin.x - pad, raw.origin.y - pad),
+        size(raw.size.width + pad * 2.0, raw.size.height + pad * 2.0),
+    );
+    window.paint_quad(quad(
+        bounds,
+        Corners::all(px(1.5)),
+        gpui::transparent_black(),
+        Edges::all(px(1.25)),
+        color_accent(),
+        BorderStyle::Solid,
+    ));
+    let half = px(2.5);
+    let handle_size = size(half * 2.0, half * 2.0);
+    let corners = [
+        point(bounds.origin.x, bounds.origin.y),
+        point(bounds.origin.x + bounds.size.width, bounds.origin.y),
+        point(bounds.origin.x, bounds.origin.y + bounds.size.height),
+        point(
+            bounds.origin.x + bounds.size.width,
+            bounds.origin.y + bounds.size.height,
+        ),
+    ];
+    for c in corners {
+        window.paint_quad(quad(
+            Bounds::new(point(c.x - half, c.y - half), handle_size),
+            Corners::all(px(1.0)),
+            color_paper(),
+            Edges::all(px(1.25)),
+            color_accent(),
+            BorderStyle::Solid,
+        ));
     }
 }
 

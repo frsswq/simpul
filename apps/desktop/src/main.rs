@@ -26,7 +26,7 @@ fn parse_overlay(raw: &str) -> Option<StartupOverlay> {
         "export" => Some(StartupOverlay::Export),
         "font" | "font-family" => Some(StartupOverlay::FontFamily),
         "palette" | "command-palette" => Some(StartupOverlay::CommandPalette),
-        "doc" | "document" => Some(StartupOverlay::DocumentCallout),
+        "outline" => Some(StartupOverlay::Outline),
         _ => None,
     }
 }

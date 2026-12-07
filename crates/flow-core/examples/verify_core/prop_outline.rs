@@ -1,0 +1,247 @@
+//! Property checks for deterministic start-to-finish outline projection (`project_flow_outline`)
+//! and single-column lane movement (`move_step_to_lane`).
+
+use std::collections::HashSet;
+
+use flow_core::{
+    End, GridSlot, StepKind, add_line, expand_step_lane_span, move_step_to_lane, new_flow,
+    place_step, project_flow_outline, sample_flow, set_label,
+};
+
+use crate::check;
+
+pub(crate) fn verify_outline_and_lane_moves() -> Result<(), String> {
+    verify_sample_flow_outline()?;
+    verify_diamond_merge_and_disconnected()?;
+    verify_move_step_to_lane()?;
+    Ok(())
+}
+
+fn verify_sample_flow_outline() -> Result<(), String> {
+    let flow = sample_flow();
+    let outline = project_flow_outline(&flow);
+    check(
+        outline.disconnected.is_empty(),
+        "sample flow should have no disconnected steps",
+    )?;
+    check(
+        outline.steps.len() == flow.steps.len(),
+        "sample flow outline must include every step exactly once",
+    )?;
+
+    let titles: Vec<&str> = outline
+        .steps
+        .iter()
+        .filter_map(|row| flow.steps.iter().find(|s| s.id == row.step_id))
+        .map(|s| s.text.as_str())
+        .collect();
+    check(
+        titles
+            == vec![
+                "Start",
+                "Prepare request",
+                "Review request",
+                "Complete?",
+                "Approve request",
+                "End",
+            ],
+        format!("unexpected sample outline order: {titles:?}"),
+    )?;
+
+    let decision_row = outline
+        .steps
+        .iter()
+        .find(|row| {
+            flow.steps
+                .iter()
+                .any(|s| s.id == row.step_id && s.kind == StepKind::Decision)
+        })
+        .ok_or_else(|| "missing decision row in sample outline".to_owned())?;
+    check(
+        decision_row.next.len() == 2,
+        format!(
+            "expected 2 outgoing edges on Decision, got {}",
+            decision_row.next.len()
+        ),
+    )?;
+    check(
+        decision_row.next[0].label.as_deref() == Some("Yes") && !decision_row.next[0].is_loop,
+        format!(
+            "first branch should be forward Yes, got {:?}",
+            decision_row.next[0]
+        ),
+    )?;
+    check(
+        decision_row.next[1].label.as_deref() == Some("No") && decision_row.next[1].is_loop,
+        format!(
+            "second branch should be loop No, got {:?}",
+            decision_row.next[1]
+        ),
+    )?;
+    Ok(())
+}
+
+fn verify_diamond_merge_and_disconnected() -> Result<(), String> {
+    let flow = new_flow("Diamond");
+    let l0 = flow.lanes[0].id.clone();
+    let l1 = flow.lanes[1].id.clone();
+
+    let (flow, Some(start_id)) = place_step(&flow, StepKind::Start, GridSlot::new(&l0, 0, 0))
+    else {
+        return Err("failed placing Start".to_owned());
+    };
+    let (flow, Some(dec_id)) = place_step(&flow, StepKind::Decision, GridSlot::new(&l0, 0, 1))
+    else {
+        return Err("failed placing Decision".to_owned());
+    };
+    let (flow, Some(yes_id)) = place_step(&flow, StepKind::Process, GridSlot::new(&l0, 0, 2))
+    else {
+        return Err("failed placing Yes branch".to_owned());
+    };
+    let (flow, Some(no_id)) = place_step(&flow, StepKind::Process, GridSlot::new(&l1, 0, 2)) else {
+        return Err("failed placing No branch".to_owned());
+    };
+    let (flow, Some(merge_id)) = place_step(&flow, StepKind::Process, GridSlot::new(&l0, 0, 3))
+    else {
+        return Err("failed placing Merge".to_owned());
+    };
+    let (flow, Some(end_id)) = place_step(&flow, StepKind::End, GridSlot::new(&l0, 0, 4)) else {
+        return Err("failed placing End".to_owned());
+    };
+    let (flow, Some(orphan_late)) = place_step(&flow, StepKind::Process, GridSlot::new(&l1, 0, 4))
+    else {
+        return Err("failed placing late orphan".to_owned());
+    };
+    let (flow, Some(orphan_early)) = place_step(&flow, StepKind::Process, GridSlot::new(&l1, 0, 1))
+    else {
+        return Err("failed placing early orphan".to_owned());
+    };
+
+    let (flow, _) = add_line(&flow, End::auto(&start_id), End::auto(&dec_id));
+    let (flow, Some(l_no)) = add_line(&flow, End::auto(&dec_id), End::auto(&no_id)) else {
+        return Err("failed adding No edge".to_owned());
+    };
+    let flow = set_label(&flow, &l_no, Some("No".to_owned()));
+    let (flow, Some(l_yes)) = add_line(&flow, End::auto(&dec_id), End::auto(&yes_id)) else {
+        return Err("failed adding Yes edge".to_owned());
+    };
+    let flow = set_label(&flow, &l_yes, Some("Yes".to_owned()));
+    let (flow, _) = add_line(&flow, End::auto(&yes_id), End::auto(&merge_id));
+    let (flow, _) = add_line(&flow, End::auto(&no_id), End::auto(&merge_id));
+    let (flow, _) = add_line(&flow, End::auto(&merge_id), End::auto(&end_id));
+
+    let outline = project_flow_outline(&flow);
+    check(
+        outline.steps.first().map(|r| r.step_id.as_str()) == Some(start_id.as_str()),
+        "Start must be first in outline",
+    )?;
+    check(
+        outline.steps.last().map(|r| r.step_id.as_str()) == Some(end_id.as_str()),
+        "End must be last in reachable outline",
+    )?;
+
+    // No branch merges into Merge without forming a cycle -> must NOT be tagged as loop.
+    let no_row = outline
+        .steps
+        .iter()
+        .find(|r| r.step_id == no_id)
+        .ok_or_else(|| "missing No row".to_owned())?;
+    check(
+        no_row.next.len() == 1 && !no_row.next[0].is_loop,
+        format!(
+            "diamond merge edge must not be marked as loop: {:?}",
+            no_row.next
+        ),
+    )?;
+
+    // Disconnected steps appear in deterministic grid order (col, lane, track).
+    let disc_ids: Vec<&str> = outline
+        .disconnected
+        .iter()
+        .map(|r| r.step_id.as_str())
+        .collect();
+    check(
+        disc_ids == vec![orphan_early.as_str(), orphan_late.as_str()],
+        format!("unexpected disconnected order: {disc_ids:?}"),
+    )?;
+
+    // Every step appears exactly once across steps + disconnected.
+    let mut seen: HashSet<&str> = HashSet::new();
+    for r in outline.steps.iter().chain(outline.disconnected.iter()) {
+        check(
+            seen.insert(r.step_id.as_str()),
+            format!("duplicate step in outline: {}", r.step_id),
+        )?;
+    }
+    check(
+        seen.len() == flow.steps.len(),
+        "outline did not cover all steps",
+    )?;
+    Ok(())
+}
+
+fn verify_move_step_to_lane() -> Result<(), String> {
+    let flow = new_flow("Move Lane");
+    let l0 = flow.lanes[0].id.clone();
+    let l1 = flow.lanes[1].id.clone();
+
+    let (flow, Some(s1)) = place_step(&flow, StepKind::Process, GridSlot::new(&l0, 0, 1)) else {
+        return Err("failed placing s1".to_owned());
+    };
+    let (flow, Some(blocker)) = place_step(&flow, StepKind::Process, GridSlot::new(&l1, 0, 1))
+    else {
+        return Err("failed placing blocker".to_owned());
+    };
+    let (flow, Some(unrelated)) = place_step(&flow, StepKind::Process, GridSlot::new(&l0, 0, 2))
+    else {
+        return Err("failed placing unrelated".to_owned());
+    };
+
+    // Target (l1, track 0, col 1) is occupied by blocker -> s1 moves to (l1, track 1, col 1)
+    // without disturbing unrelated step's column.
+    let moved = move_step_to_lane(&flow, &s1, &l1);
+    moved.check_invariants()?;
+    let s1_after = moved
+        .steps
+        .iter()
+        .find(|s| s.id == s1)
+        .ok_or_else(|| "missing s1 after move_step_to_lane".to_owned())?;
+    let unrelated_after = moved
+        .steps
+        .iter()
+        .find(|s| s.id == unrelated)
+        .ok_or_else(|| "missing unrelated after move_step_to_lane".to_owned())?;
+    let blocker_after = moved
+        .steps
+        .iter()
+        .find(|s| s.id == blocker)
+        .ok_or_else(|| "missing blocker after move_step_to_lane".to_owned())?;
+
+    check(
+        s1_after.lane == l1 && s1_after.col == 1 && s1_after.track == 1,
+        format!(
+            "expected s1 at ({l1}, track 1, col 1), got ({}, {}, {})",
+            s1_after.lane, s1_after.track, s1_after.col
+        ),
+    )?;
+    check(
+        unrelated_after.col == 2 && blocker_after.col == 1 && blocker_after.track == 0,
+        "move_step_to_lane disturbed unrelated steps",
+    )?;
+
+    // Multi-lane span collapses cleanly when changing Role from the sidebar.
+    let spanned = expand_step_lane_span(&flow, &unrelated, 1);
+    let collapsed = move_step_to_lane(&spanned, &unrelated, &l1);
+    collapsed.check_invariants()?;
+    let u_collapsed = collapsed
+        .steps
+        .iter()
+        .find(|s| s.id == unrelated)
+        .ok_or_else(|| "missing unrelated after span collapse".to_owned())?;
+    check(
+        u_collapsed.lane == l1 && u_collapsed.end_lane.is_none() && u_collapsed.col == 2,
+        "multi-lane step did not collapse cleanly to target lane",
+    )?;
+
+    Ok(())
+}

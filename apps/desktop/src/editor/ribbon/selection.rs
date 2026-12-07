@@ -14,9 +14,7 @@ use gpui_component::{Sizable as _, h_flex};
 
 use super::{RIBBON_CTRL_H, ribbon_chip_btn};
 use crate::editor::FlowchartEditor;
-use crate::editor::icons::{
-    ICON_CHEVRON_DOWN, ICON_DOCUMENT, ICON_ROTATE_CCW, shape_icon_svg, svg_icon,
-};
+use crate::editor::icons::{ICON_CHEVRON_DOWN, ICON_ROTATE_CCW, shape_icon_svg, svg_icon};
 use crate::editor::state::ToolbarMenu;
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, CARD, FOREGROUND, HOVER, ICON_SM,
@@ -138,81 +136,6 @@ impl FlowchartEditor {
                         ),
                 );
             }
-
-            let doc_open = self.toolbar_menu() == ToolbarMenu::DocumentCallout;
-            let has_doc = step.document.is_some();
-            let doc_label: SharedString = step
-                .document
-                .as_deref()
-                .map_or_else(|| "Document".into(), |d| SharedString::from(d.to_owned()));
-            row = row.child(
-                h_flex()
-                    .id("rb-doc-trigger")
-                    .h(px(RIBBON_CTRL_H))
-                    .max_w(px(150.0))
-                    .px(px(SPACE_2))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(rgb(if doc_open || has_doc {
-                        ACCENT_BORDER
-                    } else {
-                        BORDER
-                    }))
-                    .bg(rgb(if doc_open || has_doc { ACCENT } else { CARD }))
-                    .hover(move |s| s.bg(rgb(if doc_open || has_doc { ACCENT } else { HOVER })))
-                    .cursor_pointer()
-                    .items_center()
-                    .gap(px(SPACE_1))
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Edit Document Callout & Single/Multiple Style")
-                            .build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let opening = this.toolbar_menu() != ToolbarMenu::DocumentCallout;
-                        if opening {
-                            this.update_chrome(|chrome| {
-                                chrome.toolbar_menu = ToolbarMenu::DocumentCallout;
-                            });
-                            this.step_doc_input.update(cx, |state, cx| {
-                                state.focus(window, cx);
-                            });
-                            cx.notify();
-                        } else {
-                            this.close_ribbon_menu(window, cx);
-                        }
-                    }))
-                    .child(svg_icon(
-                        ICON_DOCUMENT,
-                        ICON_SM,
-                        if doc_open || has_doc {
-                            ACCENT_FOREGROUND
-                        } else {
-                            MUTED_FOREGROUND
-                        },
-                    ))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(TYPE_RIBBON_ITEM.size))
-                            .text_color(rgb(if doc_open || has_doc {
-                                ACCENT_FOREGROUND
-                            } else {
-                                FOREGROUND
-                            }))
-                            .child(doc_label),
-                    )
-                    .child(svg_icon(
-                        ICON_CHEVRON_DOWN,
-                        11.0,
-                        if doc_open || has_doc {
-                            ACCENT_FOREGROUND
-                        } else {
-                            MUTED_FOREGROUND
-                        },
-                    )),
-            );
         }
         row.into_any_element()
     }

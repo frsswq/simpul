@@ -16,7 +16,7 @@ use super::io::{OpenFailure, open_failure_text};
 use super::panels::SHEET_TAB_SCROLL_SLOT;
 use super::state::{
     CHROME_SLOT, CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget,
-    PageViewMode, StatusMessage, ToolbarMenu,
+    OUTLINE_SIDEBAR_SLOT, PageViewMode, StatusMessage, ToolbarMenu,
 };
 
 /// Which document source to load on desktop startup.
@@ -35,7 +35,7 @@ pub enum StartupOverlay {
     Export,
     FontFamily,
     CommandPalette,
-    DocumentCallout,
+    Outline,
 }
 
 /// Optional dev-only startup inspection flags (never exposed in production UI menus).
@@ -199,12 +199,16 @@ impl FlowchartEditor {
         self.update_chrome(|chrome| {
             chrome.page_view = PageViewMode::All;
             chrome.toolbar_menu = ToolbarMenu::Closed;
-            chrome.selected_header = None;
+            chrome.clear_aux_selections();
             chrome.hovered_gap = None;
             chrome.hovered_port = None;
         });
         self.slots
             .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+        self.slots.update(&OUTLINE_SIDEBAR_SLOT, |state| {
+            state.clear_interaction();
+            state.last_scrolled_step = None;
+        });
     }
 
     /// Replace all sheets with `workbook` (used on Open, New, and startup restore).
@@ -431,23 +435,15 @@ impl FlowchartEditor {
                     }
                     self.toggle_font_family_menu(window, cx);
                 }
-                StartupOverlay::DocumentCallout => {
-                    if self.selection.is_empty()
-                        && let Some(step) = self.flow().steps.iter().find(|s| s.document.is_some())
-                    {
-                        self.selection.insert(step.id.clone());
-                        self.sync_inspector_inputs(window, cx);
-                    }
-                    if let Some(chrome) = self.slots.get_mut(&CHROME_SLOT) {
-                        chrome.toolbar_menu = ToolbarMenu::DocumentCallout;
-                    }
-                }
                 StartupOverlay::CommandPalette => {
                     self.action_toggle_command_palette(
                         &super::actions::OpenCommandPalette,
                         window,
                         cx,
                     );
+                }
+                StartupOverlay::Outline => {
+                    self.open_outline_sidebar(cx);
                 }
             }
         }

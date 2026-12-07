@@ -26,7 +26,7 @@ The Cargo workspace contains three crates:
 - Shapes (`Process`, `Decision`, `Subprocess`, `Start`, `End`, and `Document` overlays) are drawn with GPUI `PathBuilder`.
 - Dashed grey lane dividers use `PathBuilder::dash_array`.
 - Bottom-to-top vertical lane headers render through `Window::paint_svg` with `TransformationMatrix::rotate`.
-- Ribbon numeric and document callout edits coalesce within a 1.2 second window into single undo steps.
+- Ribbon numeric edits coalesce within a 1.2 second window into single undo steps.
 - Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
 - Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, `OpenFileState`, and `SaveFileState`) in `apps/desktop/src/editor/state/`.
 - `docs/statechart.md` shows each state machine as a Mermaid diagram and a transition table.
@@ -101,6 +101,7 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Save flowchart (defaults to `.vsdx`) | `Ctrl+S` / `Cmd+S` |
 | Save flowchart as a new file | `Ctrl+Shift+S` / `Cmd+Shift+S` |
 | Open Command Palette | `Ctrl+K` / `Cmd+K` or `Ctrl+Shift+P` / `Cmd+Shift+P` |
+| Toggle Outline sidebar | `Ctrl+Shift+O` / `Cmd+Shift+O` (or top toolbar `Outline` button) |
 | Undo | `Ctrl+Z` / `Cmd+Z` |
 | Redo | `Ctrl+Y` / `Ctrl+Shift+Z` / `Cmd+Shift+Z` |
 | Select all shapes and connectors | `Ctrl+A` / `Cmd+A` |
@@ -108,7 +109,7 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Delete selected items or swimlane | `Delete` / `Backspace` |
 | Open canvas context menu | Right-click a shape, document callout, connector, swimlane header, sheet tab, or empty canvas |
 | Edit selected step, swimlane, connector, or header text in place | Double-click item or `F2` |
-| Edit a document callout directly | Click the document shape on the canvas (or drag `Document` from the left rail onto a step) |
+| Select, edit, or delete a document shape | Click the document shape to select it, press `Delete`/`Backspace` to remove it, double-click or press `F2`/`Enter` to edit its text, or right-click for `Single`/`Multiple` style (drag `Document` from the left rail onto a step to attach one) |
 | Edit flowchart title or code (and format their font) | Click title or code in the top header bar, then edit text or use the top Font Family / Bold / Size controls |
 | Add, resize, replace, or remove top-left flowchart logo | Click the top-left logo box (empty by default; supports PNG, JPG, WebP, or SVG) |
 | Resize per-column or per-row spacing | Drag a column or row gap corridor on the canvas (double-click to reset), or edit the H/V spacing inputs while a shape or lane is selected |

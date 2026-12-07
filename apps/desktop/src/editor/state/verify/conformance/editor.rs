@@ -347,7 +347,7 @@ pub(super) fn record_editor_state_machine(path: &Path) -> Result<(), String> {
     ed.doc_gen += 1;
     trace.action("CommitInlineEdit", None, &ed.state_json()?)?;
 
-    ed.selection = HashSet::from(["s1".to_owned()]);
+    ed.selection.clear();
     ed.selected_lane = None;
     ed.mode = EditorMode::InlineEditing {
         target: InlineEditTarget::StepDocument("s1".to_owned()),

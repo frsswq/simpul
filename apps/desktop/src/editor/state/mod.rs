@@ -6,6 +6,7 @@
 
 mod draft_machine;
 mod io_machine;
+mod outline_machine;
 mod ui_layout;
 mod verify;
 
@@ -21,6 +22,9 @@ pub(super) use self::io_machine::{
     DiscardEvent, DiscardIntent, DiscardPromptState, DraftLibraryState, HeaderSelection,
     HorizontalGap, HoveredGap, HoveredPort, OpenEffect, OpenEvent, OpenFileState, PageViewMode,
     SaveEffect, SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
+};
+pub(super) use self::outline_machine::{
+    OUTLINE_SIDEBAR_SLOT, OutlineInteraction, OutlineSidebarState, OutlineVisibility,
 };
 pub(super) use self::ui_layout::{
     ContextMenuVertical, SHEET_TAB_DRAG_THRESHOLD_PX, compute_context_menu_placement,
@@ -169,6 +173,11 @@ pub(super) enum EditorMode {
         insert_index: Option<usize>,
         moved: bool,
     },
+    /// Dragging the left divider edge of the right outline sidebar to resize its width.
+    ResizingOutlineSidebar {
+        start_screen_x: f64,
+        initial_width: f32,
+    },
 }
 
 impl EditorMode {
@@ -263,6 +272,7 @@ impl EditorMode {
             | Self::DraggingZoomSlider { .. }
             | Self::DraggingPageBreak { .. }
             | Self::DraggingSheetTab { .. }
+            | Self::ResizingOutlineSidebar { .. }
             | Self::ResizingColumnGap { .. } => true,
             Self::DraggingPaletteDocument { target_step, .. } => {
                 if target_step
@@ -533,6 +543,7 @@ pub(super) fn check_editor_invariants(
         | EditorMode::DraggingZoomSlider { .. }
         | EditorMode::DraggingPageBreak { .. }
         | EditorMode::DraggingSheetTab { .. }
+        | EditorMode::ResizingOutlineSidebar { .. }
         | EditorMode::ResizingColumnGap { .. } => {}
         EditorMode::DraggingPaletteDocument { target_step, .. } => {
             if let Some(id) = target_step.as_deref()

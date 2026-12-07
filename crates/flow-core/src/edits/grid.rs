@@ -377,6 +377,51 @@ pub fn move_step_to_slot(flow: &Flow, step_id: &str, target: GridSlot) -> Flow {
     out
 }
 
+/// Move `step_id` to `target_lane` while keeping its current column unchanged.
+///
+/// Places the step on track `0` when free, or on the next non-conflicting track at that column
+/// inside `target_lane` so unrelated columns never shift. Multi-lane spans collapse cleanly to
+/// the chosen single lane.
+pub fn move_step_to_lane(flow: &Flow, step_id: &str, target_lane: &str) -> Flow {
+    if !has_lane(flow, target_lane) {
+        return flow.clone();
+    }
+    let Some(src_idx) = flow.steps.iter().position(|s| s.id == step_id) else {
+        return flow.clone();
+    };
+    let src = &flow.steps[src_idx];
+    if src.lane == target_lane && src.end_lane.is_none() {
+        return flow.clone();
+    }
+    let col = src.col;
+    let mut track = 0u16;
+    while span_conflicts(
+        &flow.lanes,
+        &flow.steps,
+        target_lane,
+        None,
+        track,
+        None,
+        col,
+        Some(step_id),
+    ) {
+        let Some(next_track) = track.checked_add(1) else {
+            return flow.clone();
+        };
+        track = next_track;
+    }
+
+    let mut out = flow.clone();
+    target_lane.clone_into(&mut out.steps[src_idx].lane);
+    out.steps[src_idx].end_lane = None;
+    out.steps[src_idx].track = track;
+    out.steps[src_idx].end_track = None;
+    compact_lane_tracks_with_spacing(&mut out.steps, &mut out.spacing);
+    prune_spacing_for_flow(&out.lanes, &out.steps, &mut out.spacing);
+    reconcile_line_vias(flow, &mut out);
+    out
+}
+
 /// Move a batch of selected steps by `(d_lane, d_col)` atomically.
 ///
 /// Rejects the entire move if any destination falls out of bounds or collides with an

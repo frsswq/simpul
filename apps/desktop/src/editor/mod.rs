@@ -25,8 +25,7 @@ use std::time::Instant;
 use flow_core::{
     DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, MAX_FONT_SIZE,
     MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, Workbook, page_break_columns,
-    set_column_gap, set_document, set_layout_spacing, set_row_gap, split_flow_pages,
-    update_step_number,
+    set_column_gap, set_layout_spacing, set_row_gap, split_flow_pages, update_step_number,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -41,7 +40,8 @@ pub(crate) use self::actions::{
     CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
     EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, NewFlow,
     OpenCommandPalette, OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs,
-    SelectAll, StartConnectMode, ToggleMinimap, TogglePerfHud, Undo, ZoomFit, ZoomIn, ZoomOut,
+    SelectAll, StartConnectMode, ToggleMinimap, ToggleOutline, TogglePerfHud, Undo, ZoomFit,
+    ZoomIn, ZoomOut,
 };
 use self::commands::default_command_registry;
 use self::layout_cache::LayoutCache;
@@ -54,8 +54,8 @@ use self::state::{
     CHROME_SLOT, CLIPBOARD_SLOT, COMMAND_PALETTE_SLOT, CONTEXT_MENU_SLOT, ChromeState,
     CommandPaletteState, ContextMenuState, DRAFT_SLOT, DiscardPromptState, DraftAutosaveState,
     DraftLibraryState, EditorMode, HeaderSelection, HoverState, HoveredGap, HoveredPort,
-    InlineEditTarget, OpenFileState, PageViewMode, SaveFileState, StatusMessage, ToolbarMenu,
-    reconcile_editor_state,
+    InlineEditTarget, OUTLINE_SIDEBAR_SLOT, OpenFileState, PageViewMode, SaveFileState,
+    StatusMessage, ToolbarMenu, reconcile_editor_state,
 };
 pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
@@ -97,7 +97,6 @@ pub(crate) struct FlowchartEditor {
     spacing_h_input: Entity<InputState>,
     spacing_v_input: Entity<InputState>,
     step_number_input: Entity<InputState>,
-    step_doc_input: Entity<TextareaState>,
     syncing_inputs: bool,
     needs_inspector_sync: bool,
 
@@ -151,8 +150,6 @@ impl FlowchartEditor {
         let spacing_h_input = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
         let spacing_v_input = cx.new(|cx| InputState::new(window, cx).placeholder("56"));
         let step_number_input = cx.new(|cx| InputState::new(window, cx).placeholder("1"));
-        let step_doc_input =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder("Document name (one per line)"));
 
         let mut subscriptions = Vec::new();
 
@@ -292,25 +289,6 @@ impl FlowchartEditor {
             },
         ));
 
-        subscriptions.push(cx.subscribe_in(
-            &step_doc_input,
-            window,
-            |this, state, event: &InputEvent, _window, cx| {
-                if !this.syncing_inputs
-                    && matches!(event, InputEvent::Change)
-                    && let Some(step_id) = this.single_selected_step_id()
-                {
-                    let val = state.read(cx).value().to_string();
-                    let doc = (!val.is_empty()).then_some(val);
-                    this.apply_coalesced_edit(
-                        format!("step:doc:{step_id}"),
-                        |flow| set_document(flow, &step_id, doc.clone()),
-                        cx,
-                    );
-                }
-            },
-        ));
-
         // Command palette search box events (typing resets selection; Enter executes).
         subscriptions.push(cx.subscribe_in(
             &palette_query_input,
@@ -391,7 +369,6 @@ impl FlowchartEditor {
             spacing_h_input,
             spacing_v_input,
             step_number_input,
-            step_doc_input,
             syncing_inputs: false,
             needs_inspector_sync: false,
             current_file,
@@ -403,6 +380,7 @@ impl FlowchartEditor {
         };
 
         editor.init_font_picker(window, cx);
+        editor.init_outline_sidebar(window, cx);
         editor.apply_startup_inspect_options(&startup_inspect, window, cx);
         editor
     }
@@ -419,6 +397,12 @@ impl FlowchartEditor {
         self.slots
             .get(&CHROME_SLOT)
             .and_then(|chrome| chrome.selected_header)
+    }
+
+    pub(in crate::editor) fn selected_document(&self) -> Option<String> {
+        self.slots
+            .get(&CHROME_SLOT)
+            .and_then(|chrome| chrome.selected_document.clone())
     }
 
     pub(in crate::editor) fn hovered_gap(&self) -> Option<HoveredGap> {
@@ -545,8 +529,24 @@ impl FlowchartEditor {
             menu.reconcile(&valid_lanes, &valid_steps, &valid_lines);
         });
         let page_count = split_flow_pages(&flow, DEFAULT_MAX_COLS_PER_PAGE).len();
-        self.update_chrome(|chrome| chrome.page_view.reconcile(page_count));
-        if (inline_cancelled || sheet_edit_cancelled)
+        let has_other_selection = !self.selection.is_empty() || self.selected_lane.is_some();
+        self.update_chrome(|chrome| {
+            chrome.page_view.reconcile(page_count);
+            chrome.reconcile_document_selection(&flow, has_other_selection);
+        });
+        let outline_edit_cancelled = self
+            .slots
+            .get(&OUTLINE_SIDEBAR_SLOT)
+            .is_some_and(|s| s.interaction.is_editing_text());
+        self.slots
+            .update(&OUTLINE_SIDEBAR_SLOT, |state| state.reconcile(&flow));
+        let outline_still_editing = self
+            .slots
+            .get(&OUTLINE_SIDEBAR_SLOT)
+            .is_some_and(|s| s.interaction.is_editing_text());
+        if (inline_cancelled
+            || sheet_edit_cancelled
+            || (outline_edit_cancelled && !outline_still_editing))
             && let Some(win) = window
         {
             self.focus_handle.focus(win, cx);
@@ -685,6 +685,7 @@ impl Render for FlowchartEditor {
             .on_action(cx.listener(Self::action_zoom_out))
             .on_action(cx.listener(Self::action_zoom_fit))
             .on_action(cx.listener(Self::action_toggle_minimap))
+            .on_action(cx.listener(Self::action_toggle_outline))
             .on_action(cx.listener(Self::action_toggle_perf_hud))
             .on_action(cx.listener(Self::action_renumber))
             .on_action(cx.listener(Self::action_compact_grid))
@@ -707,14 +708,18 @@ impl Render for FlowchartEditor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_global_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_global_mouse_up))
             .child(self.render_toolbar(cx))
-            .child(
-                h_flex()
+            .child({
+                let mut workspace = h_flex()
                     .flex_1()
                     .w_full()
                     .min_h(px(0.0))
                     .child(self.render_palette(cx))
-                    .child(self.render_canvas_viewport(window, cx)),
-            )
+                    .child(self.render_canvas_viewport(window, cx));
+                if let Some(outline_sidebar) = self.render_outline_sidebar(cx) {
+                    workspace = workspace.child(outline_sidebar);
+                }
+                workspace
+            })
             .child(self.render_status_bar(cx));
 
         if let Some(overlay) = self.render_perf_hud(cx) {

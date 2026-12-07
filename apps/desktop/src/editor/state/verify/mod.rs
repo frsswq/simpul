@@ -775,6 +775,8 @@ pub fn verify_desktop_state_machines_with_traces(traces_dir: Option<&Path>) -> R
     prop_paint_atlas_and_logo_cache()?;
     prop_ui_regressions(&mut rng)?;
     snap::prop_connector_drop_snapping()?;
+    snap::prop_document_selection_reconcile()?;
+    snap::prop_outline_sidebar_state()?;
     if let Some(dir) = traces_dir {
         conformance::write_desktop_traces(dir)?;
     }

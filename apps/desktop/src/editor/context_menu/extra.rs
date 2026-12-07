@@ -47,7 +47,10 @@ impl FlowchartEditor {
     ) -> ContextMenuTarget {
         self.selection.clear();
         self.selected_lane = None;
-        self.update_chrome(|chrome| chrome.selected_header = Some(field));
+        self.update_chrome(|chrome| {
+            chrome.selected_header = Some(field);
+            chrome.selected_document = None;
+        });
         self.sync_inspector_inputs(window, cx);
         ContextMenuTarget::Header(field)
     }
@@ -204,11 +207,11 @@ impl FlowchartEditor {
         let id_remove = step_id;
 
         panel = panel
-            .child(ctx_section_label("Document Callout"))
+            .child(ctx_section_label("Document"))
             .child(ctx_item(
                 "ctx-doc-edit",
                 "Edit Document Text",
-                None,
+                Some("F2"),
                 false,
                 cx.listener(move |this, _, window, cx| {
                     this.slots
@@ -248,12 +251,13 @@ impl FlowchartEditor {
             .child(ctx_divider())
             .child(ctx_item(
                 "ctx-doc-remove",
-                "Remove Document",
-                None,
+                "Delete Document",
+                Some("Del"),
                 true,
                 cx.listener(move |this, _, window, cx| {
                     this.slots
                         .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+                    this.update_chrome(|chrome| chrome.selected_document = None);
                     this.apply_edit_and_sync(|f| set_document(f, &id_remove, None), window, cx);
                 }),
             ));

@@ -42,6 +42,7 @@ actions!(
         ZoomOut,
         ZoomFit,
         ToggleMinimap,
+        ToggleOutline,
         TogglePerfHud,
         RenumberSteps,
         CompactGrid,
@@ -95,7 +96,12 @@ impl FlowchartEditor {
             cx.notify();
             return;
         }
-        if self.mode.is_editing() {
+        if self.mode.is_editing() || self.outline_is_editing_text() {
+            return;
+        }
+        if let Some(step_id) = self.selected_document() {
+            self.update_chrome(|chrome| chrome.selected_document = None);
+            self.apply_edit_and_sync(|flow| set_document(flow, &step_id, None), window, cx);
             return;
         }
         if let Some(lane_id) = self.selected_lane.clone() {
@@ -187,6 +193,15 @@ impl FlowchartEditor {
         cx.notify();
     }
 
+    pub(super) fn action_toggle_outline(
+        &mut self,
+        _: &ToggleOutline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_outline_sidebar(window, cx);
+    }
+
     pub(super) fn action_toggle_perf_hud(
         &mut self,
         _: &TogglePerfHud,
@@ -225,11 +240,13 @@ impl FlowchartEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.mode.is_idle() {
+        if !self.mode.is_idle() || self.outline_is_editing_text() {
             return;
         }
         if let Some(step_id) = self.single_selected_step_id() {
             self.begin_inline_edit(&step_id, window, cx);
+        } else if let Some(step_id) = self.selected_document() {
+            self.begin_inline_document_edit(&step_id, window, cx);
         } else if let Some(lane_id) = self.selected_lane.clone() {
             self.begin_inline_lane_edit(&lane_id, window, cx);
         } else if let Some(line_id) = self.single_selected_line_id() {
@@ -268,6 +285,10 @@ impl FlowchartEditor {
             cx.notify();
             return;
         }
+        if self.outline_has_interaction() {
+            self.cancel_outline_interaction(window, cx);
+            return;
+        }
         if self.mode.is_editing() {
             self.commit_inline_edit(None, window, cx);
             return;
@@ -281,10 +302,11 @@ impl FlowchartEditor {
         if !self.selection.is_empty()
             || self.selected_lane.is_some()
             || self.selected_header().is_some()
+            || self.selected_document().is_some()
         {
             self.selection.clear();
             self.selected_lane = None;
-            self.update_chrome(|chrome| chrome.selected_header = None);
+            self.update_chrome(super::state::ChromeState::clear_aux_selections);
             self.sync_inspector_inputs(window, cx);
             cx.notify();
         }
@@ -372,6 +394,8 @@ impl FlowchartEditor {
         if matches!(key, "enter" | "tab") {
             if let Some(step_id) = self.single_selected_step_id() {
                 self.chain_and_edit(&step_id, Side::Right, StepKind::Process, None, window, cx);
+            } else if let Some(step_id) = self.selected_document() {
+                self.begin_inline_document_edit(&step_id, window, cx);
             } else if let Some(lane_id) = self.selected_lane.clone() {
                 self.begin_inline_lane_edit(&lane_id, window, cx);
             } else if let Some(line_id) = self.single_selected_line_id() {
@@ -455,11 +479,16 @@ impl FlowchartEditor {
         };
         let next_id = if let Some(cur_id) = self.single_selected_step_id() {
             step_toward(self.flow(), &cur_id, side).map(|s| s.id.clone())
+        } else if let Some(doc_step_id) = self.selected_document() {
+            step_toward(self.flow(), &doc_step_id, side)
+                .map(|s| s.id.clone())
+                .or(Some(doc_step_id))
         } else {
             self.flow().steps.first().map(|s| s.id.clone())
         };
         if let Some(step_id) = next_id {
             self.selected_lane = None;
+            self.update_chrome(super::state::ChromeState::clear_aux_selections);
             self.selection = HashSet::from([step_id]);
             self.sync_inspector_inputs(window, cx);
             cx.notify();
@@ -527,6 +556,7 @@ impl FlowchartEditor {
         };
         let text = step.text.clone();
         self.selected_lane = None;
+        self.update_chrome(super::state::ChromeState::clear_aux_selections);
         self.selection = HashSet::from([step_id.to_owned()]);
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::Step(step_id.to_owned()),
@@ -547,8 +577,13 @@ impl FlowchartEditor {
             return;
         }
         let doc_text = step.document.clone().unwrap_or_default();
+        let has_doc = step.document.is_some();
+        self.selection.clear();
         self.selected_lane = None;
-        self.selection = HashSet::from([step_id.to_owned()]);
+        self.update_chrome(|chrome| {
+            chrome.selected_header = None;
+            chrome.selected_document = has_doc.then(|| step_id.to_owned());
+        });
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::StepDocument(step_id.to_owned()),
         };
@@ -567,6 +602,7 @@ impl FlowchartEditor {
         let name = lane.name.clone();
         self.selection.clear();
         self.selected_lane = Some(lane_id.to_owned());
+        self.update_chrome(super::state::ChromeState::clear_aux_selections);
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::Lane(lane_id.to_owned()),
         };
@@ -584,6 +620,7 @@ impl FlowchartEditor {
         };
         let label = line.label.clone().unwrap_or_default();
         self.selected_lane = None;
+        self.update_chrome(super::state::ChromeState::clear_aux_selections);
         self.selection = HashSet::from([line_id.to_owned()]);
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::Line(line_id.to_owned()),
@@ -605,6 +642,7 @@ impl FlowchartEditor {
             .unwrap_or_default();
         self.selection.clear();
         self.selected_lane = None;
+        self.update_chrome(|chrome| chrome.selected_document = None);
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::HeaderField(field_key.to_owned()),
         };

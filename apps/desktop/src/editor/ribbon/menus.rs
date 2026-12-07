@@ -1,19 +1,18 @@
 //! Floating anchored popovers for the top ribbon: Export, Font Family & Size
-//! pickers, Document Callout, and Connector Port Sides.
+//! pickers, and Connector Port Sides.
 
 use std::sync::OnceLock;
 
 use flow_core::{
-    DocumentStyle, FONT_PRESETS, FONT_SIZE_PRESETS, Side, TextStylePatch, has_manual_routing,
-    reset_line_routing, set_document, set_document_style, set_line_anchors, set_line_sides,
-    shows_number,
+    FONT_PRESETS, FONT_SIZE_PRESETS, Side, TextStylePatch, has_manual_routing, reset_line_routing,
+    set_line_anchors, set_line_sides,
 };
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, px, rgb,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Sizable as _, h_flex, v_flex};
 use simpul_kernel::Slot;
 
@@ -187,7 +186,6 @@ impl FlowchartEditor {
             ToolbarMenu::Export => Self::build_export_popover(cx),
             ToolbarMenu::FontFamily => self.build_font_family_popover(cx)?,
             ToolbarMenu::FontSize => self.build_font_size_popover(cx)?,
-            ToolbarMenu::DocumentCallout => self.build_document_popover(cx)?,
             ToolbarMenu::ConnectorPorts => self.build_connector_ports_popover(cx)?,
         };
 
@@ -450,94 +448,6 @@ impl FlowchartEditor {
                                 .child(label),
                         ),
                 );
-        }
-
-        Some(panel.into_any_element())
-    }
-
-    fn build_document_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let step_id = self.single_selected_step_id()?;
-        let step = self.flow().steps.iter().find(|s| s.id == step_id)?.clone();
-        if !step.kind.allows_document() {
-            return None;
-        }
-        let has_number = shows_number(&step);
-        let spacing_reset_w = self.spacing_reset_btn_width();
-        let popover_w = 280.0_f32;
-        let raw_left_x = SPACE_3
-            + FONT_TRIGGER_W
-            + SPACE_1
-            + BOLD_BTN_W
-            + SPACE_1
-            + SIZE_BOX_W
-            + 18.0
-            + SPACING_BOX_W * 2.0
-            + SPACE_1
-            + spacing_reset_w
-            + 18.0
-            + 112.0
-            + 42.0
-            + if has_number { 48.0 } else { 0.0 };
-        let left_x = self.clamp_ribbon_popover_left(raw_left_x, popover_w);
-
-        let mut panel = popover_shell("doc-callout-popover", popover_w)
-            .top(px(RIBBON_POPOVER_TOP))
-            .left(px(left_x))
-            .p(px(SPACE_2))
-            .gap(px(SPACE_2))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_ribbon_menu(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(field_label("Document Callout"))
-            .child(Textarea::new(&self.step_doc_input).small().h(px(112.0)));
-
-        if step.document.is_some() {
-            let cur_style = step.document_style;
-            let sid_single = step_id.clone();
-            let sid_multi = step_id.clone();
-            let sid_clear = step_id;
-            panel = panel
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(px(SPACE_1))
-                        .child(div().flex_1().child(ribbon_chip_btn(
-                            "pop-doc-single",
-                            "Single",
-                            cur_style == DocumentStyle::Single,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_edit_and_sync(
-                                    |f| set_document_style(f, &sid_single, DocumentStyle::Single),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )))
-                        .child(div().flex_1().child(ribbon_chip_btn(
-                            "pop-doc-multi",
-                            "Multiple",
-                            cur_style == DocumentStyle::Multiple,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_edit_and_sync(
-                                    |f| set_document_style(f, &sid_multi, DocumentStyle::Multiple),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))),
-                )
-                .child(ribbon_chip_btn(
-                    "pop-doc-clear",
-                    "Remove Document",
-                    false,
-                    cx.listener(move |this, _, window, cx| {
-                        this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                        this.apply_edit_and_sync(|f| set_document(f, &sid_clear, None), window, cx);
-                    }),
-                ));
         }
 
         Some(panel.into_any_element())

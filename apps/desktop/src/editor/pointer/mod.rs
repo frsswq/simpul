@@ -194,7 +194,10 @@ impl FlowchartEditor {
         let already_selected = self.selected_header() == Some(field);
         self.selection.clear();
         self.selected_lane = None;
-        self.update_chrome(|chrome| chrome.selected_header = Some(field));
+        self.update_chrome(|chrome| {
+            chrome.selected_header = Some(field);
+            chrome.selected_document = None;
+        });
         self.sync_inspector_inputs(window, cx);
         if click_count >= 2 || already_selected {
             let key = match field {
@@ -202,6 +205,28 @@ impl FlowchartEditor {
                 HeaderSelection::Code => "code",
             };
             self.begin_inline_header_edit(key, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Click on an attached Document callout shape: single-click selects it (so Delete removes
+    /// just the document like in Visio); double-click edits its text inline.
+    fn press_document(
+        &mut self,
+        step_id: String,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection.clear();
+        self.selected_lane = None;
+        self.update_chrome(|chrome| {
+            chrome.selected_header = None;
+            chrome.selected_document = Some(step_id.clone());
+        });
+        self.sync_inspector_inputs(window, cx);
+        if click_count >= 2 {
+            self.begin_inline_document_edit(&step_id, window, cx);
         }
         cx.notify();
     }
@@ -267,7 +292,7 @@ impl FlowchartEditor {
                     && self.history_mut().push(next)
                 {
                     self.selected_lane = None;
-                    self.update_chrome(|chrome| chrome.selected_header = None);
+                    self.update_chrome(super::state::ChromeState::clear_aux_selections);
                     self.selection = HashSet::from([line_id]);
                     self.reconcile_after_flow_change(Some(window), cx);
                     self.sync_inspector_inputs(window, cx);
@@ -376,6 +401,7 @@ impl FlowchartEditor {
                 anchor,
             } => {
                 self.selected_lane = None;
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 self.mode = EditorMode::ConnectingLine {
                     from_step: step_id,
                     from_side: Some(side),
@@ -386,21 +412,17 @@ impl FlowchartEditor {
                 return;
             }
             CanvasHit::StepDocument(step_id) => {
-                self.selected_lane = None;
-                self.update_chrome(|chrome| chrome.selected_header = None);
-                self.selection = HashSet::from([step_id.clone()]);
-                self.sync_inspector_inputs(window, cx);
-                self.begin_inline_document_edit(&step_id, window, cx);
+                self.press_document(step_id, event.click_count, window, cx);
                 return;
             }
             CanvasHit::Step(id) => id,
             CanvasHit::Line(line_id) => {
-                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 self.press_line(line_id, event, window, cx);
                 return;
             }
             CanvasHit::LaneHeader { lane_id, index } => {
-                self.update_chrome(|chrome| chrome.selected_header = None);
+                self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 self.press_lane_header(lane_id, index, event, world_pt, window, cx);
                 return;
             }
@@ -500,7 +522,7 @@ impl FlowchartEditor {
                             && self.history_mut().push(next)
                         {
                             self.selected_lane = None;
-                            self.update_chrome(|chrome| chrome.selected_header = None);
+                            self.update_chrome(super::state::ChromeState::clear_aux_selections);
                             self.selection = HashSet::from([new_id.clone()]);
                             self.reconcile_after_flow_change(Some(window), cx);
                             self.sync_inspector_inputs(window, cx);
@@ -512,7 +534,7 @@ impl FlowchartEditor {
                 if !event.modifiers.shift {
                     self.selection.clear();
                     self.selected_lane = None;
-                    self.update_chrome(|chrome| chrome.selected_header = None);
+                    self.update_chrome(super::state::ChromeState::clear_aux_selections);
                     self.sync_inspector_inputs(window, cx);
                 }
                 self.mode = EditorMode::MarqueeSelect {
@@ -527,7 +549,7 @@ impl FlowchartEditor {
 
         // Step hit: select, double-click to edit, or drag to a spatial grid drop target.
         self.selected_lane = None;
-        self.update_chrome(|chrome| chrome.selected_header = None);
+        self.update_chrome(super::state::ChromeState::clear_aux_selections);
         let anchor_slot = self
             .flow()
             .steps

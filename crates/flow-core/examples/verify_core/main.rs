@@ -10,6 +10,7 @@ mod prop_export;
 mod prop_features;
 mod prop_layout;
 mod prop_opc;
+mod prop_outline;
 mod prop_regressions;
 mod prop_span;
 mod properties;
@@ -727,6 +728,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     perf_budget::verify_work_budgets()?;
     verify_edits_and_history()?;
     workbook::verify_workbook_header_and_spacing()?;
+    prop_outline::verify_outline_and_lane_moves()?;
     prop_span::verify_multi_lane_support(out_dir.as_deref())?;
     soak::verify_edit_undo_layout_export_soak(out_dir.as_deref())?;
     properties::run_all_properties()?;

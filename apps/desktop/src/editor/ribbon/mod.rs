@@ -23,12 +23,13 @@ use gpui_component::{h_flex, v_flex};
 
 use super::icons::{
     ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_EXPORT, ICON_GRID, ICON_NEW, ICON_NUMBER, ICON_OPEN,
-    ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_UNDO, app_icon_image, svg_icon,
+    ICON_OUTLINE, ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_UNDO, app_icon_image,
+    svg_icon,
 };
 use super::state::{HeaderSelection, ToolbarMenu};
 use super::{
     CompactGrid, FlowchartEditor, NewFlow, OpenCommandPalette, OpenFlow, Redo, RenumberSteps,
-    SaveFlow, Undo,
+    SaveFlow, ToggleOutline, Undo,
 };
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
@@ -259,15 +260,9 @@ impl FlowchartEditor {
             && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)
         {
             let num = step.number.clone();
-            let doc = step.document.clone().unwrap_or_default();
             self.step_number_input.update(cx, |s, cx| {
                 if s.value().as_ref() != num {
                     s.set_value(num, window, cx);
-                }
-            });
-            self.step_doc_input.update(cx, |s, cx| {
-                if s.value().as_ref() != doc {
-                    s.set_value(doc, window, cx);
                 }
             });
         }
@@ -276,7 +271,6 @@ impl FlowchartEditor {
         let active_menu = self.toolbar_menu();
         let menu_invalid = match active_menu {
             ToolbarMenu::FontFamily | ToolbarMenu::FontSize => self.current_text_target().is_none(),
-            ToolbarMenu::DocumentCallout => self.single_selected_step_id().is_none(),
             ToolbarMenu::ConnectorPorts => self.single_selected_line_id().is_none(),
             ToolbarMenu::Closed | ToolbarMenu::Export => false,
         };
@@ -455,6 +449,20 @@ impl FlowchartEditor {
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_1_5))
+                    .child(toolbar_icon_btn(
+                        "tb-outline",
+                        ICON_OUTLINE,
+                        if cfg!(target_os = "macos") {
+                            "Toggle Outline Sidebar (Cmd+Shift+O)"
+                        } else {
+                            "Toggle Outline Sidebar (Ctrl+Shift+O)"
+                        },
+                        true,
+                        self.is_outline_open(),
+                        cx.listener(|this, _, window, cx| {
+                            this.action_toggle_outline(&ToggleOutline, window, cx);
+                        }),
+                    ))
                     .child(toolbar_icon_btn(
                         "tb-command-palette",
                         ICON_SEARCH,

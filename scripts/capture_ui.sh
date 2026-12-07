@@ -47,7 +47,7 @@ while (( $# > 0 )); do
             APP_ARGS+=(--open-overlay "${1:-}")
             ;;
         -h|--help)
-            echo "Usage: scripts/capture_ui.sh [--no-build] [--worst-case] [--window-size WxH] [--sheet N] [--select-all|--select-first] [--open-overlay export|font|palette|doc] [output.png]"
+            echo "Usage: scripts/capture_ui.sh [--no-build] [--worst-case] [--window-size WxH] [--sheet N] [--select-all|--select-first] [--open-overlay export|font|palette|outline] [output.png]"
             echo "Captures a cropped headless screenshot of Simpul outside the git repository."
             exit 0
             ;;

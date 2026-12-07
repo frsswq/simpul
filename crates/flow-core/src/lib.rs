@@ -14,6 +14,7 @@ mod logo;
 mod metrics;
 mod model;
 mod opc_layout;
+mod outline;
 mod pagination;
 mod parse;
 mod quantize;
@@ -33,17 +34,17 @@ pub use edits::{
     chain_step_same_lane, compact_grid, connect_toward, delete_column, drag_path_segment,
     duplicate_steps, enable_auto_page_breaks, expand_step_lane_span, expand_step_row_span,
     extract_clipboard, has_manual_routing, has_side_override, insert_column, insert_lane_at,
-    move_page_break, move_step_to_new_column, move_step_to_new_track, move_step_to_slot,
-    move_steps_by_delta, new_flow, ordered_flow_rows, paste_clipboard, paste_clipboard_at,
-    place_step, place_step_in_new_column, place_step_in_new_track, preview_line_sides,
-    reconnect_line, remove_items, remove_lane, rename_lane, renumber, reorder_lane,
-    reset_layout_spacing, reset_line_routing, reset_line_sides, reset_line_via, reset_page_breaks,
-    resolve_all_line_sides, set_column_gap, set_document, set_document_style, set_field, set_label,
-    set_lanes, set_layout_spacing, set_left_margin, set_line_anchors, set_line_sides, set_line_via,
-    set_logo, set_logo_scale_pct, set_page_breaks, set_right_margin, set_row_gap,
-    set_step_end_lane, set_step_lane_span, set_step_row_span, step_at_slot, step_toward,
-    toggle_page_break, toggle_step_number, update_step_kind, update_step_number, update_step_text,
-    update_steps_kind,
+    move_page_break, move_step_to_lane, move_step_to_new_column, move_step_to_new_track,
+    move_step_to_slot, move_steps_by_delta, new_flow, ordered_flow_rows, paste_clipboard,
+    paste_clipboard_at, place_step, place_step_in_new_column, place_step_in_new_track,
+    preview_line_sides, reconnect_line, remove_items, remove_lane, rename_lane, renumber,
+    reorder_lane, reset_layout_spacing, reset_line_routing, reset_line_sides, reset_line_via,
+    reset_page_breaks, resolve_all_line_sides, set_column_gap, set_document, set_document_style,
+    set_field, set_label, set_lanes, set_layout_spacing, set_left_margin, set_line_anchors,
+    set_line_sides, set_line_via, set_logo, set_logo_scale_pct, set_page_breaks, set_right_margin,
+    set_row_gap, set_step_end_lane, set_step_lane_span, set_step_row_span, step_at_slot,
+    step_toward, toggle_page_break, toggle_step_number, update_step_kind, update_step_number,
+    update_step_text, update_steps_kind,
 };
 pub use export::drawio::{read_drawio, write_drawio, write_workbook_drawio};
 pub use export::render::{
@@ -76,6 +77,7 @@ pub use model::{
     MIN_FONT_SIZE, MIN_HORIZONTAL_SPACING, MIN_LOGO_SCALE_PCT, MIN_MARGIN_SPACING,
     MIN_VERTICAL_SPACING, Point, Rect, Side, Step, StepKind, TextStyle, Waypoint,
 };
+pub use outline::{FlowOutline, OutlineNext, OutlineRow, project_flow_outline};
 pub use pagination::{
     DEFAULT_MAX_COLS_PER_PAGE, FlowPage, OffPageConnector, OffPageDirection, OpcBadgeLayout,
     auto_page_break_columns, compute_opc_layouts, off_page_tag, opc_gutters, page_break_columns,

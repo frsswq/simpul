@@ -93,8 +93,9 @@ impl CanvasHit {
             Self::AutoConnectMenuItem { .. }
             | Self::AutoConnectArrow { .. }
             | Self::Line(_)
+            | Self::StepDocument(_)
             | Self::HeaderLogo => CursorStyle::PointingHand,
-            Self::HeaderTitle | Self::HeaderCode | Self::StepDocument(_) => CursorStyle::IBeam,
+            Self::HeaderTitle | Self::HeaderCode => CursorStyle::IBeam,
             Self::PageBreak(_) | Self::HorizontalGap(_) => CursorStyle::ResizeLeftRight,
             Self::RowGap { .. } | Self::StepSpanHandle { .. } => CursorStyle::ResizeUpDown,
             Self::LineSegmentHandle { horizontal, .. } => {
@@ -128,6 +129,7 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
         EditorMode::MarqueeSelect { .. } => Some(CursorStyle::Arrow),
         EditorMode::DraggingPageBreak { .. }
         | EditorMode::DraggingZoomSlider { .. }
+        | EditorMode::ResizingOutlineSidebar { .. }
         | EditorMode::ResizingColumnGap { .. } => Some(CursorStyle::ResizeLeftRight),
         EditorMode::DraggingSheetTab {
             moved,
