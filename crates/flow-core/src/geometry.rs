@@ -11,8 +11,8 @@ use crate::header_layout::{
 use crate::metrics::{HopsMetrics, LayoutMetrics, RouteMetrics};
 use crate::model::{DocumentStyle, Flow, GridSlot, Point, Rect, Side, Step, Waypoint};
 use crate::route::{
-    AstarScratch, BODY_MIN_X, BODY_MIN_Y, OccupiedSegment, path_through,
-    route_orthogonal_avoiding_with_scratch, segment_hits_any_obstacle,
+    AstarScratch, BODY_MIN_X, BODY_MIN_Y, LineTrack, OccupiedSegment, blocking_segments_into,
+    path_through, route_orthogonal_avoiding_with_scratch, segment_hits_any_obstacle,
 };
 use crate::style::{DOCUMENT_FONT_SIZE, TEXT_SPACING};
 use crate::template::SOP_TEMPLATE;
@@ -656,6 +656,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
     let steps_by_id = step_by_id(flow);
     let resolved_ends = resolve_all_line_sides_with_geometry(flow, &step_rects, &obstacles);
     let routing_order = connector_priority_order(flow, true);
+    let mut tracks: Vec<LineTrack> = Vec::new();
     let mut occupied: Vec<OccupiedSegment> = Vec::new();
     let mut line_paths: Vec<Vec<Point>> = vec![Vec::new(); flow.lines.len()];
     let mut resolved_anchors: Vec<(f64, f64)> = vec![(0.5, 0.5); flow.lines.len()];
@@ -695,6 +696,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
             let a = end_point_step_at(from_step.kind, from_rect, from_side, from_frac);
             let b = end_point_step_at(to_step.kind, to_rect, to_side, to_frac);
             if line.via.is_empty() {
+                blocking_segments_into(&tracks, a, b, &mut occupied);
                 route_orthogonal_avoiding_with_scratch(
                     a,
                     from_side,
@@ -715,11 +717,7 @@ pub fn layout_flow_with_metrics(flow: &Flow) -> (ComputedLayout, LayoutMetrics) 
             Vec::new()
         };
 
-        for pair in path.windows(2) {
-            if let Some(seg) = OccupiedSegment::from_points(pair[0], pair[1]) {
-                occupied.push(seg);
-            }
-        }
+        tracks.extend(LineTrack::from_path(&path));
         line_paths[idx] = path;
     }
 

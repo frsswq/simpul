@@ -52,6 +52,51 @@ impl OccupiedSegment {
     }
 }
 
+/// The occupied segments of one routed line, with the line's two end points.
+pub(crate) struct LineTrack {
+    start: Point,
+    end: Point,
+    segments: Vec<OccupiedSegment>,
+}
+
+impl LineTrack {
+    pub(crate) fn from_path(path: &[Point]) -> Option<Self> {
+        let (&start, &end) = (path.first()?, path.last()?);
+        let segments = path
+            .windows(2)
+            .filter_map(|pair| OccupiedSegment::from_points(pair[0], pair[1]))
+            .collect();
+        Some(Self {
+            start,
+            end,
+            segments,
+        })
+    }
+}
+
+fn same_point(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5
+}
+
+/// Collect the segments that a new line from `start` to `end` must not share.
+///
+/// Lines that enter the same end point (fan-in) or leave the same start point
+/// (fan-out) can merge into one trunk, so their segments do not block.
+pub(crate) fn blocking_segments_into(
+    tracks: &[LineTrack],
+    start: Point,
+    end: Point,
+    out: &mut Vec<OccupiedSegment>,
+) {
+    out.clear();
+    for track in tracks {
+        if same_point(track.end, end) || same_point(track.start, start) {
+            continue;
+        }
+        out.extend_from_slice(&track.segments);
+    }
+}
+
 fn ahead(from: Point, dir: Point, to: Point) -> bool {
     (to.x - from.x) * dir.x + (to.y - from.y) * dir.y >= 0.0
 }
