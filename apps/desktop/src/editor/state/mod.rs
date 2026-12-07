@@ -23,8 +23,9 @@ pub(super) use self::io_machine::{
     SaveEffect, SaveEvent, SaveFileState, StatusMessage, ToolbarMenu,
 };
 pub(super) use self::ui_layout::{
-    ContextMenuVertical, compute_context_menu_placement, compute_inline_editor_dimensions,
-    compute_inline_editor_font_size, should_show_sheet_tab_tooltips,
+    ContextMenuVertical, SHEET_TAB_DRAG_THRESHOLD_PX, compute_context_menu_placement,
+    compute_inline_editor_dimensions, compute_inline_editor_font_size, sheet_tab_drop_target_index,
+    sheet_tab_edge_scroll_delta, sheet_tab_insert_index_at, should_show_sheet_tab_tooltips,
 };
 pub use self::verify::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::canvas_geom::GridDropTarget;
@@ -161,6 +162,13 @@ pub(super) enum EditorMode {
         original_col: u16,
         target_col: u16,
     },
+    /// Dragging a sheet tab horizontally across the bottom tab strip to reorder it.
+    DraggingSheetTab {
+        from_index: usize,
+        start_screen_x: f64,
+        insert_index: Option<usize>,
+        moved: bool,
+    },
 }
 
 impl EditorMode {
@@ -254,6 +262,7 @@ impl EditorMode {
             | Self::DraggingMinimap
             | Self::DraggingZoomSlider { .. }
             | Self::DraggingPageBreak { .. }
+            | Self::DraggingSheetTab { .. }
             | Self::ResizingColumnGap { .. } => true,
             Self::DraggingPaletteDocument { target_step, .. } => {
                 if target_step
@@ -523,6 +532,7 @@ pub(super) fn check_editor_invariants(
         | EditorMode::DraggingMinimap
         | EditorMode::DraggingZoomSlider { .. }
         | EditorMode::DraggingPageBreak { .. }
+        | EditorMode::DraggingSheetTab { .. }
         | EditorMode::ResizingColumnGap { .. } => {}
         EditorMode::DraggingPaletteDocument { target_step, .. } => {
             if let Some(id) = target_step.as_deref()

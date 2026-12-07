@@ -1,57 +1,33 @@
 //! Visio-inspired Shapes stencil pane, canvas viewport, page tab strip, and bottom status/zoom bar.
 
 mod inline_overlay;
+mod sheet_tabs;
 mod viewport;
 
-use std::cell::Cell;
+pub(in crate::editor) use self::sheet_tabs::{SHEET_TAB_SCROLL_SLOT, SheetTabScroll};
 
 use flow_core::{DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, split_flow_pages};
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, canvas, div, px, rgb, svg,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    canvas, div, px, rgb, svg,
 };
-use gpui_component::Sizable as _;
-use gpui_component::input::Textarea;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
-use simpul_kernel::Slot;
 
 use super::icons::{
     ICON_DOCUMENT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS, ICON_PLUS, shape_icon_svg,
     svg_icon,
 };
-use super::state::{CONTEXT_MENU_SLOT, EditorMode, PageViewMode, should_show_sheet_tab_tooltips};
+use super::state::{EditorMode, PageViewMode};
 use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
-    CARD_FOREGROUND, CTRL_MD, CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL,
-    MUTED_FOREGROUND, PAGE_TAB_HEIGHT, PRIMARY, RADIUS_SM, RADIUS_XS, RING, SHAPES_RAIL_WIDTH,
-    SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_0_5, SPACE_1, SPACE_1_5,
-    SPACE_2, SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC, TYPE_RIBBON_ITEM,
-    font_features_tabular,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER_SUBTLE, CTRL_MD, CTRL_XS,
+    DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL, MUTED_FOREGROUND, RADIUS_SM, RADIUS_XS,
+    SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_0_5,
+    SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC,
+    TYPE_RIBBON_ITEM, font_features_tabular,
 };
-
-/// Sheet tab strip scroll state: the scroll handle and the tab index last scrolled into view.
-pub(in crate::editor) struct SheetTabScroll {
-    handle: ScrollHandle,
-    shown: Cell<Option<usize>>,
-}
-
-impl Default for SheetTabScroll {
-    fn default() -> Self {
-        Self {
-            handle: ScrollHandle::new(),
-            shown: Cell::new(None),
-        }
-    }
-}
-
-/// Height of the inline sheet tab rename box (matches the tab height).
-const SHEET_TAB_EDIT_H: f32 = 23.0;
-
-/// Slot holding the sheet tab strip scroll state.
-pub(in crate::editor) static SHEET_TAB_SCROLL_SLOT: Slot<SheetTabScroll> = Slot::new();
 
 impl FlowchartEditor {
     fn begin_palette_shape_drag(
@@ -229,107 +205,7 @@ impl FlowchartEditor {
             .len()
             .max(1);
         let active_page = self.page_view_mode();
-        let editing_tab = self.mode.editing_sheet_tab();
-        let show_tab_tooltips = should_show_sheet_tab_tooltips(self.slots.get(&CONTEXT_MENU_SLOT));
-        let mut tab_strip = h_flex()
-            .id("sheet-tabs-scroll")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_x_scroll()
-            .items_end()
-            .gap(px(SPACE_1));
-        // Keep the active tab in view when it changes (switch, add, duplicate, move, startup).
-        if let Some(scroll) = self.slots.get(&SHEET_TAB_SCROLL_SLOT) {
-            if scroll.shown.get() != Some(self.active_sheet) {
-                scroll.handle.scroll_to_item(self.active_sheet);
-                scroll.shown.set(Some(self.active_sheet));
-            }
-            tab_strip = tab_strip.track_scroll(&scroll.handle);
-        }
-        for (idx, sheet) in self.sheets.iter().enumerate() {
-            let is_active = idx == self.active_sheet;
-            if editing_tab == Some(idx) {
-                tab_strip = tab_strip.child(
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "sheet-tab-edit-{idx}"
-                        ))))
-                        .flex_shrink_0()
-                        .w(px(124.0))
-                        .h(px(SHEET_TAB_EDIT_H))
-                        .bg(rgb(CARD))
-                        .border_1()
-                        .border_color(rgb(RING))
-                        .rounded(px(RADIUS_XS))
-                        .relative()
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .child(
-                            // The small editor puts its first line at its top edge and reserves
-                            // 16 px below, so place it to center one line in the box and let the
-                            // box clip the unused reserve.
-                            Textarea::new(&self.inline_editor)
-                                .xsmall()
-                                .appearance(false)
-                                .text_size(px(TYPE_RIBBON_ITEM.size))
-                                .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                                .absolute()
-                                .left(px(SPACE_1))
-                                .right(px(SPACE_1))
-                                .top(px(
-                                    (SHEET_TAB_EDIT_H - 2.0 - TYPE_RIBBON_ITEM.line_height) * 0.5
-                                ))
-                                .h(px(TYPE_RIBBON_ITEM.line_height + 16.0)),
-                        ),
-                );
-            } else {
-                tab_strip = tab_strip.child(sheet_tab_item(
-                    format!("sheet-tab-{idx}"),
-                    sheet.name.clone(),
-                    is_active,
-                    show_tab_tooltips,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        if event.click_count >= 2 {
-                            this.switch_sheet(idx, window, cx);
-                            this.begin_inline_sheet_rename(idx, window, cx);
-                        } else {
-                            this.switch_sheet(idx, window, cx);
-                        }
-                    }),
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        this.open_sheet_tab_context_menu(idx, event.position, window, cx);
-                    }),
-                ));
-            }
-        }
-
-        let pinned_controls = h_flex()
-            .flex_shrink_0()
-            .h_full()
-            .items_end()
-            .gap(px(SPACE_1))
-            .pl(px(SPACE_1))
-            .child(
-                div()
-                    .id("sheet-add-btn")
-                    .w(px(22.0))
-                    .h(px(21.0))
-                    .mb(px(1.0))
-                    .rounded(px(RADIUS_XS))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(|window, cx| Tooltip::new("Add Sheet").build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.add_sheet(window, cx);
-                    }))
-                    .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
-            );
+        let tab_bar_row = self.render_sheet_tab_bar(cx);
 
         // Print page preview chips live in the status bar, apart from the sheet tabs.
         let page_chips = (page_count > 1).then(|| {
@@ -366,18 +242,6 @@ impl FlowchartEditor {
             }
             chips
         });
-
-        let tab_bar_row = h_flex()
-            .w_full()
-            .h(px(PAGE_TAB_HEIGHT))
-            .px(px(SPACE_2_5))
-            .gap(px(SPACE_1))
-            .items_center()
-            .bg(rgb(BACKGROUND))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .child(tab_strip)
-            .child(pinned_controls);
 
         let status_msg_el = (!msg_text.is_empty()).then(|| {
             div()
@@ -591,65 +455,6 @@ impl FlowchartEditor {
                     ),
             )
     }
-}
-
-fn sheet_tab_item(
-    id: impl Into<SharedString>,
-    label: String,
-    active: bool,
-    show_tooltip: bool,
-    on_left_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-    on_right_down: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let tooltip_text =
-        format!("{label} · Click to switch · Double-click to rename · Right-click for options");
-    let mut tab = v_flex()
-        .id(ElementId::Name(id.into()))
-        .flex_shrink_0()
-        .max_w(px(180.0))
-        .h(px(23.0))
-        .px(px(SPACE_3))
-        .bg(rgb(if active { CARD } else { BACKGROUND }))
-        .border_x_1()
-        .border_t_1()
-        .border_color(rgb(if active { BORDER } else { BORDER_SUBTLE }))
-        .justify_between()
-        .items_center()
-        .pt(px(3.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgb(if active { CARD } else { HOVER })))
-        .on_mouse_down(MouseButton::Left, on_left_down)
-        .on_mouse_down(MouseButton::Right, on_right_down)
-        .child(
-            div()
-                .w_full()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(TYPE_RIBBON_ITEM.size))
-                .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active {
-                    CARD_FOREGROUND
-                } else {
-                    MUTED_FOREGROUND
-                }))
-                .child(label),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(2.5))
-                .bg(rgb(if active { PRIMARY } else { BACKGROUND })),
-        );
-    if show_tooltip {
-        tab = tab.tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx));
-    }
-    tab
 }
 
 fn print_page_chip(

@@ -66,8 +66,8 @@ Models the debounced background draft autosave state machine in `apps/desktop/sr
 Models the multi-sheet workbook tab lifecycle and transient UI reset rules in `crates/flow-core/src/workbook.rs` and `apps/desktop/src/editor/sheets.rs`.
 
 - Bounds: `MaxSheets = 3`, `MaxGen = 4`.
-- Mapped actions: `TouchTransient`, `BeginTabEdit`, `CommitTabEdit`, `SwitchSheet`, `AddSheet`, `DuplicateSheet`, `DeleteSheet`, and `MoveSheet`.
-- Invariants: `TypeOK`, `AtLeastOneSheet`, `ActiveInBounds`, `UniqueSheetIds`, `EditingTabInBounds`, and `NoTransientWhileTabEditing`.
+- Mapped actions: `TouchTransient`, `BeginTabEdit`, `CommitTabEdit`, `BeginTabDrag`, `CancelTabDrag`, `DropTabDrag`, `SwitchSheet`, `AddSheet`, `DuplicateSheet`, `DeleteSheet`, and `MoveSheet`.
+- Invariants: `TypeOK`, `AtLeastOneSheet`, `ActiveInBounds`, `UniqueSheetIds`, `EditingTabInBounds`, `DraggingTabInBounds`, `TabDragRequiresMultipleSheets`, `TabEditAndDragExclusive`, and `NoTransientWhileTabEditing`.
 
 ## How to Run
 

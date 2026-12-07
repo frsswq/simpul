@@ -525,15 +525,18 @@ impl FlowchartEditor {
             &mut self.mode,
             &mut self.hover,
         );
-        let sheet_edit_cancelled = if let EditorMode::InlineEditing {
-            target: InlineEditTarget::SheetTab(idx),
-        } = self.mode
-            && idx >= self.sheets.len()
-        {
-            self.mode = EditorMode::Idle;
-            true
-        } else {
-            false
+        let sheet_edit_cancelled = match self.mode {
+            EditorMode::InlineEditing {
+                target: InlineEditTarget::SheetTab(idx),
+            } if idx >= self.sheets.len() => {
+                self.mode = EditorMode::Idle;
+                true
+            }
+            EditorMode::DraggingSheetTab { from_index, .. } if from_index >= self.sheets.len() => {
+                self.mode = EditorMode::Idle;
+                false
+            }
+            _ => false,
         };
         let valid_lanes: HashSet<&str> = flow.lanes.iter().map(|l| l.id.as_str()).collect();
         let valid_steps: HashSet<&str> = flow.steps.iter().map(|s| s.id.as_str()).collect();

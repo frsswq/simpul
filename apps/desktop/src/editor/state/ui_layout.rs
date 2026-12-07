@@ -86,3 +86,60 @@ pub(in crate::editor) fn compute_inline_editor_dimensions(
     let h = (total_h + 16.0).clamp(line_h + 14.0, safe_max_h);
     (w, h)
 }
+
+/// Minimum horizontal pointer travel (screen px) before a sheet tab press becomes a reorder drag.
+pub(in crate::editor) const SHEET_TAB_DRAG_THRESHOLD_PX: f64 = 5.0;
+
+/// Compute the target sheet index when dragging tab `from_index` into gap `insert_index`
+/// (`0..=sheet_count`), or `None` when dropping leaves the sheet at its current index.
+pub(in crate::editor) fn sheet_tab_drop_target_index(
+    sheet_count: usize,
+    from_index: usize,
+    insert_index: usize,
+) -> Option<usize> {
+    if sheet_count < 2 || from_index >= sheet_count || insert_index > sheet_count {
+        return None;
+    }
+    if insert_index == from_index || insert_index == from_index + 1 {
+        return None;
+    }
+    let target = if insert_index > from_index {
+        insert_index - 1
+    } else {
+        insert_index
+    };
+    (target < sheet_count && target != from_index).then_some(target)
+}
+
+/// Return the gap index (`0..=tab_mids.len()`) for pointer `content_x` given sorted tab midpoints.
+pub(in crate::editor) fn sheet_tab_insert_index_at(tab_mids: &[f64], content_x: f64) -> usize {
+    for (idx, &mid) in tab_mids.iter().enumerate() {
+        if content_x < mid {
+            return idx;
+        }
+    }
+    tab_mids.len()
+}
+
+/// Horizontal scroll offset delta (`+` scrolls left toward 0, `-` scrolls right) when dragging
+/// a sheet tab near the left or right edge of the scrollable tab strip.
+pub(in crate::editor) fn sheet_tab_edge_scroll_delta(
+    strip_left: f64,
+    strip_right: f64,
+    screen_x: f64,
+) -> f64 {
+    const EDGE_ZONE_PX: f64 = 28.0;
+    const MAX_STEP_PX: f64 = 18.0;
+    if strip_right - strip_left <= EDGE_ZONE_PX * 2.0 {
+        return 0.0;
+    }
+    if screen_x < strip_left + EDGE_ZONE_PX {
+        let ratio = ((strip_left + EDGE_ZONE_PX - screen_x) / EDGE_ZONE_PX).clamp(0.25, 1.0);
+        MAX_STEP_PX * ratio
+    } else if screen_x > strip_right - EDGE_ZONE_PX {
+        let ratio = ((screen_x - (strip_right - EDGE_ZONE_PX)) / EDGE_ZONE_PX).clamp(0.25, 1.0);
+        -MAX_STEP_PX * ratio
+    } else {
+        0.0
+    }
+}

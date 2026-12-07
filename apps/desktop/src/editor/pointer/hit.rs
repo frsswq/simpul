@@ -129,6 +129,15 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
         EditorMode::DraggingPageBreak { .. }
         | EditorMode::DraggingZoomSlider { .. }
         | EditorMode::ResizingColumnGap { .. } => Some(CursorStyle::ResizeLeftRight),
+        EditorMode::DraggingSheetTab {
+            moved,
+            insert_index,
+            ..
+        } => match (moved, insert_index) {
+            (false, _) => None,
+            (true, Some(_)) => Some(CursorStyle::ClosedHand),
+            (true, None) => Some(CursorStyle::OperationNotAllowed),
+        },
         EditorMode::ResizingRowGap { .. } | EditorMode::ResizingStepSpan { .. } => {
             Some(CursorStyle::ResizeUpDown)
         }

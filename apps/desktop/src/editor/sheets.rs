@@ -13,6 +13,7 @@ use gpui::{Context, Window};
 
 use super::FlowchartEditor;
 use super::io::{OpenFailure, open_failure_text};
+use super::panels::SHEET_TAB_SCROLL_SLOT;
 use super::state::{
     CHROME_SLOT, CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget,
     PageViewMode, StatusMessage, ToolbarMenu,
@@ -320,24 +321,33 @@ impl FlowchartEditor {
         let Some(target) = index.checked_add_signed(delta) else {
             return;
         };
-        if index >= self.sheets.len() || target >= self.sheets.len() || index == target {
+        self.move_sheet_to(index, target, cx);
+    }
+
+    /// Move sheet at `from` to `to` while preserving which sheet is active (matches
+    /// [`Workbook::with_moved_sheet`]).
+    pub(super) fn move_sheet_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.sheets.len() || to >= self.sheets.len() || from == to {
             return;
         }
         if matches!(
             self.mode,
             EditorMode::InlineEditing {
                 target: InlineEditTarget::SheetTab(_)
-            }
+            } | EditorMode::DraggingSheetTab { .. }
         ) {
             self.mode = EditorMode::Idle;
         }
         self.slots
             .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
         let active_id = self.sheets[self.active_sheet].id.clone();
-        let sheet = self.sheets.remove(index);
-        self.sheets.insert(target, sheet);
+        let sheet = self.sheets.remove(from);
+        self.sheets.insert(to, sheet);
         if let Some(pos) = self.sheets.iter().position(|s| s.id == active_id) {
             self.active_sheet = pos;
+        }
+        if let Some(scroll) = self.slots.get(&SHEET_TAB_SCROLL_SLOT) {
+            scroll.reset_shown();
         }
         self.doc_gen = self.doc_gen.wrapping_add(1);
         self.schedule_draft_autosave(cx);

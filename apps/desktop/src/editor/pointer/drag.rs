@@ -12,7 +12,8 @@ use flow_core::{
 use gpui::{Context, MouseMoveEvent, MouseUpEvent, Window};
 
 use super::super::FlowchartEditor;
-use super::super::state::EditorMode;
+use super::super::panels::SHEET_TAB_SCROLL_SLOT;
+use super::super::state::{EditorMode, SHEET_TAB_DRAG_THRESHOLD_PX, sheet_tab_drop_target_index};
 use super::hit::nearest_page_break_column;
 use crate::canvas_geom::{
     GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
@@ -296,6 +297,27 @@ impl FlowchartEditor {
                     cx.notify();
                 }
             }
+            EditorMode::DraggingSheetTab {
+                start_screen_x,
+                insert_index,
+                moved,
+                ..
+            } => {
+                if !*moved
+                    && (f64::from(event.position.x) - *start_screen_x).abs()
+                        >= SHEET_TAB_DRAG_THRESHOLD_PX
+                {
+                    *moved = true;
+                }
+                if *moved {
+                    let next_gap = self
+                        .slots
+                        .get(&SHEET_TAB_SCROLL_SLOT)
+                        .and_then(|s| s.update_drag_target(self.sheets.len(), event.position));
+                    *insert_index = next_gap;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -360,6 +382,20 @@ impl FlowchartEditor {
                         false,
                         cx,
                     );
+                }
+            }
+            EditorMode::DraggingSheetTab {
+                from_index,
+                insert_index,
+                moved,
+                ..
+            } => {
+                if moved
+                    && let Some(gap) = insert_index
+                    && let Some(target) =
+                        sheet_tab_drop_target_index(self.sheets.len(), from_index, gap)
+                {
+                    self.move_sheet_to(from_index, target, cx);
                 }
             }
             EditorMode::MovingSteps {
