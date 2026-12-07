@@ -305,6 +305,9 @@ impl FlowchartEditor {
                     .update(&OUTLINE_SIDEBAR_SLOT, |s| s.set_width(target_w));
                 cx.notify();
             }
+            EditorMode::DraggingOutlineRow { .. } => {
+                self.update_outline_row_drag(event.position, cx);
+            }
         }
     }
 
@@ -384,6 +387,16 @@ impl FlowchartEditor {
                         sheet_tab_drop_target_index(self.sheets.len(), from_index, gap)
                 {
                     self.move_sheet_to(from_index, target, cx);
+                }
+            }
+            EditorMode::DraggingOutlineRow {
+                step_id,
+                target_step,
+                moved,
+                ..
+            } => {
+                if moved && let Some(target_id) = target_step {
+                    self.outline_swap_steps(&step_id, &target_id, window, cx);
                 }
             }
             EditorMode::MovingSteps {

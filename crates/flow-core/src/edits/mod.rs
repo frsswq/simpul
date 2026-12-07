@@ -5,6 +5,7 @@ mod columns;
 mod grid;
 mod lanes;
 mod ports;
+mod reorder;
 mod span;
 mod vias;
 
@@ -16,7 +17,7 @@ pub use self::clipboard::{
 };
 pub use self::columns::{compact_grid, delete_column, insert_column};
 pub use self::grid::{
-    chain_step, chain_step_same_lane, connect_toward, move_step_to_lane, move_step_to_new_column,
+    chain_step, chain_step_same_lane, connect_toward, move_step_to_new_column,
     move_step_to_new_track, move_step_to_slot, move_steps_by_delta, place_step_in_new_column,
     place_step_in_new_track, step_toward,
 };
@@ -30,6 +31,7 @@ pub use self::ports::{
     has_manual_routing, has_side_override, preview_line_sides, reset_line_routing,
     reset_line_sides, resolve_all_line_sides, set_line_anchors, set_line_sides,
 };
+pub use self::reorder::{move_step_to_lane, swap_steps};
 pub use self::span::{
     expand_step_lane_span, expand_step_row_span, ordered_flow_rows, set_step_end_lane,
     set_step_lane_span, set_step_row_span,

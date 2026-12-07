@@ -96,7 +96,10 @@ impl FlowchartEditor {
             cx.notify();
             return;
         }
-        if self.mode.is_editing() || self.outline_is_editing_text() {
+        if self.mode.is_editing()
+            || self.outline_is_editing_text()
+            || self.ribbon_input_is_focused(window, cx)
+        {
             return;
         }
         if let Some(step_id) = self.selected_document() {

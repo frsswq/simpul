@@ -271,20 +271,26 @@ impl FlowchartEditor {
             },
         ));
 
+        // Ribbon step number input (commit on Enter or Blur so clearing digits mid-edit
+        // never unmounts the input box before the user finishes typing).
         subscriptions.push(cx.subscribe_in(
             &step_number_input,
             window,
-            |this, state, event: &InputEvent, _window, cx| {
+            |this, state, event: &InputEvent, window, cx| {
                 if !this.syncing_inputs
-                    && matches!(event, InputEvent::Change)
+                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                     && let Some(step_id) = this.single_selected_step_id()
                 {
-                    let val = state.read(cx).value().to_string();
+                    let val = state.read(cx).value().trim().to_owned();
                     this.apply_coalesced_edit(
                         format!("step:number:{step_id}"),
                         |flow| update_step_number(flow, &step_id, val.clone()),
                         cx,
                     );
+                    this.sync_inspector_inputs(window, cx);
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.focus_handle.focus(window, cx);
+                    }
                 }
             },
         ));
@@ -391,6 +397,32 @@ impl FlowchartEditor {
 
     pub(super) fn is_dirty(&self) -> bool {
         self.workbook() != self.clean_workbook
+    }
+
+    pub(in crate::editor) fn ribbon_input_is_focused(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.font_size_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self
+                .spacing_h_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .spacing_v_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .step_number_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
     }
 
     pub(in crate::editor) fn selected_header(&self) -> Option<HeaderSelection> {

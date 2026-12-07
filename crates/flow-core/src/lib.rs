@@ -43,8 +43,8 @@ pub use edits::{
     set_field, set_label, set_lanes, set_layout_spacing, set_left_margin, set_line_anchors,
     set_line_sides, set_line_via, set_logo, set_logo_scale_pct, set_page_breaks, set_right_margin,
     set_row_gap, set_step_end_lane, set_step_lane_span, set_step_row_span, step_at_slot,
-    step_toward, toggle_page_break, toggle_step_number, update_step_kind, update_step_number,
-    update_step_text, update_steps_kind,
+    step_toward, swap_steps, toggle_page_break, toggle_step_number, update_step_kind,
+    update_step_number, update_step_text, update_steps_kind,
 };
 pub use export::drawio::{read_drawio, write_drawio, write_workbook_drawio};
 pub use export::render::{

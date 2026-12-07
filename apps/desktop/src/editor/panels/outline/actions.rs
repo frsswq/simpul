@@ -8,15 +8,15 @@ use std::collections::HashSet;
 
 use flow_core::{
     DocumentStyle, End, Side, StepKind, add_line, chain_step, move_step_to_lane, remove_items,
-    set_document, set_document_style, set_label, update_step_kind, update_step_number,
+    set_document, set_document_style, set_label, swap_steps, update_step_kind, update_step_number,
     update_step_text,
 };
-use gpui::{Context, Window};
+use gpui::{Context, Pixels, Point, Window};
 
 use super::OUTLINE_UI_SLOT;
 use crate::editor::FlowchartEditor;
 use crate::editor::state::{
-    ChromeState, OUTLINE_SIDEBAR_SLOT, OutlineInteraction, OutlineSidebarState,
+    ChromeState, EditorMode, OUTLINE_SIDEBAR_SLOT, OutlineInteraction, OutlineSidebarState,
 };
 
 impl FlowchartEditor {
@@ -122,7 +122,59 @@ impl FlowchartEditor {
         }
         self.reveal_steps(&[step_id.to_owned()]);
         self.sync_inspector_inputs(window, cx);
+        self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    pub(in crate::editor) fn update_outline_row_drag(
+        &mut self,
+        screen_pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        const DRAG_THRESHOLD_PX: f64 = 4.0;
+        let EditorMode::DraggingOutlineRow {
+            step_id,
+            start_screen_y,
+            target_step,
+            moved,
+        } = &mut self.mode
+        else {
+            return;
+        };
+        if !*moved && (f64::from(screen_pos.y) - *start_screen_y).abs() >= DRAG_THRESHOLD_PX {
+            *moved = true;
+        }
+        if *moved {
+            let next_target = self
+                .slots
+                .get(&OUTLINE_UI_SLOT)
+                .and_then(|ui| ui.hit_swap_target(screen_pos, step_id));
+            if *target_step != next_target {
+                *target_step = next_target;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(in crate::editor) fn outline_swap_steps(
+        &mut self,
+        from_id: &str,
+        to_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from_id == to_id {
+            return;
+        }
+        let a = from_id.to_owned();
+        let b = to_id.to_owned();
+        self.slots.update(
+            &OUTLINE_SIDEBAR_SLOT,
+            OutlineSidebarState::clear_interaction,
+        );
+        self.apply_edit_and_sync(|flow| swap_steps(flow, &a, &b), window, cx);
+        self.outline_select_step(&a, true, window, cx);
+        self.set_status("Swapped steps.", false, cx);
     }
 
     pub(super) fn begin_outline_text_edit(

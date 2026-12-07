@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use flow_core::{
     End, GridSlot, StepKind, add_line, expand_step_lane_span, move_step_to_lane, new_flow,
-    place_step, project_flow_outline, sample_flow, set_label,
+    place_step, project_flow_outline, sample_flow, set_label, swap_steps,
 };
 
 use crate::check;
@@ -14,6 +14,7 @@ pub(crate) fn verify_outline_and_lane_moves() -> Result<(), String> {
     verify_sample_flow_outline()?;
     verify_diamond_merge_and_disconnected()?;
     verify_move_step_to_lane()?;
+    verify_swap_steps()?;
     Ok(())
 }
 
@@ -243,5 +244,74 @@ fn verify_move_step_to_lane() -> Result<(), String> {
         "multi-lane step did not collapse cleanly to target lane",
     )?;
 
+    Ok(())
+}
+
+fn verify_swap_steps() -> Result<(), String> {
+    let flow = sample_flow();
+    let prep = flow
+        .steps
+        .iter()
+        .find(|s| s.text == "Prepare request")
+        .ok_or_else(|| "missing Prepare request".to_owned())?;
+    let rev = flow
+        .steps
+        .iter()
+        .find(|s| s.text == "Review request")
+        .ok_or_else(|| "missing Review request".to_owned())?;
+    let prep_lane = prep.lane.clone();
+    let rev_lane = rev.lane.clone();
+    let prep_col = prep.col;
+    let rev_col = rev.col;
+
+    let swapped = swap_steps(&flow, &prep.id, &rev.id);
+    swapped.check_invariants()?;
+
+    // Roles (swimlanes) stay with each step while columns and execution order swap.
+    let prep_after = swapped
+        .steps
+        .iter()
+        .find(|s| s.id == prep.id)
+        .ok_or_else(|| "missing prep after swap".to_owned())?;
+    let rev_after = swapped
+        .steps
+        .iter()
+        .find(|s| s.id == rev.id)
+        .ok_or_else(|| "missing rev after swap".to_owned())?;
+    check(
+        prep_after.lane == prep_lane && prep_after.col == rev_col,
+        "Prepare request should keep its lane and move to Review request's column",
+    )?;
+    check(
+        rev_after.lane == rev_lane && rev_after.col == prep_col,
+        "Review request should keep its lane and move to Prepare request's column",
+    )?;
+    check(
+        rev_after.number == "1" && prep_after.number == "2",
+        format!(
+            "numbered steps should swap numbers, got rev={}, prep={}",
+            rev_after.number, prep_after.number
+        ),
+    )?;
+
+    let outline = project_flow_outline(&swapped);
+    let titles: Vec<&str> = outline
+        .steps
+        .iter()
+        .filter_map(|r| swapped.steps.iter().find(|s| s.id == r.step_id))
+        .map(|s| s.text.as_str())
+        .collect();
+    check(
+        titles
+            == vec![
+                "Start",
+                "Review request",
+                "Prepare request",
+                "Complete?",
+                "Approve request",
+                "End",
+            ],
+        format!("unexpected swapped outline order: {titles:?}"),
+    )?;
     Ok(())
 }

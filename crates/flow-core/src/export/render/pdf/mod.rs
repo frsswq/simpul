@@ -405,10 +405,10 @@ fn render_connectors(canvas: &mut PdfCanvas, flow: &Flow, layout: &ComputedLayou
             let font = PdfFont::from_family(line.effective_font(), line.effective_bold());
             let font_size = line.effective_font_size();
             let lines = wrap_connector_label(label, font_size, line.effective_bold());
-            let line_h = font_size * 1.2;
+            let line_h = font_size * 1.15;
             let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-            let est_w = (widest as f64 * font_size * 0.56).max(20.0) + 8.0;
-            let est_h = lines.len().max(1) as f64 * line_h + 4.0;
+            let est_w = (widest as f64 * font_size * 0.48 + 4.0).max(12.0);
+            let est_h = lines.len().max(1) as f64 * line_h + 2.0;
             let Some(pt) = line_label_center(points, est_w, est_h) else {
                 continue;
             };

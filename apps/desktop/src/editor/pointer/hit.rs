@@ -140,6 +140,13 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             (true, Some(_)) => Some(CursorStyle::ClosedHand),
             (true, None) => Some(CursorStyle::OperationNotAllowed),
         },
+        EditorMode::DraggingOutlineRow {
+            moved, target_step, ..
+        } => match (moved, target_step) {
+            (false, _) => None,
+            (true, Some(_)) => Some(CursorStyle::ClosedHand),
+            (true, None) => Some(CursorStyle::OperationNotAllowed),
+        },
         EditorMode::ResizingRowGap { .. } | EditorMode::ResizingStepSpan { .. } => {
             Some(CursorStyle::ResizeUpDown)
         }

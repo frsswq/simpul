@@ -5,8 +5,9 @@ use flow_core::{
     toggle_step_number, update_step_kind, update_steps_kind,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb, svg,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
+    svg,
 };
 use gpui_component::input::Input;
 use gpui_component::tooltip::Tooltip;
@@ -129,6 +130,13 @@ impl FlowchartEditor {
                         .items_center()
                         .font_features(font_features_tabular())
                         .tooltip(|window, cx| Tooltip::new("Shape Number").build(window, cx))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                this.sync_inspector_inputs(window, cx);
+                                this.focus_handle.focus(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
                         .child(
                             Input::new(&self.step_number_input)
                                 .appearance(false)

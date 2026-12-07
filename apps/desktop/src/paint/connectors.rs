@@ -4,8 +4,8 @@ use flow_core::{
     ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, line_label_center, wrap_connector_label,
 };
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,
-    fill, point, px, quad, size,
+    App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight,
+    PathBuilder, Pixels, SharedString, TextAlign, TextRun, Window, fill, point, px, quad, size,
 };
 
 use super::{color_accent, color_ink, color_paper, paint_wrapped_text, to_screen};
@@ -140,17 +140,53 @@ pub(super) fn paint_connector_label(
     if label.is_empty() || points.len() < 2 {
         return;
     }
-    let font_size = (label_font_size * camera.zoom).max(7.0) as f32;
+    let font_size = (label_font_size * camera.zoom).max(6.5) as f32;
+    let zoom = camera.zoom.max(1e-6);
+    let zoom_f32 = zoom as f32;
     // Same wrapping as the SVG/PDF exports, so a long label never runs across the lane.
     let lines = wrap_connector_label(label, label_font_size, label_bold);
-    let label = lines.join("\n");
-    let label = label.as_str();
     let line_count = lines.len().max(1);
-    let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    let pill_w = px((max_chars as f32 * font_size * 0.60 + 14.0).max(22.0));
-    let pill_h = px(line_count as f32 * font_size * 1.24 + 4.0);
+    let weight = if label_bold {
+        FontWeight::BOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let font = Font {
+        family: SharedString::from(label_font.to_owned()),
+        features: FontFeatures::default(),
+        fallbacks: None,
+        weight,
+        style: FontStyle::Normal,
+    };
+    let measured_w: f32 = lines
+        .iter()
+        .map(|line| {
+            let run = TextRun {
+                len: line.len(),
+                font: font.clone(),
+                color: color_ink(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(
+                        SharedString::from(line.clone()),
+                        px(font_size),
+                        &[run],
+                        None,
+                    )
+                    .width,
+            )
+        })
+        .fold(0.0_f32, f32::max);
+    let pad_x = (2.5 * zoom_f32).clamp(1.5, 4.0);
+    let pad_y = (1.0 * zoom_f32).clamp(0.5, 1.5);
+    let pill_w = px((measured_w + pad_x * 2.0).max(10.0));
+    let pill_h = px(line_count as f32 * font_size * 1.12 + pad_y * 2.0);
     // Wrapped labels grow away from the source shape (same rule as the exports, world units).
-    let zoom = camera.zoom.max(1e-6);
     let Some(anchor) = line_label_center(
         points,
         f64::from(f32::from(pill_w)) / zoom,
@@ -163,15 +199,16 @@ pub(super) fn paint_connector_label(
         point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
         size(pill_w, pill_h),
     );
-    let weight = if label_bold {
-        FontWeight::BOLD
-    } else {
-        FontWeight::NORMAL
-    };
+    let text_w = pill_w + px(4.0);
+    let text_bounds = Bounds::new(
+        point(sp.x - text_w * 0.5, sp.y - pill_h * 0.5),
+        size(text_w, pill_h),
+    );
+    let joined = lines.join("\n");
     window.paint_quad(fill(pill, color_paper()));
     paint_wrapped_text(
-        pill,
-        label,
+        text_bounds,
+        &joined,
         label_font,
         font_size,
         weight,

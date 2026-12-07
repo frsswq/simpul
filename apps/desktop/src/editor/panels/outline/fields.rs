@@ -1,5 +1,5 @@
-//! `Next` outgoing connector chips (with loop badges, jump, label editor, add/remove)
-//! and `Documents` inline editor / style toggle for outline sidebar rows.
+//! Compact inline `Next` connector chips (with loop badges, jump, label editor, add/remove)
+//! and `Documents` chips/editors for the 2-line outline sidebar rows.
 
 use flow_core::{DocumentStyle, Flow, OutlineNext, OutlineRow, Step, shows_number};
 use gpui::{
@@ -32,8 +32,8 @@ fn format_target_ref(flow: &Flow, step_id: &str) -> String {
         let trimmed = single_line.trim();
         if trimmed.is_empty() {
             kind_one_word(step.kind).to_owned()
-        } else if trimmed.chars().count() > 16 {
-            let short: String = trimmed.chars().take(15).collect();
+        } else if trimmed.chars().count() > 14 {
+            let short: String = trimmed.chars().take(13).collect();
             format!("{short}...")
         } else {
             trimmed.to_owned()
@@ -59,45 +59,31 @@ fn format_step_option(step: &Step) -> String {
     }
 }
 
-pub(super) fn render_next_field(
+pub(super) fn render_next_chips(
     flow: &Flow,
     row: &OutlineRow,
     interaction: &OutlineInteraction,
-    input_entity: Option<&gpui::Entity<InputState>>,
     cx: &mut Context<FlowchartEditor>,
-) -> AnyElement {
+) -> Vec<AnyElement> {
     let step_id = row.step_id.clone();
     let adding_conn = matches!(
         interaction,
         OutlineInteraction::AddingConnection { from_step_id } if from_step_id == &step_id
     );
-    let editing_line_id = match interaction {
-        OutlineInteraction::EditingBranchLabel { line_id }
-            if row.next.iter().any(|n| n.line_id == *line_id) =>
-        {
-            Some(line_id.clone())
-        }
-        _ => None,
-    };
-
-    let mut chips = h_flex()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(px(SPACE_1));
-    for edge in &row.next {
-        chips = chips.child(render_next_chip(flow, edge, cx));
-    }
+    let mut out: Vec<AnyElement> = row
+        .next
+        .iter()
+        .map(|edge| render_next_chip(flow, edge, cx).into_any_element())
+        .collect();
 
     let sid_add = step_id.clone();
-    chips = chips.child(
+    out.push(
         h_flex()
             .id(ElementId::Name(SharedString::from(format!(
                 "outline-conn-add-{step_id}"
             ))))
-            .h(px(20.0))
-            .px(px(5.0))
-            .gap(px(2.0))
+            .h(px(18.0))
+            .px(px(4.0))
             .rounded(px(RADIUS_XS))
             .border_1()
             .border_color(rgb(if adding_conn {
@@ -109,7 +95,7 @@ pub(super) fn render_next_field(
             .hover(move |s| s.bg(rgb(if adding_conn { ACCENT } else { HOVER })))
             .cursor_pointer()
             .items_center()
-            .tooltip(|window, cx| Tooltip::new("Connect to another step").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new("Next: connect to another step").build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_outline_picker(
@@ -119,12 +105,24 @@ pub(super) fn render_next_field(
                     cx,
                 );
             }))
-            .child(svg_icon(ICON_PLUS, 10.0, MUTED_FOREGROUND)),
+            .child(svg_icon(ICON_PLUS, 9.5, MUTED_FOREGROUND))
+            .into_any_element(),
     );
+    out
+}
 
-    let mut col = v_flex().w_full().gap(px(SPACE_1)).child(chips);
-
-    if let Some(ref lid) = editing_line_id {
+pub(super) fn render_next_inline_panels(
+    flow: &Flow,
+    row: &OutlineRow,
+    interaction: &OutlineInteraction,
+    input_entity: Option<&gpui::Entity<InputState>>,
+    cx: &mut Context<FlowchartEditor>,
+) -> Option<AnyElement> {
+    let step_id = row.step_id.clone();
+    if let OutlineInteraction::EditingBranchLabel { line_id } = interaction
+        && row.next.iter().any(|n| n.line_id == *line_id)
+    {
+        let lid = line_id.clone();
         let mut label_editor = v_flex()
             .w_full()
             .p(px(SPACE_1))
@@ -133,14 +131,10 @@ pub(super) fn render_next_field(
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(CARD));
-
         let presets = [("Yes", Some("Yes")), ("No", Some("No")), ("None", None)];
-        let preset_row =
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap(px(SPACE_1))
-                .children(presets.into_iter().map(|(title, val)| {
+        label_editor =
+            label_editor.child(h_flex().w_full().items_center().gap(px(SPACE_1)).children(
+                presets.into_iter().map(|(title, val)| {
                     let line_id_btn = lid.clone();
                     div()
                         .id(ElementId::Name(SharedString::from(format!(
@@ -161,8 +155,8 @@ pub(super) fn render_next_field(
                             this.outline_set_branch_label_preset(&line_id_btn, val, window, cx);
                         }))
                         .child(title)
-                }));
-        label_editor = label_editor.child(preset_row);
+                }),
+            ));
         if let Some(input) = input_entity {
             label_editor = label_editor.child(wrap_outline_input(
                 format!("outline-lbl-in-{lid}"),
@@ -171,10 +165,12 @@ pub(super) fn render_next_field(
                 cx,
             ));
         }
-        col = col.child(label_editor);
+        return Some(label_editor.into_any_element());
     }
 
-    if adding_conn {
+    if let OutlineInteraction::AddingConnection { from_step_id } = interaction
+        && from_step_id == &step_id
+    {
         let existing_targets: Vec<&str> = row.next.iter().map(|n| n.to_step_id.as_str()).collect();
         let candidates: Vec<&Step> = flow
             .steps
@@ -228,10 +224,10 @@ pub(super) fn render_next_field(
                 );
             }
         }
-        col = col.child(picker);
+        return Some(picker.into_any_element());
     }
 
-    col.into_any_element()
+    None
 }
 
 fn render_next_chip(
@@ -250,6 +246,7 @@ fn render_next_chip(
         Some(lbl) => format!("{lbl} -> {target_ref}"),
         None => format!("-> {target_ref}"),
     };
+    let tip = format!("Next: {text} (click to jump)");
     let target_jump = edge.to_step_id.clone();
     let line_edit = edge.line_id.clone();
     let line_del = edge.line_id.clone();
@@ -261,10 +258,10 @@ fn render_next_chip(
             edge.line_id
         ))))
         .max_w_full()
-        .h(px(20.0))
+        .h(px(18.0))
         .pl(px(5.0))
-        .pr(px(3.0))
-        .gap(px(3.0))
+        .pr(px(2.0))
+        .gap(px(2.0))
         .rounded(px(RADIUS_XS))
         .border_1()
         .border_color(rgb(BORDER_SUBTLE))
@@ -282,10 +279,10 @@ fn render_next_chip(
                 .text_ellipsis()
                 .cursor_pointer()
                 .hover(|s| s.text_color(rgb(ACCENT_FOREGROUND)))
-                .text_size(px(TYPE_RIBBON_ITEM.size))
+                .text_size(px(TYPE_CAPTION.size))
                 .font_features(font_features_tabular())
                 .text_color(rgb(FOREGROUND))
-                .tooltip(|window, cx| Tooltip::new("Jump to target step").build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.outline_select_step(&target_jump, true, window, cx);
@@ -301,7 +298,7 @@ fn render_next_chip(
                 .bg(rgb(CARD))
                 .border_1()
                 .border_color(rgb(BORDER))
-                .text_size(px(9.5))
+                .text_size(px(9.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(LANE_INSERT))
                 .child("Loop"),
@@ -314,8 +311,8 @@ fn render_next_chip(
                 "outline-edge-edit-{}",
                 edge.line_id
             ))))
-            .w(px(14.0))
-            .h(px(14.0))
+            .w(px(13.0))
+            .h(px(13.0))
             .rounded(px(2.0))
             .flex()
             .items_center()
@@ -334,7 +331,7 @@ fn render_next_chip(
                     cx,
                 );
             }))
-            .child(svg_icon(ICON_EDIT, 9.5, MUTED_FOREGROUND)),
+            .child(svg_icon(ICON_EDIT, 9.0, MUTED_FOREGROUND)),
     )
     .child(
         div()
@@ -342,8 +339,8 @@ fn render_next_chip(
                 "outline-edge-del-{}",
                 edge.line_id
             ))))
-            .w(px(14.0))
-            .h(px(14.0))
+            .w(px(13.0))
+            .h(px(13.0))
             .rounded(px(2.0))
             .flex()
             .items_center()
@@ -355,30 +352,12 @@ fn render_next_chip(
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.outline_remove_line(&line_del, window, cx);
             }))
-            .child(svg_icon(ICON_CLOSE, 9.0, MUTED_FOREGROUND)),
+            .child(svg_icon(ICON_CLOSE, 8.5, MUTED_FOREGROUND)),
     )
 }
 
-pub(super) fn render_documents_field(
-    step: &Step,
-    interaction: &OutlineInteraction,
-    input_entity: Option<&gpui::Entity<InputState>>,
-    cx: &mut Context<FlowchartEditor>,
-) -> AnyElement {
+pub(super) fn render_documents_chip(step: &Step, cx: &mut Context<FlowchartEditor>) -> AnyElement {
     let step_id = step.id.clone();
-    let editing = matches!(
-        interaction,
-        OutlineInteraction::EditingDocument { step_id: id } if id == &step_id
-    );
-    if editing && let Some(input) = input_entity {
-        return wrap_outline_input(
-            format!("outline-doc-in-{step_id}"),
-            None,
-            Input::new(input).small(),
-            cx,
-        );
-    }
-
     if let Some(ref doc_text) = step.document {
         let sid_edit = step_id.clone();
         let init_doc = doc_text.clone();
@@ -386,32 +365,36 @@ pub(super) fn render_documents_field(
         let cur_style = step.document_style;
         let sid_del = step_id.clone();
         let display = doc_text.replace('\n', " ");
+        let doc_tip = format!("Documents: {display} (click to edit)");
         let style_badge = match cur_style {
-            DocumentStyle::Single => "Single",
+            DocumentStyle::Single => "1",
             DocumentStyle::Multiple => "Multi",
         };
         return h_flex()
-            .w_full()
+            .id(ElementId::Name(SharedString::from(format!(
+                "outline-doc-chip-{step_id}"
+            ))))
+            .max_w(px(180.0))
+            .h(px(18.0))
+            .pl(px(5.0))
+            .pr(px(2.0))
+            .gap(px(3.0))
+            .rounded(px(RADIUS_XS))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .bg(rgb(BACKGROUND))
             .items_center()
-            .gap(px(SPACE_1))
             .child(
                 h_flex()
                     .id(ElementId::Name(SharedString::from(format!(
                         "outline-doc-edit-{step_id}"
                     ))))
-                    .flex_1()
                     .min_w(px(0.0))
-                    .h(px(20.0))
-                    .px(px(5.0))
-                    .gap(px(SPACE_1))
-                    .rounded(px(RADIUS_XS))
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BACKGROUND))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .gap(px(3.0))
                     .cursor_pointer()
                     .items_center()
-                    .tooltip(|window, cx| Tooltip::new("Click to edit document").build(window, cx))
+                    .hover(|s| s.text_color(rgb(ACCENT_FOREGROUND)))
+                    .tooltip(move |window, cx| Tooltip::new(doc_tip.clone()).build(window, cx))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.begin_outline_text_edit(
@@ -423,15 +406,14 @@ pub(super) fn render_documents_field(
                             cx,
                         );
                     }))
-                    .child(svg_icon(ICON_DOCUMENT, 11.0, MUTED_FOREGROUND))
+                    .child(svg_icon(ICON_DOCUMENT, 10.0, MUTED_FOREGROUND))
                     .child(
                         div()
-                            .flex_1()
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(TYPE_RIBBON_ITEM.size))
+                            .text_size(px(TYPE_CAPTION.size))
                             .text_color(rgb(FOREGROUND))
                             .child(display),
                     ),
@@ -441,17 +423,14 @@ pub(super) fn render_documents_field(
                     .id(ElementId::Name(SharedString::from(format!(
                         "outline-doc-style-{step_id}"
                     ))))
-                    .h(px(20.0))
-                    .px(px(4.0))
-                    .rounded(px(RADIUS_XS))
+                    .px(px(3.0))
+                    .rounded(px(2.0))
+                    .bg(rgb(CARD))
                     .border_1()
                     .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(SIDEBAR))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .text_size(px(TYPE_CAPTION.size))
+                    .text_size(px(9.0))
                     .text_color(rgb(MUTED_FOREGROUND))
                     .tooltip(|window, cx| {
                         Tooltip::new("Toggle Single / Multiple document stack").build(window, cx)
@@ -467,9 +446,9 @@ pub(super) fn render_documents_field(
                     .id(ElementId::Name(SharedString::from(format!(
                         "outline-doc-del-{step_id}"
                     ))))
-                    .w(px(18.0))
-                    .h(px(18.0))
-                    .rounded(px(RADIUS_XS))
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .rounded(px(2.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -480,48 +459,62 @@ pub(super) fn render_documents_field(
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.outline_remove_document(&sid_del, window, cx);
                     }))
-                    .child(svg_icon(ICON_CLOSE, 9.5, MUTED_FOREGROUND)),
+                    .child(svg_icon(ICON_CLOSE, 8.5, MUTED_FOREGROUND)),
             )
             .into_any_element();
     }
 
     let sid_add = step_id.clone();
     h_flex()
-        .w_full()
+        .id(ElementId::Name(SharedString::from(format!(
+            "outline-doc-add-{step_id}"
+        ))))
+        .h(px(18.0))
+        .px(px(4.0))
+        .gap(px(2.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .bg(rgb(SIDEBAR))
+        .hover(|s| s.bg(rgb(HOVER)))
+        .cursor_pointer()
         .items_center()
-        .child(
-            h_flex()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "outline-doc-add-{step_id}"
-                ))))
-                .h(px(20.0))
-                .px(px(6.0))
-                .gap(px(3.0))
-                .rounded(px(RADIUS_XS))
-                .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .bg(rgb(SIDEBAR))
-                .hover(|s| s.bg(rgb(HOVER)))
-                .cursor_pointer()
-                .items_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.begin_outline_text_edit(
-                        OutlineInteraction::EditingDocument {
-                            step_id: sid_add.clone(),
-                        },
-                        String::new(),
-                        window,
-                        cx,
-                    );
-                }))
-                .child(svg_icon(ICON_PLUS, 10.0, MUTED_FOREGROUND))
-                .child(
-                    div()
-                        .text_size(px(TYPE_CAPTION.size))
-                        .text_color(rgb(MUTED_FOREGROUND))
-                        .child("Add"),
-                ),
-        )
+        .tooltip(|window, cx| Tooltip::new("Add Document").build(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.begin_outline_text_edit(
+                OutlineInteraction::EditingDocument {
+                    step_id: sid_add.clone(),
+                },
+                String::new(),
+                window,
+                cx,
+            );
+        }))
+        .child(svg_icon(ICON_PLUS, 8.5, MUTED_FOREGROUND))
+        .child(svg_icon(ICON_DOCUMENT, 10.0, MUTED_FOREGROUND))
         .into_any_element()
+}
+
+pub(super) fn render_documents_inline_editor(
+    step: &Step,
+    interaction: &OutlineInteraction,
+    input_entity: Option<&gpui::Entity<InputState>>,
+    cx: &mut Context<FlowchartEditor>,
+) -> Option<AnyElement> {
+    let step_id = step.id.clone();
+    let editing = matches!(
+        interaction,
+        OutlineInteraction::EditingDocument { step_id: id } if id == &step_id
+    );
+    if !editing {
+        return None;
+    }
+    let input = input_entity?;
+    Some(wrap_outline_input(
+        format!("outline-doc-in-{step_id}"),
+        None,
+        Input::new(input).small(),
+        cx,
+    ))
 }

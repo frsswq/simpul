@@ -33,7 +33,48 @@ pub(in crate::editor) struct OutlineUiWidgets {
     pub input: gpui::Entity<InputState>,
     pub scroll: ScrollHandle,
     pub shown_step: RefCell<Option<String>>,
+    /// Maps each rendered child index in `outline-list-scroll` to its `step_id` (`None` for section headers).
+    pub row_items: RefCell<Vec<Option<String>>>,
     _subscription: Subscription,
+}
+
+impl OutlineUiWidgets {
+    /// Resolve the outline row `step_id` under `screen_pos` during a vertical drag-to-swap,
+    /// returning `None` when outside the list bounds or over `exclude_step_id`.
+    pub(super) fn hit_swap_target(
+        &self,
+        screen_pos: gpui::Point<gpui::Pixels>,
+        exclude_step_id: &str,
+    ) -> Option<String> {
+        let bounds = self.scroll.bounds();
+        let left = f64::from(bounds.left());
+        let right = f64::from(bounds.right());
+        let top = f64::from(bounds.top());
+        let bottom = f64::from(bounds.bottom());
+        if right - left <= 1.0 || bottom - top <= 1.0 {
+            return None;
+        }
+        let sx = f64::from(screen_pos.x);
+        let sy = f64::from(screen_pos.y);
+        if sx < left - 16.0 || sx > right + 16.0 || sy < top - 8.0 || sy > bottom + 8.0 {
+            return None;
+        }
+        let content_y = sy - f64::from(self.scroll.offset().y);
+        let items = self.row_items.borrow();
+        for (idx, entry) in items.iter().enumerate() {
+            let Some(step_id) = entry.as_deref() else {
+                continue;
+            };
+            if let Some(item_bounds) = self.scroll.bounds_for_item(idx) {
+                let iy0 = f64::from(item_bounds.top());
+                let iy1 = f64::from(item_bounds.bottom());
+                if content_y >= iy0 && content_y <= iy1 {
+                    return (step_id != exclude_step_id).then(|| step_id.to_owned());
+                }
+            }
+        }
+        None
+    }
 }
 
 pub(in crate::editor) static OUTLINE_UI_SLOT: Slot<OutlineUiWidgets> = Slot::new();
@@ -67,6 +108,7 @@ impl FlowchartEditor {
                 input,
                 scroll: ScrollHandle::new(),
                 shown_step: RefCell::new(None),
+                row_items: RefCell::new(Vec::new()),
                 _subscription: subscription,
             },
         );
@@ -97,9 +139,7 @@ impl FlowchartEditor {
             .flex_1()
             .w_full()
             .min_h(px(0.0))
-            .overflow_y_scroll()
-            .p(px(SPACE_2))
-            .gap(px(SPACE_1_5));
+            .overflow_y_scroll();
 
         if let Some(ui) = self.slots.get(&OUTLINE_UI_SLOT) {
             if let Some(ref sel_id) = active_step_id {
@@ -127,6 +167,7 @@ impl FlowchartEditor {
             list = list.track_scroll(&ui.scroll);
         }
 
+        let mut rendered_items: Vec<Option<String>> = Vec::new();
         if total_steps == 0 {
             list = list.child(
                 v_flex()
@@ -152,17 +193,21 @@ impl FlowchartEditor {
         } else {
             for row_data in &outline.steps {
                 if let Some(card) = self.render_outline_row(row_data, &interaction, false, cx) {
+                    rendered_items.push(Some(row_data.step_id.clone()));
                     list = list.child(card);
                 }
             }
 
             if !outline.disconnected.is_empty() {
+                rendered_items.push(None);
                 list = list.child(
                     h_flex()
                         .w_full()
-                        .pt(px(SPACE_2))
-                        .pb(px(SPACE_1))
-                        .px(px(SPACE_1))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_1))
+                        .bg(rgb(BACKGROUND))
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SUBTLE))
                         .items_center()
                         .gap(px(SPACE_1_5))
                         .child(
@@ -174,15 +219,18 @@ impl FlowchartEditor {
                                     "DISCONNECTED ({})",
                                     outline.disconnected.len()
                                 ))),
-                        )
-                        .child(div().flex_1().h(px(1.0)).bg(rgb(BORDER_SUBTLE))),
+                        ),
                 );
                 for row_data in &outline.disconnected {
                     if let Some(card) = self.render_outline_row(row_data, &interaction, true, cx) {
+                        rendered_items.push(Some(row_data.step_id.clone()));
                         list = list.child(card);
                     }
                 }
             }
+        }
+        if let Some(ui) = self.slots.get(&OUTLINE_UI_SLOT) {
+            *ui.row_items.borrow_mut() = rendered_items;
         }
 
         let header = h_flex()
