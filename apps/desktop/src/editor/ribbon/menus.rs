@@ -196,6 +196,8 @@ impl FlowchartEditor {
                 .id("ribbon-menu-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -734,6 +736,8 @@ fn popover_shell(id: &'static str, width: f32) -> gpui::Stateful<gpui::Div> {
         .rounded(px(RADIUS_MD))
         .shadow(shadow_popover())
         .gap(px(SPACE_0_5))
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })

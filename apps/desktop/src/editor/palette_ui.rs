@@ -218,6 +218,8 @@ impl FlowchartEditor {
             .border_color(rgb(BORDER))
             .rounded(px(RADIUS_MD))
             .shadow(shadow_popover())
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(Self::handle_palette_key_down))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
@@ -251,6 +253,8 @@ impl FlowchartEditor {
                 .id("command-palette-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .bg(rgba(OVERLAY_BACKDROP))
                 .flex()
                 .justify_center()

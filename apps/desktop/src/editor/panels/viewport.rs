@@ -445,6 +445,8 @@ impl FlowchartEditor {
                             .border_color(rgb(DESTRUCTIVE))
                             .rounded(px(RADIUS_SM))
                             .shadow(shadow_popover())
+                            .occlude()
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
@@ -507,6 +509,8 @@ impl FlowchartEditor {
                         .border_2()
                         .border_color(rgb(RING))
                         .shadow(shadow_popover())
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -553,6 +557,8 @@ impl FlowchartEditor {
                         .h(px(max_h + frame_out * 2.0))
                         .flex()
                         .items_center()
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         });

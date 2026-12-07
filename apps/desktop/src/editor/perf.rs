@@ -228,6 +228,8 @@ impl FlowchartEditor {
             v_flex()
                 .id("perf-hud-overlay")
                 .absolute()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .left(px(58.0))
                 .bottom(px(STATUS_BAR_HEIGHT + 38.0))
                 .px(px(SPACE_2_5))
