@@ -468,27 +468,32 @@ fn verify_external_drawio_cross_lane_import() -> Result<(), String> {
     Ok(())
 }
 
-/// If `data/reference/` is present locally, import real reference SOP `.drawio` files containing
-/// cross-lane shapes and verify invariants + lossless `.vsdx`/`.drawio` round-trip.
+/// Local, gitignored corpus of real reference `.drawio` files.
+const REFERENCE_CORPUS_DIR: &str = "data/reference";
+
+/// If `data/reference/` is present locally, import every reference `.drawio` file, verify
+/// invariants, and verify that `.vsdx` round-trip keeps every imported cross-lane shape.
+/// The corpus must contain at least one file with cross-lane shapes.
 fn verify_reference_corpus_cross_lane_import() -> Result<(), String> {
-    let candidates = [
-        "data/reference/sample-cross-lane-a.drawio",
-        "data/reference/sample-cross-lane-b.drawio",
-    ];
-    for rel in candidates {
-        let path = Path::new(rel);
-        if !path.is_file() {
-            continue;
-        }
+    let root = Path::new(REFERENCE_CORPUS_DIR);
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let mut paths = Vec::new();
+    collect_drawio_files(root, &mut paths)?;
+    paths.sort();
+    let mut files_with_multi_lane = 0usize;
+    for path in &paths {
+        let rel = path.display();
         let bytes = fs::read(path).map_err(|e| format!("read {rel}: {e}"))?;
         let flow = load_flow_bytes(&bytes).map_err(|e| format!("load {rel}: {e}"))?;
         flow.check_invariants()
             .map_err(|e| format!("invariants on {rel}: {e}"))?;
         let multi_count = flow.steps.iter().filter(|s| s.is_multi_lane()).count();
-        check(
-            multi_count > 0,
-            format!("{rel}: expected >= 1 imported multi-lane step, got 0"),
-        )?;
+        if multi_count == 0 {
+            continue;
+        }
+        files_with_multi_lane += 1;
         let vsdx = write_vsdx(&flow).map_err(|e| format!("write_vsdx({rel}): {e}"))?;
         let rt = read_vsdx(&vsdx).map_err(|e| format!("read_vsdx({rel}): {e}"))?;
         rt.check_invariants()?;
@@ -497,6 +502,28 @@ fn verify_reference_corpus_cross_lane_import() -> Result<(), String> {
             rt_multi == multi_count,
             format!("{rel}: vsdx round-trip preserved {rt_multi}/{multi_count} multi-lane steps"),
         )?;
+    }
+    check(
+        paths.is_empty() || files_with_multi_lane > 0,
+        format!(
+            "{REFERENCE_CORPUS_DIR}: expected >= 1 file with imported multi-lane steps among {} files",
+            paths.len()
+        ),
+    )
+}
+
+/// Recursively collect `.drawio` files below `dir`.
+fn collect_drawio_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("read_dir {}: {e}", dir.display()))?
+            .path();
+        if path.is_dir() {
+            collect_drawio_files(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "drawio") {
+            out.push(path);
+        }
     }
     Ok(())
 }
