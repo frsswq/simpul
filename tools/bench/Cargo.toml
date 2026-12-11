@@ -2,6 +2,7 @@
 name = "simpul-bench"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 description = "Deterministic benchmark and allocation-counting CLI for flow-core workloads."
 

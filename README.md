@@ -4,6 +4,8 @@
 
 # Simpul
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
 It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, `.svg`, and `.png` with matching layout and styles.
 
@@ -145,3 +147,8 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 ## Planned Follow-Ups
 
 - Additional templates beyond the SOP swimlane template and exposure of the header `version` field in the top header.
+
+## License
+
+Simpul is licensed under the [MIT License](LICENSE).
+The bundled Inter fonts in `apps/desktop/assets/fonts/` are licensed under the SIL Open Font License 1.1 (see [`LICENSE.txt`](apps/desktop/assets/fonts/LICENSE.txt)).

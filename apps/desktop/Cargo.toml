@@ -2,6 +2,7 @@
 name = "simpul-desktop"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 description = "Simpul - native desktop swimlane flowchart editor built with GPUI and gpui-component."
 

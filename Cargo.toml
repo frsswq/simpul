@@ -11,6 +11,7 @@ members = [
 [workspace.package]
 version = "0.6.0"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 # Internal workspace crates.
