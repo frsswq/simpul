@@ -9,8 +9,6 @@ Do the steps below one time for each new version.
 ## Download
 
 1. Open the [Releases page](https://github.com/frsswq/simpul/releases) of the `frsswq/simpul` repository.
-   The repository is private.
-   If you get a "404" page, ask the repository owner for access.
 2. Open the latest release.
 3. Download the file for your computer:
 
