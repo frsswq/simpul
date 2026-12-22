@@ -1,100 +1,71 @@
-<p align="left">
-  <img src="apps/desktop/assets/icons/simpul.svg" width="56" height="56" alt="Simpul app icon" />
+<p align="center">
+  <img src="apps/desktop/assets/icons/simpul.svg" width="88" height="88" alt="" />
+</p>
+<h1 align="center">Simpul</h1>
+<p align="center">A native desktop editor for swimlane flowcharts.</p>
+<p align="center">
+  <a href="https://github.com/frsswq/simpul/actions/workflows/verify.yml"><img src="https://github.com/frsswq/simpul/actions/workflows/verify.yml/badge.svg?branch=main" alt="Verify" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-244880?style=flat-square" alt="MIT license" /></a>
+</p>
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#file-formats">File formats</a> ·
+  <a href="#keyboard-shortcuts">Keyboard shortcuts</a> ·
+  <a href="#development">Development</a>
 </p>
 
-# Simpul
+![Simpul showing the Request Review flowchart across the Requester, Reviewer, and Approver lanes](.github/assets/simpul-editor.png)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+Give each team a lane and connect the steps that pass work from one team to the next.
+Move a step to another lane and the connectors follow it.
+Keep the chart editable in Visio or draw.io, or export a PDF for review.
 
-Simpul is a native desktop swimlane flowchart editor written in Rust with GPUI (`gpui-pre`, `gpui-pre-platform`, and `gpui-component`).
-It provides Visio-style direct manipulation and exports to `.vsdx`, `.drawio`, `.pdf`, `.svg`, and `.png` with matching layout and styles.
+## Get started
 
-## Architecture
-
-The Cargo workspace contains three crates:
-
-- `crates/flow-core`: Pure Rust domain crate with zero UI dependencies.
-  It defines the flowchart and multi-sheet workbook data model (`Workbook`, `Sheet`, `Flow`, `Lane`, `Step`, `StepKind`, `Line`, `End`, `Side`, `Point`, `Rect`, `Template`, `FlowLogo`), layout frame calculations, per-column and per-row spacing overrides, orthogonal connector routing, line crossing jump arcs (`hops`), flow-order auto-numbering, undo/redo history, multi-page `.drawio` XML import/export, vector `.svg` / `.png` / multi-page `.pdf` rendering, and multi-page `.vsdx` Visio archive import/export with an embedded clean `starter.vsdx` template.
-- `crates/simpul-kernel`: Zero-dependency shell kernel crate providing explicit state-machine fencing tokens (`Seq`, `Token`), stack-inline effect lists (`Effects`), typed per-window `StateSlots`, and `CommandRegistry`.
-- `apps/desktop` (`simpul-desktop`, binary `simpul`): Native desktop GUI built on GPUI and `gpui-component`, structured as a shared library (`src/lib.rs`) with a thin native entrypoint (`src/main.rs`).
-  It renders the two-row top ribbon, slim left stencil rail, custom `canvas()` viewport with explicit world-to-screen camera, Visio-style bottom sheet tabs, and status bar.
-
-### Rendering and Core Details
-
-- Every step lives at a unique discrete grid slot `(lane, track, col)` with canonical shape sizes (`120x80` for `Process`, `Decision`, `Subprocess`; `80x30` for `Start` and `End`).
-- Deterministic layout projection (`layout_flow`) computes all column positions, automatic swimlane heights, document callouts (single or stacked multi-document), and obstacle-avoiding orthogonal connector paths.
-- Connectors are always glued to two valid distinct steps, pick clean orthogonal ports automatically with optional per-end side overrides, and render 8 px semicircular crossing jump arcs (`arc_to`).
-- External freeform `.drawio` and `.vsdx` files automatically quantize onto the strict swimlane-column grid on load.
-- Shapes (`Process`, `Decision`, `Subprocess`, `Start`, `End`, and `Document` overlays) are drawn with GPUI `PathBuilder`.
-- Dashed grey lane dividers use `PathBuilder::dash_array`.
-- Bottom-to-top vertical lane headers render through `Window::paint_svg` with `TransformationMatrix::rotate`.
-- Ribbon numeric edits coalesce within a 1.2 second window into single undo steps.
-- Both `.drawio` and `.vsdx` exporters parse and generate XML structurally with `quick-xml`.
-- Editor interaction, `AutoConnect` hover timers, and async file open use explicit finite state machines (`EditorMode`, `HoverState`, `OpenFileState`, and `SaveFileState`) in `apps/desktop/src/editor/state/`.
-- `docs/statechart.md` shows each state machine as a Mermaid diagram and a transition table.
-  The `simpul-statechart` tool (`tools/statechart`) makes it from the source code, and `./scripts/guardrails.sh` fails when it is stale.
-  Run `cargo run -p simpul-statechart` to update it, or enable the pre-commit hook with `git config core.hooksPath .githooks`.
-- Formal safety invariants (`UniqueOccupiedSlot`, `ValidStepLanes`, `ValidLineEndpoints`, `SelectionExistsInFlow`, `ModeTargetExistsInFlow`, and more) are checked with `everystate` over bounded TLA+ models in `specs/` (see `specs/README.md` and `AGENTS.md`).
-
-## Prerequisites
-
-### Rust Toolchain
-
-Install a current stable Rust toolchain that supports Rust 2024 edition (`rustc 1.85` or newer).
-
-### Linux System Libraries (Ubuntu / Debian)
-
-Install the native development packages required by GPUI on Linux:
+Install the current stable [Rust toolchain](https://rustup.rs/).
+On Linux, also install the [development libraries](#linux-dependencies).
+Then run the built-in **Request Review** example.
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y \
-  pkg-config \
-  libfontconfig1-dev \
-  libfreetype-dev \
-  libxkbcommon-dev \
-  libxkbcommon-x11-dev \
-  libxcb1-dev \
-  libwayland-dev \
-  libvulkan-dev
+git clone https://github.com/frsswq/simpul.git
+cd simpul
+cargo dev-fast -- --sample
 ```
 
-## Build, Run, and Verify
+Follow the **No** branch from **Complete?** back to **Prepare request**.
+Drag **Review request** to the Requester lane to see how the connectors move.
+Use **Undo** to restore the original layout.
 
-Run the desktop editor:
+To start your own chart, choose **New** or drag a Visio or draw.io file into the window.
+If you have a packaged build, follow the [installation guide](docs/install.md) for Windows, macOS, or Linux.
 
-```bash
-cargo run -p simpul-desktop --bin simpul
-```
+## Build a workflow
 
-Or use the fast local iteration alias (skips debug symbols and maximizes parallel codegen):
+- **Add a handoff** - Select a step and press `Shift+Down` to continue in the next lane.
+- **Branch at a decision** - Select a decision and press `Y` or `N` to add a Yes or No branch.
+- **Attach a form** - Drag **Document** onto a step and double-click the callout to name it.
+- **Organize related procedures** - Use the sheet tabs to keep several charts in one workbook.
+  Each sheet has its own undo history.
+- **Print a wide chart** - Split the chart at column boundaries.
+  Matching labels show where the flow continues on the next page.
 
-```bash
-cargo dev-fast
-```
+## File formats
 
-Export and validate the built-in non-confidential sample flowchart to `.drawio`, `.vsdx`, `.png`, and `.pdf`:
+| Format | What you can do |
+| --- | --- |
+| Visio (`.vsdx`) and draw.io (`.drawio`) | Open a diagram or export an editable workbook with all sheets. |
+| PDF (`.pdf`) | Export the entire workbook for review or printing. |
+| SVG (`.svg`) and PNG (`.png`) | Export the active sheet for a document or presentation. |
 
-```bash
-cargo run -p flow-core --example export_sample -- ./out
-```
+Simpul aligns imported shapes to its swimlane grid.
+The layout of a freeform diagram can change, so use **Save As** to keep the original file.
 
-Run the full verification suite (static guardrails, `everystate` formal checks, `cargo fmt --check`, `cargo clippy`, and live `flow-core` export, artifact, routing, hops, and layout checks):
+## Keyboard shortcuts
 
-```bash
-./scripts/guardrails.sh
-```
+Open the command palette with `Ctrl+K` on Windows and Linux or `Cmd+K` on macOS.
 
-Run the same verification suite plus Microsoft Visio COM checks on Windows/WSL (and optionally export rendered Visio PNG images):
-
-```bash
-./scripts/guardrails.sh --visio --visio-out ./out/visio
-```
-
-This repository follows a no-test policy (see `AGENTS.md`).
-Correctness is checked through `everystate` formal models in `specs/`, debug-mode runtime invariant assertions, strict compiler and clippy lints, static guardrails in `scripts/guardrails.sh`, live CLI export and core verification (`verify_core`), and real desktop and Visio COM verification.
-
-## Keyboard Shortcuts and Controls
+<details>
+<summary>All shortcuts and mouse controls</summary>
 
 | Action | Shortcut / Gesture |
 | --- | --- |
@@ -138,15 +109,63 @@ Correctness is checked through `everystate` formal models in `specs/`, debug-mod
 | Quick add or connect (`AutoConnect`) | Hover a step, click a blue arrow or pick from the mini menu (Top and Bottom arrows offer both `Next lane`/`Prev lane` and `Same lane` rows) |
 | Drag stencil onto canvas or arrow | Drag a shape from the left stencil palette onto any cell, column gap/edge, same-lane row strip, or `AutoConnect` arrow |
 
-## Additional Capabilities
+</details>
 
-- Visio-style multi-sheet workbooks keep multiple flowcharts in one `.vsdx`, `.drawio`, or `.pdf` file with per-sheet undo history.
-- Automatic multi-page print splitting divides wide flowcharts at column boundaries (`DEFAULT_MAX_COLS_PER_PAGE = 6`) during vector PDF/SVG export and in the bottom strip, generating paired Off-Page Connectors (`A`, `p. 2` <-> `A`, `p. 1`).
-- Background local autosave persists the active workbook into `DraftStore` for crash recovery and restores the most recent workbook on launch (pass `--sample` to start with the built-in sample).
+## Development
 
-## Planned Follow-Ups
+Simpul uses Rust and GPUI.
+The [desktop app](apps/desktop) handles drawing, input, and file dialogs.
+The [flow core](crates/flow-core) handles layout, routing, undo history, and file formats.
+The [kernel](crates/simpul-kernel) provides shared state and command tools.
 
-- Additional templates beyond the SOP swimlane template and exposure of the header `version` field in the top header.
+### Linux dependencies
+
+Install the native development packages required by GPUI on Linux:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  pkg-config \
+  libfontconfig1-dev \
+  libfreetype-dev \
+  libxkbcommon-dev \
+  libxkbcommon-x11-dev \
+  libxcb1-dev \
+  libwayland-dev \
+  libvulkan-dev
+```
+
+### Run locally
+
+```bash
+cargo run -p simpul-desktop --bin simpul
+```
+
+Simpul saves a local draft in the background and restores it on startup.
+Use `cargo dev-fast` for a faster development build.
+
+### Verification
+
+Export and check the sample files without starting the desktop app.
+
+```bash
+cargo run -p flow-core --example export_sample -- ./out
+```
+
+Run the repository checks for formatting, linting, formal models, and live exports.
+
+```bash
+./scripts/guardrails.sh
+```
+
+To include Microsoft Visio checks on Windows with WSL, run the following command.
+
+```bash
+./scripts/guardrails.sh --visio --visio-out ./out/visio
+```
+
+See the [engineering rules](AGENTS.md), [formal models](specs/README.md), and [editor statecharts](docs/statechart.md).
+Run `cargo run -p simpul-statechart` to update the statecharts after a change.
 
 ## License
 
