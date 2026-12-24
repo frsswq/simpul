@@ -1,25 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="navy" x1="0" y1="0" x2=".22" y2="1">
-      <stop offset="0" stop-color="#3063B0"/>
-      <stop offset=".55" stop-color="#244880"/>
-      <stop offset="1" stop-color="#172F56"/>
-    </linearGradient>
-    <!-- Leave a gap under the other frame at the lower left crossing. -->
-    <mask id="weave" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
-      <rect width="100" height="100" fill="white"/>
-      <path d="M35 50V69A14 14 0 0 0 49 83" fill="none" stroke="black" stroke-width="13"/>
-    </mask>
-  </defs>
-  <g transform="translate(.64 .64) scale(.6272)">
-    <path fill="url(#navy)"
-          d="M50 0C74 0 84 0 92 8S100 26 100 50S100 84 92 92S74 100 50 100S16 100 8 92S0 74 0 50S0 16 8 8S26 0 50 0Z"/>
-    <g fill="none" stroke-width="8">
-      <rect x="17" y="17" width="48" height="48" rx="14" stroke="white" mask="url(#weave)"/>
-      <rect x="17" y="17" width="48" height="48" rx="14" stroke="#8FC1F4" mask="url(#weave)"
-            transform="rotate(180 50 50)"/>
-    </g>
-    <rect x="-7.071" y="-7.071" width="14.142" height="14.142" rx="2.263"
-          transform="translate(50 50) rotate(45)" fill="white"/>
+  <rect width="64" height="64" rx="14" fill="#2B579A"/>
+  <!-- One connector hops over another. All edges sit on a 4-unit grid, so 16 px and 32 px stay sharp. -->
+  <g id="mark" fill="none" stroke-width="8">
+    <path d="M32 8V20M32 36V56" stroke="#9CCBFF"/>
+    <path d="M8 40H20A12 12 0 0 1 44 40H56" stroke="#FFFFFF"/>
   </g>
 </svg>

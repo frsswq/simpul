@@ -5,7 +5,7 @@
 <p align="center">A native desktop editor for swimlane flowcharts.</p>
 <p align="center">
   <a href="https://github.com/frsswq/simpul/actions/workflows/verify.yml"><img src="https://github.com/frsswq/simpul/actions/workflows/verify.yml/badge.svg?branch=main" alt="Verify" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-244880?style=flat-square" alt="MIT license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2B579A?style=flat-square" alt="MIT license" /></a>
 </p>
 <p align="center">
   <a href="#get-started">Get started</a> ·

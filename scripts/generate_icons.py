@@ -5,6 +5,9 @@ Uses locally installed headless Chrome (Skia) with exact two-background differen
 matting to produce crisp anti-aliased RGBA PNGs, Windows multi-size .ico,
 macOS HIG multi-size .icns, and the 1280x640 GitHub social preview banner.
 
+The banner shows .github/assets/simpul-editor.png. After an icon change, build the
+app, capture that screenshot again, and then run this script a second time.
+
 Usage:
     uv run --offline --with pillow python3 scripts/generate_icons.py
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -231,12 +235,15 @@ def font_data_uri(font_name: str) -> str:
     return "data:font/ttf;base64," + base64.b64encode(raw).decode("ascii")
 
 
-def render_github_social_preview(chrome: str, svg_path: Path, out_path: Path) -> None:
+def render_github_social_preview(
+    chrome: str, svg_path: Path, editor_png: Path, out_path: Path
+) -> None:
     width, height = 1280, 640
-    svg_text = svg_path.read_text(encoding="utf-8")
+    # Show the mark without its tile, because the card already has the tile color.
+    svg_text = re.sub(r"<rect[^>]*/>", "", svg_path.read_text(encoding="utf-8"), count=1)
+    svg_text = svg_text.replace('viewBox="0 0 64 64"', 'viewBox="8 8 48 48"')
+    editor_uri = "data:image/png;base64," + base64.b64encode(editor_png.read_bytes()).decode("ascii")
     inter_regular = font_data_uri("Inter-Regular.ttf")
-    inter_medium = font_data_uri("Inter-Medium.ttf")
-    inter_semibold = font_data_uri("Inter-SemiBold.ttf")
     inter_bold = font_data_uri("Inter-Bold.ttf")
 
     html = f"""<!DOCTYPE html>
@@ -245,161 +252,60 @@ def render_github_social_preview(chrome: str, svg_path: Path, out_path: Path) ->
 <meta charset="utf-8" />
 <style>
   @font-face {{ font-family: 'Inter'; font-weight: 400; src: url('{inter_regular}') format('truetype'); }}
-  @font-face {{ font-family: 'Inter'; font-weight: 500; src: url('{inter_medium}') format('truetype'); }}
-  @font-face {{ font-family: 'Inter'; font-weight: 600; src: url('{inter_semibold}') format('truetype'); }}
   @font-face {{ font-family: 'Inter'; font-weight: 700; src: url('{inter_bold}') format('truetype'); }}
 
-  * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0;
-    padding: 0;
     width: {width}px;
     height: {height}px;
     overflow: hidden;
     font-family: 'Inter', sans-serif;
-    background: #F6F8FB;
-    color: #1F1E1D;
+    background: #2B579A;
   }}
 
-  .canvas {{
-    position: relative;
-    width: 100%;
-    height: 100%;
-    background:
-      radial-gradient(circle at 16% 20%, rgba(43, 87, 154, 0.09), transparent 48%),
-      radial-gradient(circle at 88% 82%, rgba(43, 87, 154, 0.10), transparent 46%),
-      linear-gradient(180deg, #FAFBFD 0%, #F2F5FA 100%);
-    display: flex;
-    align-items: center;
-    padding: 0 96px;
-  }}
-
-  .grid-overlay {{
+  .mark svg {{
     position: absolute;
-    inset: 0;
-    background-image:
-      linear-gradient(to right, rgba(29, 56, 99, 0.055) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(29, 56, 99, 0.055) 1px, transparent 1px);
-    background-size: 40px 40px;
-    pointer-events: none;
-  }}
-
-  .top-accent {{
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 6px;
-    background: linear-gradient(90deg, #1D3863 0%, #2B579A 55%, #8FC1F4 100%);
-  }}
-
-  .bg-diagram {{
-    position: absolute;
-    right: -36px;
-    top: 40px;
-    width: 440px;
-    height: 560px;
-    opacity: 0.18;
-    pointer-events: none;
-  }}
-
-  .content {{
-    position: relative;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    gap: 54px;
-    max-width: 960px;
-  }}
-
-  .icon-box {{
-    width: 210px;
-    height: 210px;
-    flex-shrink: 0;
-    filter: drop-shadow(0 18px 34px rgba(25, 50, 90, 0.24));
-  }}
-
-  .icon-box svg {{
-    width: 210px;
-    height: 210px;
-    display: block;
-  }}
-
-  .copy {{
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
+    left: 80px;
+    top: 84px;
+    width: 104px;
+    height: 104px;
   }}
 
   .title {{
+    position: absolute;
+    left: 74px;
+    top: 262px;
     margin: 0;
-    font-size: 86px;
+    font-size: 120px;
     font-weight: 700;
-    letter-spacing: -0.035em;
-    line-height: 1.0;
-    color: #1D3863;
+    letter-spacing: -0.042em;
+    line-height: 1;
+    color: #FFFFFF;
   }}
 
   .subtitle {{
+    position: absolute;
+    left: 80px;
+    top: 406px;
     margin: 0;
-    font-size: 27px;
-    font-weight: 400;
-    line-height: 1.4;
-    color: #464C54;
-    max-width: 510px;
+    font-size: 32px;
+    line-height: 44px;
+    color: #DCEBFF;
   }}
 
-  .pills {{
-    display: flex;
-    gap: 12px;
-    margin-top: 8px;
-  }}
-
-  .pill {{
-    font-size: 16px;
-    font-weight: 600;
-    color: #1D427A;
-    background: #E6F0FA;
-    border: 1px solid #B5D2EF;
-    padding: 8px 16px;
-    border-radius: 999px;
-    letter-spacing: -0.01em;
+  .editor {{
+    position: absolute;
+    left: 600px;
+    top: 84px;
+    width: 1000px;
   }}
 </style>
 </head>
 <body>
-  <div class="canvas">
-    <div class="grid-overlay"></div>
-    <div class="top-accent"></div>
-
-    <!-- Subtle swimlane + orthogonal crossing-hop blueprint accent -->
-    <svg class="bg-diagram" viewBox="0 0 470 560" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <line x1="20" y1="186" x2="460" y2="186" stroke="#2B579A" stroke-width="2" stroke-dasharray="8 8"/>
-      <line x1="20" y1="372" x2="460" y2="372" stroke="#2B579A" stroke-width="2" stroke-dasharray="8 8"/>
-      <rect x="64" y="64" width="128" height="68" rx="8" stroke="#1D3863" stroke-width="3" fill="#FFFFFF"/>
-      <rect x="278" y="246" width="128" height="68" rx="8" stroke="#1D3863" stroke-width="3" fill="#FFFFFF"/>
-      <path d="M 128 414 L 184 462 L 128 510 L 72 462 Z" stroke="#1D3863" stroke-width="3" fill="#FFFFFF"/>
-      <rect x="278" y="428" width="128" height="68" rx="34" stroke="#1D3863" stroke-width="3" fill="#FFFFFF"/>
-      <!-- Orthogonal connectors with semicircular crossing hop -->
-      <path d="M 192 98 H 236 V 280 H 278" stroke="#2B579A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M 128 132 V 414" stroke="#2B579A" stroke-width="3.2" stroke-linecap="round"/>
-      <path d="M 184 462 H 278" stroke="#2B579A" stroke-width="3.2" stroke-linecap="round"/>
-      <path d="M 342 314 V 350 H 146 A 14 14 0 0 0 110 350 H 72 V 280" stroke="#2B579A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-
-    <div class="content">
-      <div class="icon-box">{svg_text}</div>
-      <div class="copy">
-        <h1 class="title">Simpul</h1>
-        <p class="subtitle">Native desktop swimlane flowchart editor with Visio and draw.io export.</p>
-        <div class="pills">
-          <span class="pill">Rust + GPUI</span>
-          <span class="pill">Visio .vsdx</span>
-          <span class="pill">draw.io</span>
-        </div>
-      </div>
-    </div>
-  </div>
+  <div class="mark">{svg_text}</div>
+  <h1 class="title">Simpul</h1>
+  <p class="subtitle">Swimlane flowcharts,<br />editable in Visio and draw.io.</p>
+  <img class="editor" src="{editor_uri}" alt="" />
 </body>
 </html>
 """
@@ -439,7 +345,9 @@ def main() -> None:
     print("Wrote", icns_path.relative_to(ROOT))
 
     social_path = GITHUB_ASSETS_DIR / "simpul-social-preview.png"
-    render_github_social_preview(chrome, master_svg, social_path)
+    render_github_social_preview(
+        chrome, master_svg, GITHUB_ASSETS_DIR / "simpul-editor.png", social_path
+    )
     print("Wrote", social_path.relative_to(ROOT))
 
     github_icon_path = GITHUB_ASSETS_DIR / "simpul-icon-512.png"

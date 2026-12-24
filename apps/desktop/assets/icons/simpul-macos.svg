@@ -1,28 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="navy" x1="0" y1="0" x2=".22" y2="1">
-      <stop offset="0" stop-color="#3063B0"/>
-      <stop offset=".55" stop-color="#244880"/>
-      <stop offset="1" stop-color="#172F56"/>
-    </linearGradient>
     <filter id="shadow" x="-15%" y="-15%" width="130%" height="135%">
       <feDropShadow dx="0" dy="1.7" stdDeviation="1.94" flood-color="#0B1930" flood-opacity="0.28"/>
     </filter>
-    <!-- Leave a gap under the other frame at the lower left crossing. -->
-    <mask id="weave" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
-      <rect width="100" height="100" fill="white"/>
-      <path d="M35 50V69A14 14 0 0 0 49 83" fill="none" stroke="black" stroke-width="13"/>
-    </mask>
   </defs>
-  <g transform="translate(100 100) scale(8.24)">
-    <path fill="url(#navy)" filter="url(#shadow)"
-          d="M50 0C74 0 84 0 92 8S100 26 100 50S100 84 92 92S74 100 50 100S16 100 8 92S0 74 0 50S0 16 8 8S26 0 50 0Z"/>
-    <g fill="none" stroke-width="8">
-      <rect x="17" y="17" width="48" height="48" rx="14" stroke="white" mask="url(#weave)"/>
-      <rect x="17" y="17" width="48" height="48" rx="14" stroke="#8FC1F4" mask="url(#weave)"
-            transform="rotate(180 50 50)"/>
-    </g>
-    <rect x="-7.071" y="-7.071" width="14.142" height="14.142" rx="2.263"
-          transform="translate(50 50) rotate(45)" fill="white"/>
+  <path fill="#2B579A" filter="url(#shadow)" transform="translate(100 100) scale(8.24)"
+        d="M50 0C74 0 84 0 92 8S100 26 100 50S100 84 92 92S74 100 50 100S16 100 8 92S0 74 0 50S0 16 8 8S26 0 50 0Z"/>
+  <!-- Same mark as simpul.svg. -->
+  <g fill="none" stroke-width="8" transform="translate(100 100) scale(12.875)">
+    <path d="M32 8V20M32 36V56" stroke="#9CCBFF"/>
+    <path d="M8 40H20A12 12 0 0 1 44 40H56" stroke="#FFFFFF"/>
   </g>
 </svg>
