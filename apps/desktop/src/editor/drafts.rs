@@ -3,21 +3,24 @@
 //! All timer and background-write transitions are driven by [`DraftAutosaveState`] so edits
 //! never block the UI thread on synchronous `fsync` or full-directory JSON rescans.
 
-use std::time::Duration;
-
-use flow_core::{DraftStore, MAX_DRAFTS};
-use gpui::Context;
+use flow_core::{DraftMeta, DraftStore, MAX_DRAFTS};
+use rune::Tx;
 use simpul_kernel::Token;
 
 use super::FlowchartEditor;
 use super::state::{DRAFT_SLOT, DraftAutosaveEffect, DraftAutosaveEvent};
 
-/// Debounce delay before persisting edits to local autosave on a background thread.
-const DRAFT_AUTOSAVE_DEBOUNCE_MS: u64 = 800;
+/// Debounce delay (seconds) before persisting edits to local autosave on a background thread.
+const DRAFT_AUTOSAVE_DEBOUNCE_SECS: f64 = 0.800;
+
+/// Completion message sent from a background draft-write thread back to the UI poll loop.
+pub(super) struct DraftWriteReply {
+    pub token: Token,
+    pub saved: Option<DraftMeta>,
+    pub pruned_ids: Vec<String>,
+}
 
 impl FlowchartEditor {
-    /// Resolve (or allocate) the active draft ID for the current document, reusing an existing
-    /// draft associated with `self.current_file` so reopening a file does not spawn duplicates.
     fn resolve_or_allocate_draft_id(&mut self) -> String {
         let current_file = self.current_file.clone();
         self.slots.update(&DRAFT_SLOT, |state| {
@@ -38,13 +41,14 @@ impl FlowchartEditor {
 
     /// Cancel any pending debounced draft write (called when switching documents).
     pub(super) fn cancel_draft_autosave(&mut self) {
+        self.pending_draft_debounce = None;
         let _ = self
             .draft_autosave
             .step(&mut self.draft_autosave_seq, DraftAutosaveEvent::Cancel);
     }
 
     /// Schedule a debounced background draft save after an edit.
-    pub(super) fn schedule_draft_autosave(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn schedule_draft_autosave(&mut self, tx: Option<&mut Tx>) {
         if self.draft_store.is_none() {
             return;
         }
@@ -54,42 +58,32 @@ impl FlowchartEditor {
                 doc_gen: self.doc_gen,
             },
         );
-        self.run_draft_autosave_effects(effects, cx);
+        self.run_draft_autosave_effects(effects, tx);
     }
 
-    fn run_draft_autosave_effects(
+    pub(super) fn run_draft_autosave_effects(
         &mut self,
         effects: simpul_kernel::Effects<DraftAutosaveEffect>,
-        cx: &mut Context<Self>,
+        mut tx: Option<&mut Tx>,
     ) {
         for effect in effects {
             match effect {
                 DraftAutosaveEffect::ScheduleDebounce(token) => {
-                    cx.spawn(async move |weak, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(DRAFT_AUTOSAVE_DEBOUNCE_MS))
-                            .await;
-                        let _ = weak.update(cx, |this, cx| {
-                            let next_effects = this.draft_autosave.step(
-                                &mut this.draft_autosave_seq,
-                                DraftAutosaveEvent::DebounceExpired {
-                                    token,
-                                    current_doc_gen: this.doc_gen,
-                                },
-                            );
-                            this.run_draft_autosave_effects(next_effects, cx);
-                        });
-                    })
-                    .detach();
+                    let now = tx.as_ref().map_or(self.last_clock, |t| t.clock());
+                    let due = now + DRAFT_AUTOSAVE_DEBOUNCE_SECS;
+                    self.pending_draft_debounce = Some((token, due));
+                    if let Some(t) = tx.as_deref_mut() {
+                        t.wake_at(due);
+                    }
                 }
                 DraftAutosaveEffect::PersistNow(token) => {
-                    self.spawn_background_draft_write(token, cx);
+                    self.spawn_background_draft_write(token);
                 }
             }
         }
     }
 
-    fn spawn_background_draft_write(&mut self, token: Token, cx: &mut Context<Self>) {
+    fn spawn_background_draft_write(&mut self, token: Token) {
         let Some(store) = self.draft_store.clone() else {
             return;
         };
@@ -101,50 +95,72 @@ impl FlowchartEditor {
             .slots
             .get(&DRAFT_SLOT)
             .is_some_and(|st| st.drafts.len() >= MAX_DRAFTS);
+        let reply_tx = self.draft_reply_tx.clone();
+        let waker = self.waker.clone();
 
-        cx.spawn(async move |weak, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let saved = store.save_workbook_draft(
-                        &draft_id,
-                        &workbook,
-                        file_path.as_deref(),
-                        now_secs,
-                    );
-                    let pruned = if saved.is_ok() && should_prune {
-                        store.prune_excess(MAX_DRAFTS).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    (saved, pruned)
-                })
-                .await;
-
-            let _ = weak.update(cx, |this, cx| {
-                if let (Ok(meta), pruned_ids) = result {
-                    this.slots.update(&DRAFT_SLOT, |state| {
-                        DraftStore::upsert_meta(&mut state.drafts, meta);
-                        if !pruned_ids.is_empty() {
-                            state.drafts.retain(|d| !pruned_ids.contains(&d.id));
-                        }
-                    });
-                }
-                let next_effects = this.draft_autosave.step(
-                    &mut this.draft_autosave_seq,
-                    DraftAutosaveEvent::WriteFinished {
-                        token,
-                        current_doc_gen: this.doc_gen,
-                    },
-                );
-                this.run_draft_autosave_effects(next_effects, cx);
+        std::thread::spawn(move || {
+            let saved = store
+                .save_workbook_draft(&draft_id, &workbook, file_path.as_deref(), now_secs)
+                .ok();
+            let pruned_ids = if saved.is_some() && should_prune {
+                store.prune_excess(MAX_DRAFTS).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let _ = reply_tx.send(DraftWriteReply {
+                token,
+                saved,
+                pruned_ids,
             });
-        })
-        .detach();
+            if let Some(w) = waker {
+                w();
+            }
+        });
     }
 
-    /// Synchronously persist the active draft when saving to disk or closing the window,
-    /// updating in-memory metadata without rescanning the entire drafts folder.
+    /// Drain pending draft debounce timers and background write replies on each `poll`.
+    pub(super) fn poll_draft_autosave(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if let Some((token, due)) = self.pending_draft_debounce {
+            if clock >= due {
+                self.pending_draft_debounce = None;
+                let effects = self.draft_autosave.step(
+                    &mut self.draft_autosave_seq,
+                    DraftAutosaveEvent::DebounceExpired {
+                        token,
+                        current_doc_gen: self.doc_gen,
+                    },
+                );
+                self.run_draft_autosave_effects(effects, Some(tx));
+                changed = true;
+            } else {
+                tx.wake_at(due);
+            }
+        }
+
+        while let Ok(reply) = self.draft_reply_rx.try_recv() {
+            if let Some(meta) = reply.saved {
+                self.slots.update(&DRAFT_SLOT, |state| {
+                    DraftStore::upsert_meta(&mut state.drafts, meta);
+                    if !reply.pruned_ids.is_empty() {
+                        state.drafts.retain(|d| !reply.pruned_ids.contains(&d.id));
+                    }
+                });
+            }
+            let next_effects = self.draft_autosave.step(
+                &mut self.draft_autosave_seq,
+                DraftAutosaveEvent::WriteFinished {
+                    token: reply.token,
+                    current_doc_gen: self.doc_gen,
+                },
+            );
+            self.run_draft_autosave_effects(next_effects, Some(tx));
+            changed = true;
+        }
+        changed
+    }
+
+    /// Synchronously persist the active draft when saving to disk or closing the window.
     pub(super) fn flush_active_draft_sync(&mut self) {
         self.cancel_draft_autosave();
         let Some(store) = self.draft_store.clone() else {

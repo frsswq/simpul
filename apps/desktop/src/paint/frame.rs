@@ -1,4 +1,5 @@
-//! Template frame, swimlanes, vertical lane headers, and Visio-style lane selection/container overlays.
+//! Template frame, swimlanes, rotated vertical lane headers, logo cache, and Visio-style
+//! lane selection/container overlays.
 
 use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
@@ -6,30 +7,27 @@ use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex};
 
 use flow_core::{
-    FRAME_STROKE, Flow, FlowLogo, Frame, LANE_FONT, LANE_FONT_SIZE, Point, Rect,
+    FRAME_STROKE, Flow, FlowLogo, Frame, LANE_FONT, LANE_FONT_SIZE, Point, Rect, Template,
     compute_header_metrics, decode_logo_png_base64, fit_lane_header_lines, logo_fit_rect_scaled,
 };
-use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Image, ImageFormat,
-    PathBuilder, Pixels, RenderImage, SharedString, TextAlign, TransformationMatrix, Window, fill,
-    point, px, quad, radians, rgb, rgba, size,
-};
+use rune::{Align, Path, Pixels, SurfaceFit, el, text};
 
 use super::{
-    color_frame_line, color_ink, color_lane_divider, color_paper, paint_wrapped_text,
-    rect_to_screen, to_screen, xml_escape,
+    CanvasOut, LocalRect, color_frame_line, color_ink, color_lane_divider, rect_to_screen,
+    to_screen,
 };
 use crate::camera::Camera;
 use crate::canvas_geom::header_text_rects;
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, CONTAINER_ACTIVE, DISABLED_FOREGROUND,
-    LANE_INSERT, LANE_SELECTED, PRIMARY, RADIUS_SM, SLIDER_TRACK, UI_FONT_FAMILY,
+    LANE_INSERT, LANE_SELECTED, PRIMARY, SLIDER_TRACK, UI_FONT_FAMILY, WEIGHT_BOLD, WEIGHT_MEDIUM,
+    WEIGHT_NORMAL, diagram_text_style, rgb, rgba,
 };
 
-/// Maximum cached GPU `RenderImage` textures kept per window for custom logos.
+/// Maximum cached GPU [`Pixels`] logo textures kept per window.
 pub(crate) const MAX_LOGO_CACHE_ENTRIES: usize = 8;
 
-/// Small bounded LRU cache that returns evicted values so callers can release GPU resources.
+/// Small bounded LRU cache that returns evicted values so callers can bound memory cleanly.
 #[derive(Debug)]
 pub(crate) struct BoundedLru<K, V> {
     capacity: usize,
@@ -75,14 +73,10 @@ impl<K, V> BoundedLru<K, V> {
     }
 }
 
-/// Per-window bounded GPU texture cache for custom PNG logos.
-///
-/// Stored in `FlowchartEditor::slots` so switching between sheets with different logos reuses warm
-/// GPU textures without re-uploading, and evicted textures are explicitly released from the window's
-/// GPU sprite atlas via `window.drop_image`.
+/// Per-window bounded [`Pixels`] texture cache for custom PNG logos.
 #[derive(Clone)]
 pub(crate) struct LogoImageCache {
-    inner: Arc<Mutex<BoundedLru<Arc<str>, Arc<RenderImage>>>>,
+    inner: Arc<Mutex<BoundedLru<Arc<str>, Pixels>>>,
 }
 
 impl Default for LogoImageCache {
@@ -94,12 +88,7 @@ impl Default for LogoImageCache {
 }
 
 impl LogoImageCache {
-    fn get_or_insert(
-        &self,
-        data_base64: &Arc<str>,
-        window: &mut Window,
-        cx: &App,
-    ) -> Option<Arc<RenderImage>> {
+    fn get_or_insert(&self, data_base64: &Arc<str>) -> Option<Pixels> {
         if let Ok(mut guard) = self.inner.lock()
             && let Some(hit) = guard.get_cloned(|k| Arc::ptr_eq(k, data_base64) || k == data_base64)
         {
@@ -107,26 +96,24 @@ impl LogoImageCache {
         }
 
         let (png_bytes, _, _) = decode_logo_png_base64(data_base64)?;
-        let image = Image::from_bytes(ImageFormat::Png, png_bytes);
-        let rendered = image.to_image_data(cx.svg_renderer()).ok()?;
+        let decoded =
+            image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png).ok()?;
+        let rgba8 = decoded.into_rgba8();
+        let pixels = Pixels::from_rgba(rgba8.width(), rgba8.height(), rgba8.into_raw());
 
-        let mut evicted = None;
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(hit) = guard.get_cloned(|k| Arc::ptr_eq(k, data_base64) || k == data_base64)
             {
                 return Some(hit);
             }
-            evicted = guard.insert(Arc::clone(data_base64), Arc::clone(&rendered));
+            let _ = guard.insert(Arc::clone(data_base64), pixels.clone());
         }
-        if let Some(old_img) = evicted {
-            let _ = window.drop_image(old_img);
-        }
-        Some(rendered)
+        Some(pixels)
     }
 }
 
 /// Quantize a world-space lane header extent to coarse buckets so continuous lane-height drags
-/// touch only a small finite set of SVG atlas entries and zooming mints zero new keys.
+/// stay deterministic and cache-friendly.
 pub(crate) fn quantize_lane_header_extent(raw: f64, step: f64, min_val: f64, max_val: f64) -> f32 {
     if !raw.is_finite() {
         return min_val as f32;
@@ -136,13 +123,13 @@ pub(crate) fn quantize_lane_header_extent(raw: f64, step: f64, min_val: f64, max
     snapped.clamp(min_val, max_val) as f32
 }
 
-/// Canonical zoom-independent specification for a vertical lane header SVG sprite.
+/// Canonical zoom-independent specification for a vertical lane header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneHeaderSvgSpec {
     pub width: u32,
     pub height: u32,
     pub font_size_centipt: u32,
-    pub cache_key: SharedString,
+    pub cache_key: String,
 }
 
 pub(crate) fn lane_header_svg_spec(
@@ -172,529 +159,323 @@ pub(crate) fn lane_header_svg_spec(
         width: canon_w,
         height: canon_h,
         font_size_centipt,
-        cache_key: SharedString::from(format!("lane-hdr-{:x}", hasher.finish())),
+        cache_key: format!("lane-hdr-{:x}", hasher.finish()),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_frame(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
     frame: &Frame,
-    template: &flow_core::Template,
+    template: &Template,
     logo_cache: &LogoImageCache,
     editing_lane: Option<&str>,
     editing_field: Option<&str>,
     selected_header_field: Option<&str>,
     hovered_logo: bool,
-    window: &mut Window,
-    cx: &mut App,
+    out: &mut CanvasOut,
 ) {
-    let stroke = px((FRAME_STROKE * camera.zoom).max(1.0) as f32);
+    let stroke_w = ((FRAME_STROKE * camera.zoom).max(1.0)) as f32;
+    let outer_rect = Rect::new(0.0, 0.0, frame.width, frame.height);
+    let outer = rect_to_screen(camera, outer_rect);
+    out.stroke_rect(outer, stroke_w, color_frame_line());
 
-    // Title bar box
-    let title_bounds = rect_to_screen(viewport, camera, frame.title);
-    window.paint_quad(quad(
-        title_bounds,
-        Corners::all(px(0.0)),
-        color_paper(),
-        Edges::all(stroke),
-        color_frame_line(),
-        BorderStyle::Solid,
-    ));
+    // Header band bottom rule & vertical logo divider
+    let title_box = rect_to_screen(camera, frame.title);
+    out.stroke_rect(title_box, stroke_w, color_frame_line());
 
-    // Logo frame box
-    let logo_box_bounds = rect_to_screen(viewport, camera, frame.logo);
-    window.paint_quad(quad(
-        logo_box_bounds,
-        Corners::all(px(0.0)),
-        gpui::transparent_black(),
-        Edges::all(stroke),
-        color_frame_line(),
-        BorderStyle::Solid,
-    ));
+    let logo_box = rect_to_screen(camera, frame.logo);
+    out.stroke_rect(logo_box, stroke_w, color_frame_line());
 
-    // Optional custom raster PNG logo or subtle click-to-add placeholder
-    let logo_scale = flow.effective_logo_scale();
-    match &flow.logo {
-        None => {
-            paint_empty_logo_placeholder(logo_box_bounds, camera.zoom, hovered_logo, window, cx);
+    // Top-left logo box (custom PNG or subtle dashed "Add logo" placeholder cue)
+    if let Some(FlowLogo::Png {
+        width,
+        height,
+        ref data_base64,
+    }) = flow.logo
+    {
+        if let Some(pixels) = logo_cache.get_or_insert(data_base64) {
+            let fit_world = logo_fit_rect_scaled(
+                frame.logo,
+                f64::from(width),
+                f64::from(height),
+                flow.effective_logo_scale(),
+            );
+            let fit = rect_to_screen(camera, fit_world);
+            out.overlays.push(
+                el().absolute(fit.x, fit.y)
+                    .size(fit.w, fit.h)
+                    .pixels_fit(&pixels, SurfaceFit::Fit),
+            );
         }
-        Some(FlowLogo::Png {
-            width,
-            height,
-            data_base64,
-        }) => {
-            if let Some(render_img) = logo_cache.get_or_insert(data_base64, window, cx) {
-                let mark = logo_fit_rect_scaled(
-                    frame.logo,
-                    f64::from(*width),
-                    f64::from(*height),
-                    logo_scale,
-                );
-                let mark_bounds = rect_to_screen(viewport, camera, mark);
-                let _ = window.paint_image(
-                    mark_bounds,
-                    mark_bounds,
-                    Corners::all(px(0.0)),
-                    render_img,
-                    0,
-                    false,
-                );
-            }
-            if hovered_logo {
-                window.paint_quad(quad(
-                    logo_box_bounds,
-                    Corners::all(px(0.0)),
-                    gpui::transparent_black(),
-                    Edges::all(px(1.5)),
-                    rgb(ACCENT_BORDER),
-                    BorderStyle::Solid,
-                ));
-            }
+        if hovered_logo {
+            out.fill_stroke_rounded_rect(
+                logo_box,
+                3.0,
+                rgba((PRIMARY << 8) | 0x10),
+                1.2,
+                rgb(PRIMARY),
+            );
+        }
+    } else if logo_box.w >= 28.0 && logo_box.h >= 18.0 {
+        let inset = 4.0_f32.min(logo_box.w * 0.12).min(logo_box.h * 0.14);
+        let cue = LocalRect::new(
+            logo_box.x + inset,
+            logo_box.y + inset,
+            (logo_box.w - inset * 2.0).max(8.0),
+            (logo_box.h - inset * 2.0).max(8.0),
+        );
+        let cue_path = Path::new()
+            .move_to([cue.x, cue.y])
+            .line_to([cue.x + cue.w, cue.y])
+            .line_to([cue.x + cue.w, cue.y + cue.h])
+            .line_to([cue.x, cue.y + cue.h])
+            .close();
+        if hovered_logo {
+            out.fill_rounded_rect(cue, 3.0, rgb(ACCENT));
+        }
+        out.stroke_path_dashed(
+            &cue_path,
+            1.0,
+            &[4.0, 3.0],
+            rgb(if hovered_logo { ACCENT_BORDER } else { BORDER }),
+        );
+        if cue.w >= 34.0 && cue.h >= 14.0 {
+            let label = if cue.w >= 54.0 { "Add logo" } else { "Logo" };
+            out.push_text(
+                cue,
+                label,
+                UI_FONT_FAMILY,
+                (10.0 * camera.zoom as f32).clamp(8.5, 11.5),
+                WEIGHT_MEDIUM,
+                rgb(if hovered_logo {
+                    ACCENT_FOREGROUND
+                } else {
+                    DISABLED_FOREGROUND
+                }),
+                Align::Center,
+            );
         }
     }
 
+    // Header Title & Code (wrapped identically to Visio/draw.io/PDF via compute_header_metrics)
     let header_metrics = compute_header_metrics(flow, frame.width, None);
-
-    // Title text (editable font/size/bold, wrapped cleanly; hidden while editing inline)
+    let (title_world, code_world) = header_text_rects(frame);
+    let title_rect = rect_to_screen(camera, title_world);
+    let code_rect = rect_to_screen(camera, code_world);
+    if selected_header_field == Some(template.title_field)
+        && editing_field != Some(template.title_field)
+    {
+        let pad = 3.0_f32;
+        out.fill_stroke_rounded_rect(
+            LocalRect::new(
+                title_rect.x - pad,
+                title_rect.y - pad,
+                title_rect.w + pad * 2.0,
+                title_rect.h + pad * 2.0,
+            ),
+            3.0,
+            rgba((PRIMARY << 8) | 0x10),
+            1.2,
+            rgb(PRIMARY),
+        );
+    }
     if editing_field != Some(template.title_field) {
         let title_empty = header_metrics.title_lines.is_empty();
-        let display_title = if title_empty {
+        let display = if title_empty {
             "Click to add title".to_owned()
         } else {
             header_metrics.title_lines.join("\n")
         };
-        let title_color = if title_empty {
-            rgb(DISABLED_FOREGROUND).into()
+        let color = if title_empty {
+            rgb(SLIDER_TRACK)
         } else {
             color_ink()
         };
-        let text_bounds = rect_to_screen(viewport, camera, header_text_rects(frame).0);
-        if selected_header_field == Some(template.title_field) {
-            window.paint_quad(quad(
-                Bounds::new(
-                    point(
-                        text_bounds.origin.x - px(4.0),
-                        text_bounds.origin.y + px(4.0),
-                    ),
-                    size(
-                        text_bounds.size.width + px(8.0),
-                        (text_bounds.size.height - px(8.0)).max(px(12.0)),
-                    ),
-                ),
-                Corners::all(px(4.0)),
-                rgba((PRIMARY << 8) | 0x10),
-                Edges::all(px(1.5)),
-                rgb(PRIMARY),
-                BorderStyle::Solid,
-            ));
-        }
-        paint_wrapped_text(
-            text_bounds,
-            &display_title,
+        out.push_text(
+            title_rect,
+            &display,
             flow.effective_title_font(),
             (flow.effective_title_font_size() * camera.zoom) as f32,
             if flow.effective_title_bold() {
-                FontWeight::BOLD
+                WEIGHT_BOLD
             } else {
-                FontWeight::NORMAL
+                WEIGHT_NORMAL
             },
-            title_color,
-            TextAlign::Center,
-            window,
-            cx,
+            color,
+            Align::Center,
         );
     }
 
-    // Code text (editable font/size/bold, right-aligned & wrapped; hidden while editing inline)
+    if selected_header_field == Some(template.code_field)
+        && editing_field != Some(template.code_field)
+    {
+        let pad = 3.0_f32;
+        out.fill_stroke_rounded_rect(
+            LocalRect::new(
+                code_rect.x - pad,
+                code_rect.y - pad,
+                code_rect.w + pad * 2.0,
+                code_rect.h + pad * 2.0,
+            ),
+            3.0,
+            rgba((PRIMARY << 8) | 0x10),
+            1.2,
+            rgb(PRIMARY),
+        );
+    }
     if editing_field != Some(template.code_field) {
         let code_empty = header_metrics.code_lines.is_empty();
-        let display_code = if code_empty {
+        let display = if code_empty {
             "Code".to_owned()
         } else {
             header_metrics.code_lines.join("\n")
         };
-        let code_color = if code_empty {
-            rgb(DISABLED_FOREGROUND).into()
+        let color = if code_empty {
+            rgb(SLIDER_TRACK)
         } else {
             color_ink()
         };
-        let code_bounds = rect_to_screen(viewport, camera, frame.code);
-        let text_bounds = rect_to_screen(viewport, camera, header_text_rects(frame).1);
-        if selected_header_field == Some(template.code_field) {
-            window.paint_quad(quad(
-                Bounds::new(
-                    point(
-                        code_bounds.origin.x + px(4.0),
-                        code_bounds.origin.y + px(4.0),
-                    ),
-                    size(
-                        (code_bounds.size.width - px(8.0)).max(px(12.0)),
-                        (code_bounds.size.height - px(8.0)).max(px(12.0)),
-                    ),
-                ),
-                Corners::all(px(4.0)),
-                rgba((PRIMARY << 8) | 0x10),
-                Edges::all(px(1.5)),
-                rgb(PRIMARY),
-                BorderStyle::Solid,
-            ));
-        }
-        paint_wrapped_text(
-            text_bounds,
-            &display_code,
+        out.push_text(
+            code_rect,
+            &display,
             flow.effective_code_font(),
             (flow.effective_code_font_size() * camera.zoom) as f32,
             if flow.effective_code_bold() {
-                FontWeight::BOLD
+                WEIGHT_BOLD
             } else {
-                FontWeight::NORMAL
+                WEIGHT_NORMAL
             },
-            code_color,
-            TextAlign::Right,
-            window,
-            cx,
+            color,
+            Align::End,
         );
     }
 
-    // Swimlanes
-    for (idx, lane) in frame.lanes.iter().enumerate() {
-        let lane_bounds = rect_to_screen(viewport, camera, lane.rect);
-        window.paint_quad(quad(
-            lane_bounds,
-            Corners::all(px(0.0)),
-            color_paper(),
-            Edges::all(stroke),
-            color_frame_line(),
-            BorderStyle::Solid,
-        ));
-
-        // Lane header box
-        let header_bounds = rect_to_screen(viewport, camera, lane.header);
-        window.paint_quad(quad(
-            header_bounds,
-            Corners::all(px(0.0)),
-            color_paper(),
-            Edges::all(stroke),
-            color_frame_line(),
-            BorderStyle::Solid,
-        ));
-
-        // Bottom-to-top vertical lane header via rotated SVG (hidden during horizontal inline edit)
-        if editing_lane != Some(lane.id.as_str()) && !lane.name.is_empty() {
-            let (font, size, bold) =
-                flow.lanes
-                    .get(idx)
-                    .map_or((LANE_FONT, LANE_FONT_SIZE, true), |l| {
-                        (
-                            l.effective_font(),
-                            l.effective_font_size(),
-                            l.effective_bold(),
-                        )
-                    });
-            paint_vertical_lane_header(
-                header_bounds,
-                lane.header,
-                &lane.name,
-                font,
-                size,
-                bold,
-                camera.zoom,
-                window,
-                cx,
+    // Swimlanes and vertical lane headers
+    let divider_w = ((1.0 * camera.zoom).max(1.0)) as f32;
+    for (idx, lane_box) in frame.lanes.iter().enumerate() {
+        let hdr = rect_to_screen(camera, lane_box.header);
+        let full = rect_to_screen(camera, lane_box.rect);
+        if idx > 0 {
+            out.line(
+                [full.x, full.y],
+                [full.x + full.w, full.y],
+                divider_w,
+                color_lane_divider(),
             );
         }
-
-        // Dashed grey divider at the top of the lane body (matching Visio/draw.io FRAME_STROKE)
-        let div_start = to_screen(
-            viewport,
-            camera,
-            Point::new(lane.header.right(), lane.rect.y),
+        out.line(
+            [hdr.x + hdr.w, hdr.y],
+            [hdr.x + hdr.w, hdr.y + hdr.h],
+            divider_w,
+            color_lane_divider(),
         );
-        let div_end = to_screen(viewport, camera, Point::new(lane.rect.right(), lane.rect.y));
-        let dash_on = px((5.0 * camera.zoom).max(2.0) as f32);
-        let dash_off = px((3.5 * camera.zoom).max(2.0) as f32);
-        let mut pb = PathBuilder::stroke(px((FRAME_STROKE * camera.zoom).max(1.25) as f32))
-            .dash_array(&[dash_on, dash_off]);
-        pb.move_to(div_start);
-        pb.line_to(div_end);
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, color_lane_divider());
+
+        if editing_lane != Some(lane_box.id.as_str()) {
+            let lane_model = flow.lanes.iter().find(|l| l.id == lane_box.id);
+            let font_family = lane_model.map_or(LANE_FONT, flow_core::Lane::effective_font);
+            let base_font_size =
+                lane_model.map_or(LANE_FONT_SIZE, flow_core::Lane::effective_font_size);
+            let bold = lane_model.is_none_or(flow_core::Lane::effective_bold);
+            let (lines, fitted_font_size) = fit_lane_header_lines(
+                &lane_box.name,
+                lane_box.header.width,
+                lane_box.header.height,
+                base_font_size,
+                bold,
+            );
+            let screen_font_size = (fitted_font_size * camera.zoom).max(9.0) as f32;
+            let joined = lines.join("\n");
+            let text_w = (hdr.h - 8.0).max(20.0);
+            let text_h = (hdr.w - 4.0).max(14.0);
+            let style = diagram_text_style(
+                font_family,
+                screen_font_size,
+                if bold { WEIGHT_BOLD } else { WEIGHT_NORMAL },
+                screen_font_size * 1.15,
+            );
+            let rotated = el()
+                .absolute(hdr.x, hdr.y)
+                .size(hdr.w, hdr.h)
+                .clip_soft(0.0)
+                .child(
+                    text(joined)
+                        .font(style)
+                        .color(color_ink())
+                        .wrap()
+                        .align(Align::Center)
+                        .align_y(Align::Center)
+                        .size(text_w, text_h)
+                        .absolute((hdr.w - text_w) * 0.5, (hdr.h - text_h) * 0.5)
+                        .rotate(-FRAC_PI_2),
+                );
+            out.overlays.push(rotated);
         }
     }
 }
 
-/// Paint Visio-style swimlane ownership/drop-target green borders, selected-lane grey border
-/// with bottom divider resize pill, and orange horizontal lane insertion bar during drag.
 pub(super) fn paint_swimlane_overlays(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     frame: &Frame,
     selected_lane: Option<&str>,
     active_container_lanes: &HashSet<String>,
     dragging_over_lane: bool,
     lane_insert_index: Option<usize>,
-    window: &mut Window,
+    out: &mut CanvasOut,
 ) {
-    // 1. Visio green container-membership / drag-target highlight border
-    for lane in &frame.lanes {
-        if !active_container_lanes.contains(&lane.id) {
-            continue;
+    if dragging_over_lane {
+        for lane_box in &frame.lanes {
+            if active_container_lanes.contains(&lane_box.id) {
+                let full = rect_to_screen(camera, lane_box.rect);
+                out.fill_stroke_rect(
+                    full,
+                    rgba((CONTAINER_ACTIVE << 8) | 0x10),
+                    2.0,
+                    rgb(CONTAINER_ACTIVE),
+                );
+            }
         }
-        let lane_bounds = rect_to_screen(viewport, camera, lane.rect);
-        let fill_tint = if dragging_over_lane {
-            rgba((CONTAINER_ACTIVE << 8) | 0x14).into()
-        } else {
-            gpui::transparent_black()
-        };
-        window.paint_quad(quad(
-            lane_bounds,
-            Corners::all(px(0.0)),
-            fill_tint,
-            Edges::all(px(2.5)),
-            rgb(CONTAINER_ACTIVE),
-            BorderStyle::Solid,
-        ));
     }
 
-    // 2. Selected swimlane bold neutral-grey border (lane height is auto-computed from grid tracks)
     if let Some(sel_id) = selected_lane
-        && let Some(lane) = frame.lanes.iter().find(|l| l.id == sel_id)
+        && let Some(lane_box) = frame.lanes.iter().find(|l| l.id == sel_id)
     {
-        let lane_bounds = rect_to_screen(viewport, camera, lane.rect);
-        window.paint_quad(quad(
-            lane_bounds,
-            Corners::all(px(0.0)),
-            gpui::transparent_black(),
-            Edges::all(px(2.5)),
-            rgb(LANE_SELECTED),
-            BorderStyle::Solid,
-        ));
+        let full = rect_to_screen(camera, lane_box.rect);
+        let hdr = rect_to_screen(camera, lane_box.header);
+        out.fill_rect(hdr, rgba((PRIMARY << 8) | 0x12));
+        out.stroke_rect(full, 2.0, rgb(LANE_SELECTED));
     }
 
-    // 3. Visio-style horizontal orange insertion bar when reordering or inserting a swimlane
-    if let Some(insert_idx) = lane_insert_index
-        && !frame.lanes.is_empty()
-    {
-        let seam_y = if insert_idx >= frame.lanes.len() {
-            frame.lanes[frame.lanes.len() - 1].rect.bottom()
+    if let Some(insert_idx) = lane_insert_index {
+        let y_world = if insert_idx == 0 {
+            frame
+                .lanes
+                .first()
+                .map_or(frame.title.bottom(), |l| l.rect.y)
+        } else if insert_idx >= frame.lanes.len() {
+            frame.lanes.last().map_or(frame.height, |l| l.rect.bottom())
         } else {
             frame.lanes[insert_idx].rect.y
         };
-        let left = to_screen(viewport, camera, Point::new(0.0, seam_y));
-        let right = to_screen(viewport, camera, Point::new(frame.width, seam_y));
-        let bar_h = px(3.0);
-        window.paint_quad(fill(
-            Bounds::new(
-                point(left.x, left.y - bar_h * 0.5),
-                size((right.x - left.x).max(px(4.0)), bar_h),
-            ),
+        let left = to_screen(camera, Point::new(0.0, y_world));
+        let right = to_screen(camera, Point::new(frame.width, y_world));
+        out.line(left, right, 3.0, rgb(LANE_INSERT));
+        out.fill_stroke_circle(
+            left[0],
+            left[1],
+            4.5,
             rgb(LANE_INSERT),
-        ));
-        let cap_r = px(4.5);
-        for cap_pt in [left, right] {
-            window.paint_quad(quad(
-                Bounds::new(
-                    point(cap_pt.x - cap_r, cap_pt.y - cap_r),
-                    size(cap_r * 2.0, cap_r * 2.0),
-                ),
-                Corners::all(cap_r),
-                rgb(LANE_INSERT),
-                Edges::all(px(1.0)),
-                color_paper(),
-                BorderStyle::Solid,
-            ));
-        }
-    }
-}
-
-/// Smallest on-screen font size for a vertical lane name on the canvas.
-const LANE_LABEL_MIN_SCREEN_PX: f64 = 9.0;
-
-/// Raster scale bucket for lane header sprites: the smallest step of a `sqrt(2)` ladder from
-/// 0.25 to 2.0 that is at least `zoom` (2.0 above that).
-fn lane_header_raster_bucket(zoom: f64) -> f32 {
-    const BUCKETS: [f32; 7] = [0.25, 0.354, 0.5, 0.707, 1.0, 1.414, 2.0];
-    BUCKETS
-        .iter()
-        .copied()
-        .find(|&b| f64::from(b) >= zoom - 1e-6)
-        .unwrap_or(2.0)
-}
-
-/// Largest step of the raster ladder that is at most `zoom` (0.25 below that). Dividing a screen
-/// size by it gives a world size that is at least that large on screen.
-fn lane_header_floor_bucket(zoom: f64) -> f64 {
-    const BUCKETS: [f64; 7] = [0.25, 0.354, 0.5, 0.707, 1.0, 1.414, 2.0];
-    BUCKETS
-        .iter()
-        .copied()
-        .rev()
-        .find(|&b| b <= zoom + 1e-6)
-        .unwrap_or(0.25)
-}
-
-/// Render a lane name reading bottom-to-top using a zoom-invariant canonical inline SVG rotated
-/// -90 degrees and scaled via `TransformationMatrix` so zooming never leaks new GPU atlas tiles.
-fn paint_vertical_lane_header(
-    header_bounds: Bounds<Pixels>,
-    header_world: Rect,
-    name: &str,
-    font: &str,
-    base_font_size: f64,
-    bold: bool,
-    zoom: f64,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let w_screen = f32::from(header_bounds.size.width);
-    let h_screen = f32::from(header_bounds.size.height);
-    if w_screen < 6.0 || h_screen < 6.0 || !zoom.is_finite() || zoom <= 0.0 {
-        return;
-    }
-
-    // Raster the sprite at a zoom bucket near the current zoom: the GPU then never shrinks it
-    // below about 71%, so small zoom levels stay legible instead of aliasing into squiggles.
-    // Buckets are fixed, so each lane keeps a bounded number of atlas entries.
-    let raster = lane_header_raster_bucket(zoom);
-    // At low zoom, draw the name at no less than `LANE_LABEL_MIN_SCREEN_PX` on screen (still
-    // fitted to the header). The boost steps with the bucket, keeping cache keys bounded.
-    let label_size = base_font_size.max(LANE_LABEL_MIN_SCREEN_PX / lane_header_floor_bucket(zoom));
-    let spec = lane_header_svg_spec(
-        name,
-        font,
-        label_size,
-        bold,
-        header_world.width,
-        header_world.height,
-    );
-    let canon_w = spec.width as f32;
-    let canon_h = spec.height as f32;
-    let base_size = f64::from(spec.font_size_centipt) / 100.0;
-    let weight = if bold { "700" } else { "400" };
-    let (lines, fitted_size) = fit_lane_header_lines(
-        name,
-        (f64::from(canon_w) - 6.0).max(24.0),
-        (f64::from(canon_h) - 2.0).max(12.0),
-        base_size,
-        bold,
-    );
-    if lines.is_empty() {
-        return;
-    }
-    let cx_pos = canon_w / 2.0;
-    let line_h = fitted_size * 1.15;
-    let total_h = (lines.len() as f64) * line_h;
-    let start_y = f64::from(canon_h) / 2.0 - total_h / 2.0 + line_h / 2.0;
-    let mut tspans = String::new();
-    for (idx, line) in lines.iter().enumerate() {
-        let ly = start_y + (idx as f64) * line_h;
-        let _ = std::fmt::Write::write_fmt(
-            &mut tspans,
-            format_args!(
-                r#"<tspan x="{cx_pos:.1}" y="{ly:.2}">{}</tspan>"#,
-                xml_escape(line)
-            ),
+            0.0,
+            rgb(LANE_INSERT),
+        );
+        out.fill_stroke_circle(
+            right[0],
+            right[1],
+            4.5,
+            rgb(LANE_INSERT),
+            0.0,
+            rgb(LANE_INSERT),
         );
     }
-
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{raster_w:.0}" height="{raster_h:.0}" viewBox="0 0 {canon_w:.0} {canon_h:.0}"><text x="{cx_pos:.1}" y="{cy:.1}" fill="black" font-family="{font_esc}, Carlito, DejaVu Sans, sans-serif" font-size="{fitted_size:.2}" font-weight="{weight}" text-anchor="middle" dominant-baseline="central">{tspans}</text></svg>"#,
-        cy = canon_h / 2.0,
-        font_esc = xml_escape(font),
-        raster_w = (canon_w * raster).round(),
-        raster_h = (canon_h * raster).round(),
-    );
-
-    // Anchor the canonical SVG at (0, 0) with exact quantized integer dimensions so GPUI's
-    // `snap_bounds` computes an invariant device-pixel atlas size across every pan/zoom frame.
-    let (raster_w, raster_h) = ((canon_w * raster).round(), (canon_h * raster).round());
-    let svg_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(raster_w), px(raster_h)));
-    let center = header_bounds.center();
-    let sf = window.scale_factor();
-    let zoom_f = zoom as f32 / raster;
-    let svg_center = point(px(raster_w / 2.0), px(raster_h / 2.0));
-    let transform = TransformationMatrix::unit()
-        .translate(center.scale(sf))
-        .rotate(radians(-FRAC_PI_2))
-        .scale(size(zoom_f, zoom_f))
-        .translate(point(-svg_center.x, -svg_center.y).scale(sf));
-
-    window.with_content_mask(
-        Some(ContentMask {
-            bounds: header_bounds,
-        }),
-        |window| {
-            let _ = window.paint_svg(
-                svg_bounds,
-                SharedString::from(format!("{}-r{}", spec.cache_key, (raster * 100.0).round())),
-                Some(svg.as_bytes()),
-                transform,
-                color_ink(),
-                cx,
-            );
-        },
-    );
-}
-
-/// Paint a subtle interactive canvas-only cue inside the empty top-left logo box so users know
-/// they can click to add a custom logo (exports leave the logo box completely blank).
-fn paint_empty_logo_placeholder(
-    logo_box_bounds: Bounds<Pixels>,
-    zoom: f64,
-    hovered: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let inset = (6.0 * zoom).clamp(3.0, 10.0) as f32;
-    let inner_w = f32::from(logo_box_bounds.size.width) - inset * 2.0;
-    let inner_h = f32::from(logo_box_bounds.size.height) - inset * 2.0;
-    if inner_w < 24.0 || inner_h < 14.0 {
-        return;
-    }
-
-    let inner = Bounds::new(
-        point(
-            logo_box_bounds.origin.x + px(inset),
-            logo_box_bounds.origin.y + px(inset),
-        ),
-        size(px(inner_w), px(inner_h)),
-    );
-    let bg = if hovered {
-        rgb(ACCENT).into()
-    } else {
-        gpui::transparent_black()
-    };
-    let border = if hovered {
-        rgb(ACCENT_BORDER)
-    } else {
-        rgb(BORDER)
-    };
-    window.paint_quad(quad(
-        inner,
-        Corners::all(px((RADIUS_SM * zoom as f32).clamp(2.0, 6.0))),
-        bg,
-        Edges::all(px(1.0)),
-        border,
-        BorderStyle::Dashed,
-    ));
-
-    let text_color = if hovered {
-        rgb(ACCENT_FOREGROUND).into()
-    } else {
-        rgb(SLIDER_TRACK).into()
-    };
-    let font_size = (11.0 * zoom as f32).clamp(8.5, 13.5);
-    paint_wrapped_text(
-        inner,
-        "Add logo",
-        UI_FONT_FAMILY,
-        font_size,
-        FontWeight::MEDIUM,
-        text_color,
-        TextAlign::Center,
-        window,
-        cx,
-    );
 }

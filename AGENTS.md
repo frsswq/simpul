@@ -1,14 +1,14 @@
 # Engineering Rules (`simpul`)
 
-This repository is a native Rust desktop swimlane flowchart editor built with GPUI.
+This repository is a native Rust desktop swimlane flowchart editor built with Rune.
 Follow these engineering rules for every change in this workspace.
 
 ## Architecture and Crate Boundaries
 
 - Keep all domain logic, layout, routing, crossing hops, undo history, format validation, and `.drawio` / `.vsdx` / `.pdf` / `.svg` / `.png` exporters in `crates/flow-core`.
 - Keep zero-dependency shell kernel primitives (`Effects`, `Seq`, `Token`, `Slot`, `StateSlots`, `CommandRegistry`) in `crates/simpul-kernel`.
-- Keep `crates/flow-core` and `crates/simpul-kernel` free of UI dependencies such as `gpui`, `gpui-pre`, or `gpui-component`.
-- Keep all GPUI views, painting, pointer handlers, and file dialogs in `apps/desktop` (`simpul-desktop`).
+- Keep `crates/flow-core` and `crates/simpul-kernel` free of UI dependencies such as `rune`, `rune-el`, `rune-host`, `gpui`, or `gpui-component`.
+- Keep all Rune views, painting, pointer handlers, and file dialogs in `apps/desktop` (`simpul-desktop`).
 - Keep `apps/desktop/src/main.rs` as a thin binary entrypoint that delegates to `apps/desktop/src/lib.rs`.
 - Keep all UI color tokens, layout dimensions, and shared chrome helpers in `apps/desktop/src/theme.rs` and follow `docs/ui-spec.md`.
 - Keep every `.rs` source file at or below 800 lines.
@@ -22,7 +22,7 @@ Follow these engineering rules for every change in this workspace.
   1. Formal model checking with `everystate` over `specs/*.tla`, paired with debug-mode invariant assertions in `Flow::check_invariants`, `History::check_invariants`, and `check_editor_invariants`.
   2. Static guardrails, formatting, linting, and live verification via `./scripts/guardrails.sh`.
   3. Live CLI export and core verification (`cargo run -p flow-core --example verify_core` and `cargo run -p flow-core --example export_sample -- <dir>`).
-  4. Real desktop application inspection (GPUI binary and `./scripts/guardrails.sh --visio` via `scripts/verify_vsdx_visio.ps1`).
+  4. Real desktop application inspection (Rune headless `--snap`/`--tree`/`--script` checks via `./scripts/capture_ui.sh` and `./scripts/guardrails.sh --visio` via `scripts/verify_vsdx_visio.ps1`).
 
 ## Explicit State Machines
 

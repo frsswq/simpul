@@ -1,19 +1,17 @@
-//! Custom GPUI canvas viewport, swimlane overlay state assembly, and inline text editor.
+//! Rune canvas viewport assembling vector shapes, text/logo overlays, inline text editor,
+//! drag-and-drop file import, and top error banner.
 
 use std::collections::HashSet;
 use std::time::Instant;
 
 use flow_core::{
-    Rect, StepKind, set_line_label_offset, set_line_via, set_row_gap, set_step_row_span,
-    step_at_slot, step_toward,
+    StepKind, set_line_label_offset, set_line_via, set_row_gap, set_step_row_span, step_at_slot,
+    step_toward,
 };
-use gpui::{
-    Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TextAlign, Window, canvas,
-    div, px, rgb,
+use rune::{
+    Cursor, Drag, El, MagnifyEvent, PointerButton, PointerEvent, Tx, WheelEvent, canvas, el, row,
+    text_input,
 };
-use gpui_component::Sizable as _;
-use gpui_component::input::Textarea;
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
@@ -21,35 +19,25 @@ use super::super::pointer::mode_cursor;
 use super::super::state::{
     EditorMode, HeaderSelection, HorizontalGap, HoveredGap, InlineEditTarget, PageViewMode,
 };
-use super::inline_overlay::{build_inline_overlay_spec, measure_inline_editor_size};
+use super::inline_overlay::build_inline_overlay_spec;
 use crate::canvas_geom::GridDropTarget;
 use crate::paint::{CanvasPaintState, GapIndicator, LogoImageCache, SlotDropPreview, paint_canvas};
 use crate::theme::{
-    CARD, DESTRUCTIVE, HOVER, MUTED_FOREGROUND, RADIUS_SM, RING, SPACE_1, SPACE_2, SPACE_3,
-    TYPE_CONTROL, shadow_popover,
+    CARD, DESTRUCTIVE, FOREGROUND, HOVER, PASTEBOARD, RADIUS_SM, RING, SPACE_1, SPACE_2, SPACE_3,
+    TYPE_CONTROL, WEIGHT_BOLD, WEIGHT_MEDIUM, WEIGHT_NORMAL, diagram_text_style, rgb,
+    shadow_popover, typeset_with,
 };
 
-/// Per-window bounded GPU texture cache slot stored in `FlowchartEditor::slots`.
 static LOGO_CACHE_SLOT: Slot<LogoImageCache> = Slot::new();
 
-/// Measured inner padding of `Textarea::xsmall()` around its text: a small left inset, a wide
-/// right inset (scrollbar gutter), and no top inset. The snug editor size reserves 30 px across
-/// and 16 px down, so the text sits left and high unless the editor is shifted to compensate.
-const TEXTAREA_PAD_LEFT: f32 = 4.0;
-const TEXTAREA_PAD_RIGHT: f32 = 26.0;
-const TEXTAREA_PAD_TOP: f32 = 0.0;
-/// Vertical space the snug editor size reserves around the text (see `compute_inline_editor_dimensions`).
-const TEXTAREA_RESERVED_Y: f32 = 16.0;
-/// Distance from the text box to the outside of the visible editing frame (border + padding).
-const EDIT_FRAME_OUTSET: f32 = 4.0;
-
 impl FlowchartEditor {
-    pub(in crate::editor) fn render_canvas_viewport(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let logo_cache = self.slots.update(&LOGO_CACHE_SLOT, |cache| cache.clone());
+    pub(in crate::editor) fn render_canvas_viewport(&self) -> El {
+        let paint_start = Instant::now();
+        let logo_cache = self
+            .slots
+            .get(&LOGO_CACHE_SLOT)
+            .cloned()
+            .unwrap_or_default();
         let (mut live, off_page_connectors, mut page_break_cols) = self.active_page_info();
         if let EditorMode::DraggingPageBreak {
             original_col,
@@ -119,16 +107,12 @@ impl FlowchartEditor {
             }
             dragging_line_label = Some(line_id.clone());
         }
+
         let cached = self.cached_displayed_layout(&live, is_live_preview);
         let layout = &*cached.layout;
         let is_page_preview = self.page_view_mode() != PageViewMode::All;
         let camera = self.camera;
-        let selection = self.selection.clone();
-        let selected_lane = self.selected_lane.clone();
-        let editing_step = self.mode.editing_step_id().map(str::to_owned);
-        let editing_document = self.mode.editing_document_step_id().map(str::to_owned);
-        let editing_lane = self.mode.editing_lane_id().map(str::to_owned);
-        let editing_field = self.mode.editing_field().map(str::to_owned);
+
         let selected_header_field = self.selected_header().map(|h| match h {
             HeaderSelection::Title => "title",
             HeaderSelection::Code => "code",
@@ -158,18 +142,11 @@ impl FlowchartEditor {
                 current_gap,
                 ..
             } => Some(horizontal_gap_indicator(*target, *current_gap, true)),
-            EditorMode::InlineEditing {
-                target: InlineEditTarget::HorizontalGap(target),
-            } => Some(horizontal_gap_indicator(
-                *target,
-                Self::effective_horizontal_gap(&live, *target),
-                true,
-            )),
             EditorMode::ResizingRowGap {
                 lane_id,
                 track,
-                is_lane_bottom,
                 current_gap,
+                is_lane_bottom,
                 ..
             } => Some(GapIndicator::Row {
                 lane_id: lane_id.clone(),
@@ -178,107 +155,57 @@ impl FlowchartEditor {
                 gap_px: *current_gap,
                 active: true,
             }),
-            EditorMode::Idle => self.hovered_gap().map(|hg| match hg {
-                HoveredGap::Horizontal(target) => horizontal_gap_indicator(
+            EditorMode::Idle => match self.hovered_gap() {
+                Some(HoveredGap::Horizontal(target)) => Some(horizontal_gap_indicator(
                     target,
                     Self::effective_horizontal_gap(&live, target),
                     false,
-                ),
-                HoveredGap::Row {
+                )),
+                Some(HoveredGap::Row {
                     lane_id,
                     track,
                     is_lane_bottom,
-                } => GapIndicator::Row {
+                }) => Some(GapIndicator::Row {
                     gap_px: live.spacing.effective_row_gap_px(&lane_id, track),
                     lane_id,
                     track,
                     is_lane_bottom,
                     active: false,
-                },
-            }),
+                }),
+                None => None,
+            },
             _ => None,
         };
-        let hovered_step = self.hover.step_id().map(str::to_owned);
-        let hovered_arrow = self.hover.arrow().map(|(id, side)| (id.to_owned(), side));
-        let autoconnect_target = hovered_arrow
-            .as_ref()
-            .and_then(|(step_id, side)| step_toward(&live, step_id, *side).map(|s| s.id.clone()));
-        let connect_source_step = match &self.mode {
-            EditorMode::ConnectingFromStep { from_step } => Some(from_step.clone()),
-            _ => None,
-        };
-        let connection_preview = self.build_connection_preview(&live, layout);
 
-        // Swimlane drop-target highlight, shown only while a shape is being dragged.
         let mut active_container_lanes = HashSet::new();
         let mut dragging_over_lane = false;
-        if let EditorMode::MovingSteps {
-            target,
-            moved: true,
-            ..
-        }
-        | EditorMode::DraggingPaletteShape {
-            target: Some(target),
-            dragged: true,
-            ..
-        } = &self.mode
-        {
-            dragging_over_lane = true;
-            active_container_lanes.insert(target.lane_id().to_owned());
-        }
-
-        // Orange horizontal insertion seam while reordering or inserting a swimlane.
-        let lane_insert_index = match &self.mode {
-            EditorMode::ReorderingLane {
-                lane_id,
-                target_index,
+        let mut lane_insert_index = None;
+        let mut slot_drop_preview = None;
+        match &self.mode {
+            EditorMode::MovingSteps {
+                anchor_id,
+                target,
                 moved: true,
                 ..
             } => {
-                let from_idx = live
-                    .lanes
-                    .iter()
-                    .position(|l| l.id == *lane_id)
-                    .unwrap_or(0);
-                let seam = if *target_index > from_idx {
-                    *target_index + 1
-                } else {
-                    *target_index
-                };
-                Some(seam.min(live.lanes.len()))
-            }
-            EditorMode::DraggingPaletteLane {
-                insert_index: Some(idx),
-                dragged: true,
-                ..
-            } => Some(*idx),
-            _ => None,
-        };
-
-        let slot_drop_preview = match &self.mode {
-            EditorMode::MovingSteps {
-                anchor_id,
-                step_ids,
-                start_slot,
-                target,
-                moved: true,
-            } if *target != GridDropTarget::Cell(start_slot.clone()) => {
-                let shape_kind = live
+                dragging_over_lane = true;
+                active_container_lanes.insert(drop_target_lane(target).to_owned());
+                let kind = live
                     .steps
                     .iter()
                     .find(|s| s.id == *anchor_id)
                     .map_or(StepKind::Process, |s| s.kind);
-                let is_swap = step_ids.len() <= 1
-                    && matches!(
-                        target,
-                        GridDropTarget::Cell(slot)
-                            if step_at_slot(&live, slot).is_some_and(|other| other.id != *anchor_id)
-                    );
-                Some(SlotDropPreview {
+                let is_swap = match target {
+                    GridDropTarget::Cell(slot) => {
+                        step_at_slot(&live, slot).is_some_and(|s| s.id != *anchor_id)
+                    }
+                    _ => false,
+                };
+                slot_drop_preview = Some(SlotDropPreview {
                     target: target.clone(),
-                    shape_kind,
+                    shape_kind: kind,
                     is_swap,
-                })
+                });
             }
             EditorMode::DraggingPaletteShape {
                 kind,
@@ -286,31 +213,46 @@ impl FlowchartEditor {
                 dragged: true,
                 ..
             } => {
-                let effective = match target {
-                    GridDropTarget::Cell(slot) if step_at_slot(&live, slot).is_some() => {
-                        GridDropTarget::InsertColumn {
-                            lane: slot.lane.clone(),
-                            track: slot.track,
-                            col: slot.col,
-                        }
-                    }
-                    other => other.clone(),
-                };
-                Some(SlotDropPreview {
-                    target: effective,
+                dragging_over_lane = true;
+                active_container_lanes.insert(drop_target_lane(target).to_owned());
+                slot_drop_preview = Some(SlotDropPreview {
+                    target: target.clone(),
                     shape_kind: *kind,
                     is_swap: false,
-                })
+                });
             }
+            EditorMode::ReorderingLane {
+                target_index,
+                moved: true,
+                ..
+            } => {
+                lane_insert_index = Some(*target_index);
+            }
+            EditorMode::DraggingPaletteLane {
+                insert_index: Some(idx),
+                dragged: true,
+                ..
+            } => {
+                lane_insert_index = Some(*idx);
+            }
+            _ => {}
+        }
+
+        let autoconnect_target = self
+            .hover
+            .arrow()
+            .and_then(|(sid, side)| step_toward(&live, sid, side).map(|s| s.id.clone()));
+        let connect_source_step = match &self.mode {
+            EditorMode::ConnectingFromStep { from_step } => Some(from_step.as_str()),
             _ => None,
         };
-
-        let marquee_world = match &self.mode {
+        let connection_preview = self.build_connection_preview(&live, layout);
+        let marquee_world = match self.mode {
             EditorMode::MarqueeSelect {
                 start_world,
                 current_world,
                 ..
-            } => Some(Rect::new(
+            } => Some(flow_core::Rect::new(
                 start_world.x.min(current_world.x),
                 start_world.y.min(current_world.y),
                 (start_world.x - current_world.x).abs(),
@@ -318,293 +260,218 @@ impl FlowchartEditor {
             )),
             _ => None,
         };
+        let hovered_port = self.hovered_port();
+        let hovered_port_ref = hovered_port
+            .as_ref()
+            .map(|p| (p.step_id.as_str(), p.side, p.anchor));
 
-        let show_minimap = self.show_minimap();
-        let show_grid = self.show_grid();
-        let hovered_logo = self.hovered_logo();
-        let hovered_port = matches!(self.mode, EditorMode::Idle)
-            .then(|| self.hovered_port())
-            .flatten();
-        let perf_handle = self.perf_handle();
-        let view_entity = cx.entity().downgrade();
-        let hover_cursor = self.hover_cursor();
-        let drag_cursor = mode_cursor(&self.mode);
-        let selection = if is_page_preview {
-            HashSet::new()
-        } else {
-            selection
-        };
-        // Hover affordances and resize handles belong to the idle pointer, not to an active drag.
-        let pointer_idle = matches!(self.mode, EditorMode::Idle);
-        let hovered_step = if is_page_preview || !pointer_idle {
-            None
-        } else {
-            hovered_step
-        };
-        let hovered_arrow = if is_page_preview || !pointer_idle {
-            None
-        } else {
-            hovered_arrow
+        let paint_state = CanvasPaintState {
+            flow: &live,
+            layout,
+            hops: &cached.hops,
+            logo_cache: &logo_cache,
+            camera,
+            selection: &self.selection,
+            selected_lane: self.selected_lane.as_deref(),
+            active_container_lanes: &active_container_lanes,
+            dragging_over_lane,
+            lane_insert_index,
+            editing_step: self.mode.editing_step_id(),
+            editing_document: self.mode.editing_document_step_id(),
+            editing_lane: self.mode.editing_lane_id(),
+            editing_field: self.mode.editing_field(),
+            selected_header_field,
+            selected_document_step: selected_document_step.as_deref(),
+            hovered_logo: self.hovered_logo(),
+            doc_drop_target: doc_drop_target.as_deref(),
+            dragging_line_label: dragging_line_label.as_deref(),
+            gap_indicator,
+            hovered_step: if is_page_preview {
+                None
+            } else {
+                self.hover.step_id()
+            },
+            show_span_handles: !is_page_preview && self.mode.is_idle(),
+            hovered_port: if is_page_preview {
+                None
+            } else {
+                hovered_port_ref
+            },
+            hovered_arrow: if is_page_preview {
+                None
+            } else {
+                self.hover.arrow()
+            },
+            autoconnect_target: autoconnect_target.as_deref(),
+            connect_source_step,
+            connection_preview,
+            marquee_world,
+            slot_drop_preview,
+            page_break_cols: if is_page_preview {
+                &[]
+            } else {
+                &page_break_cols
+            },
+            off_page_connectors: &off_page_connectors,
+            show_minimap: self.show_minimap(),
+            show_grid: self.show_grid(),
         };
 
-        let error_banner = self
-            .status()
-            .filter(|status| status.is_error)
-            .map(|status| status.text.clone());
-        let inline_overlay = self
-            .mode
-            .editing_target()
-            .and_then(|target| build_inline_overlay_spec(target, &live, layout, camera));
+        let vp_w = self.canvas_rect[2].max(640.0);
+        let vp_h = self.canvas_rect[3].max(400.0);
+        let painted = paint_canvas(vp_w, vp_h, &paint_state);
+        if let Some(perf) = self.perf_handle() {
+            perf.record_paint(paint_start.elapsed().as_secs_f64() * 1000.0);
+        }
 
-        div()
-            .id("flowchart-canvas-viewport")
-            .relative()
-            .flex_1()
+        let active_cursor = mode_cursor(&self.mode).unwrap_or_else(|| self.hover_cursor());
+
+        let mut viewport = el()
+            .key("canvas-viewport")
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
             .h_full()
-            .overflow_hidden()
-            .cursor(hover_cursor)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_canvas_mouse_down))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.open_context_menu(event.position, window, cx);
-                }),
-            )
-            .on_scroll(cx.listener(Self::on_canvas_scroll_wheel))
+            .fill(rgb(PASTEBOARD))
+            .clip_soft(0.0)
+            .cursor(active_cursor)
+            .pointer_buttons([PointerButton::Middle])
+            .on_pointer_move_local(|s: &mut FlowchartEditor, ev: PointerEvent, tx: &mut Tx| {
+                s.on_canvas_pointer_move(ev, tx);
+            })
+            .on_drag(|s: &mut FlowchartEditor, drag: &mut Drag, tx: &mut Tx| {
+                s.on_canvas_drag(drag, tx);
+            })
+            .on_secondary_press_local(|s: &mut FlowchartEditor, ev: PointerEvent, tx: &mut Tx| {
+                s.open_canvas_context_menu(ev, tx);
+            })
+            .on_wheel(|s: &mut FlowchartEditor, ev: WheelEvent, _tx: &mut Tx| s.on_canvas_wheel(ev))
+            .on_magnify(|s: &mut FlowchartEditor, ev: MagnifyEvent, _tx: &mut Tx| {
+                s.on_canvas_magnify(ev)
+            })
             .child(
-                canvas(
-                    move |bounds, _window, cx| {
-                        let _ = view_entity.update(cx, |this, _cx| {
-                            this.canvas_bounds = bounds;
-                            if this.needs_initial_fit
-                                && f64::from(bounds.size.width) > 40.0
-                                && f64::from(bounds.size.height) > 40.0
-                            {
-                                this.needs_initial_fit = false;
-                                this.fit_view();
-                            }
-                        });
-                        bounds
-                    },
-                    move |bounds, _, window, cx| {
-                        if let Some(style) = drag_cursor {
-                            window.set_window_cursor_style(style);
-                        }
-                        let paint_state = CanvasPaintState {
-                            flow: &live,
-                            layout: &cached.layout,
-                            hops: &cached.hops,
-                            logo_cache: &logo_cache,
-                            camera,
-                            selection: &selection,
-                            selected_lane: selected_lane.as_deref(),
-                            active_container_lanes: &active_container_lanes,
-                            dragging_over_lane,
-                            lane_insert_index,
-                            editing_step: editing_step.as_deref(),
-                            editing_document: editing_document.as_deref(),
-                            editing_lane: editing_lane.as_deref(),
-                            editing_field: editing_field.as_deref(),
-                            selected_header_field,
-                            selected_document_step: selected_document_step.as_deref(),
-                            hovered_logo,
-                            doc_drop_target: doc_drop_target.as_deref(),
-                            dragging_line_label: dragging_line_label.as_deref(),
-                            gap_indicator: gap_indicator.clone(),
-                            hovered_step: hovered_step.as_deref(),
-                            show_span_handles: pointer_idle,
-                            hovered_port: hovered_port
-                                .as_ref()
-                                .map(|p| (p.step_id.as_str(), p.side, p.anchor)),
-                            hovered_arrow: hovered_arrow
-                                .as_ref()
-                                .map(|(id, side)| (id.as_str(), *side)),
-                            autoconnect_target: autoconnect_target.as_deref(),
-                            connect_source_step: connect_source_step.as_deref(),
-                            connection_preview: connection_preview.clone(),
-                            marquee_world,
-                            slot_drop_preview: slot_drop_preview.clone(),
-                            page_break_cols: &page_break_cols,
-                            off_page_connectors: &off_page_connectors,
-                            show_minimap,
-                            show_grid,
-                        };
-                        let paint_start = Instant::now();
-                        paint_canvas(bounds, &paint_state, window, cx);
-                        if let Some(perf) = perf_handle.as_ref() {
-                            perf.record_paint(paint_start.elapsed().as_secs_f64() * 1000.0);
-                        }
-                    },
+                canvas(painted.shape)
+                    .key("diagram-vector-layer")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full(),
+            );
+
+        for overlay in painted.overlays {
+            viewport = viewport.child(overlay);
+        }
+
+        // Inline canvas text editor overlay (steps, documents, lane headers, connector labels, title/code)
+        if let Some(target) = self.mode.editing_target()
+            && !matches!(target, InlineEditTarget::SheetTab(_))
+            && let Some(spec) = build_inline_overlay_spec(target, &live, layout, camera)
+        {
+            let weight = if spec.bold {
+                WEIGHT_BOLD
+            } else {
+                WEIGHT_NORMAL
+            };
+            let ts = diagram_text_style(
+                &spec.font_family,
+                spec.font_size,
+                weight,
+                spec.font_size * spec.line_ratio,
+            );
+            let mut input_el = text_input(&self.inline_editor, ts)
+                .key("inline-editor")
+                .label("Inline text editor")
+                .w_full()
+                .h_full()
+                .color(rgb(FOREGROUND))
+                .align(spec.align)
+                .align_y(rune::Align::Center)
+                .on_edit(|s: &mut FlowchartEditor| &mut s.inline_editor)
+                .on_submit(|s: &mut FlowchartEditor, tx: &mut Tx| {
+                    let val = s.inline_editor.text.clone();
+                    s.commit_inline_edit(Some(val), Some(tx));
+                })
+                .on_focus_change(|s: &mut FlowchartEditor, focused: bool, tx: &mut Tx| {
+                    if !focused && s.mode.is_editing() {
+                        let val = s.inline_editor.text.clone();
+                        s.commit_inline_edit(Some(val), Some(tx));
+                    }
+                });
+            if matches!(target, InlineEditTarget::HorizontalGap(_)) {
+                input_el = input_el.single_line();
+            }
+
+            let mut box_el = el()
+                .key("inline-editor-shell")
+                .absolute(spec.rect.x as f32, spec.rect.y as f32)
+                .size(
+                    (spec.rect.width as f32).max(28.0),
+                    (spec.rect.height as f32).max(24.0),
                 )
-                .size_full(),
-            )
-            .children(error_banner.map(|text| {
-                // Errors (for example a file that can't be opened) appear here, at the top of the
-                // canvas, until dismissed or replaced, so they are hard to miss.
-                div()
-                    .absolute()
-                    .top(px(SPACE_3))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
+                .px(3.0)
+                .py(2.0)
+                .center()
+                .child(input_el);
+            if spec.boxed || spec.paper_pill {
+                box_el = box_el
+                    .radius(RADIUS_SM)
+                    .fill(rgb(CARD))
+                    .border(1.5, rgb(RING))
+                    .box_shadow(shadow_popover());
+            } else if spec.edit_frame {
+                box_el = box_el.radius(3.0).fill(rgb(CARD)).border(1.5, rgb(RING));
+            }
+            viewport = viewport.child(box_el);
+        }
+
+        // Top error banner (dismissible)
+        if let Some(status) = self.status_message()
+            && status.is_error
+        {
+            viewport = viewport.child(
+                row()
+                    .key("canvas-error-banner")
+                    .absolute(16.0, 12.0)
+                    .max_w((vp_w - 32.0).max(240.0))
+                    .px(SPACE_3)
+                    .py(SPACE_2)
+                    .gap(SPACE_2)
+                    .items_center()
+                    .radius(RADIUS_SM)
+                    .fill(rgb(CARD))
+                    .border(1.5, rgb(DESTRUCTIVE))
+                    .box_shadow(shadow_popover())
                     .child(
-                        div()
-                            .id("canvas-error-banner")
-                            .max_w(px(640.0))
-                            .mx(px(SPACE_3))
-                            .px(px(SPACE_3))
-                            .py(px(SPACE_2))
-                            .flex()
-                            .items_start()
-                            .gap(px(SPACE_3))
-                            .bg(rgb(CARD))
-                            .border_1()
-                            .border_color(rgb(DESTRUCTIVE))
-                            .rounded(px(RADIUS_SM))
-                            .shadow(shadow_popover())
-                            .occlude()
-                            .on_scroll(|_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .line_height(px(TYPE_CONTROL.size * 1.4))
-                                    .text_color(rgb(DESTRUCTIVE))
-                                    .child(text),
-                            )
-                            .child(
-                                div()
-                                    .id("canvas-error-dismiss")
-                                    .flex_shrink_0()
-                                    .px(px(SPACE_2))
-                                    .rounded(px(RADIUS_SM))
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .text_color(rgb(MUTED_FOREGROUND))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.update_chrome(|chrome| chrome.status = None);
-                                        cx.notify();
-                                    }))
-                                    .child("Dismiss"),
-                            ),
+                        typeset_with(
+                            TYPE_CONTROL,
+                            WEIGHT_MEDIUM,
+                            DESTRUCTIVE,
+                            status.text.as_str(),
+                        )
+                        .wrap(),
                     )
-            }))
-            .children(inline_overlay.map(|spec| {
-                let editor_val = self.inline_editor.read(cx).value();
-                let line_h = (spec.font_size * spec.line_ratio).max(11.0);
-                let weight = if spec.bold {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::NORMAL
-                };
-                let mut editor = Textarea::new(&self.inline_editor)
-                    .xsmall()
-                    .appearance(false)
-                    .font_family(spec.font_family.clone())
-                    .text_size(px(spec.font_size))
-                    .line_height(px(line_h))
-                    .font_weight(weight)
-                    .text_color(rgb(0x111111));
-                editor = match spec.align {
-                    TextAlign::Center => editor.text_center(),
-                    TextAlign::Right => editor.text_right(),
-                    TextAlign::Left => editor.text_left(),
-                };
-                if spec.boxed {
-                    let pad = f64::from(SPACE_1);
-                    div()
-                        .absolute()
-                        .left(px((spec.rect.x + pad) as f32))
-                        .top(px((spec.rect.y + pad) as f32))
-                        .w(px((spec.rect.width - pad * 2.0).max(80.0) as f32))
-                        .h(px((spec.rect.height - pad * 2.0).max(34.0) as f32))
-                        .bg(rgb(CARD))
-                        .rounded(px(RADIUS_SM))
-                        .border_2()
-                        .border_color(rgb(RING))
-                        .shadow(shadow_popover())
-                        .occlude()
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .child(editor.w_full().h_full())
-                } else {
-                    // `Textarea` paints its text buffer left-aligned inside its own width, so
-                    // size it snugly to the shaped text width and let the flex shell position it
-                    // centered/right-aligned to match the painted canvas text 1:1.
-                    let max_w = spec.rect.width.max(32.0) as f32;
-                    let max_h = spec.rect.height.max(f64::from(line_h) + 8.0) as f32;
-                    let (content_w, content_h) = measure_inline_editor_size(
-                        window,
-                        &editor_val,
-                        &spec,
-                        line_h,
-                        weight,
-                        max_w,
-                        max_h,
-                    );
-                    // Compensate the uneven `Textarea` padding so its text lands on the painted
-                    // text: a right- or left-aligned editor grows outward by its inset on that
-                    // side, a centered editor shifts by half the difference, and every editor
-                    // moves down by the unused top reserve.
-                    let (grow_left, grow_right, shift_x) = match spec.align {
-                        TextAlign::Center => {
-                            (0.0, 0.0, (TEXTAREA_PAD_RIGHT - TEXTAREA_PAD_LEFT) * 0.5)
-                        }
-                        TextAlign::Right => (0.0, TEXTAREA_PAD_RIGHT, 0.0),
-                        TextAlign::Left => (TEXTAREA_PAD_LEFT, 0.0, 0.0),
-                    };
-                    let shift_y = TEXTAREA_RESERVED_Y * 0.5 - TEXTAREA_PAD_TOP;
-                    // A visible editing frame sits outside the text box (border + padding), so
-                    // the content box stays exactly on the painted text.
-                    let frame_out = if spec.edit_frame {
-                        EDIT_FRAME_OUTSET
-                    } else {
-                        0.0
-                    };
-                    let mut shell = div()
-                        .absolute()
-                        .left(px(spec.rect.x as f32 - grow_left - frame_out))
-                        .top(px(spec.rect.y as f32 - frame_out))
-                        .w(px(max_w + grow_left + grow_right + frame_out * 2.0))
-                        .h(px(max_h + frame_out * 2.0))
-                        .flex()
-                        .items_center()
-                        .occlude()
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        });
-                    shell = match spec.align {
-                        TextAlign::Center => shell.justify_center(),
-                        TextAlign::Right => shell.justify_end(),
-                        TextAlign::Left => shell.justify_start(),
-                    };
-                    if spec.paper_pill {
-                        shell = shell.bg(rgb(CARD)).rounded(px(2.0));
-                    }
-                    if spec.edit_frame {
-                        shell = shell
-                            .bg(rgb(CARD))
-                            .rounded(px(RADIUS_SM))
-                            .border_1()
-                            .border_color(rgb(RING))
-                            .p(px(frame_out - 1.0));
-                    }
-                    shell.child(
-                        div()
-                            .relative()
-                            .left(px(shift_x))
-                            .top(px(shift_y))
-                            .child(editor.p_0().w(px(content_w)).h(px(content_h))),
-                    )
-                }
-            }))
+                    .child(
+                        el().key("canvas-error-dismiss")
+                            .px(SPACE_1)
+                            .radius(3.0)
+                            .hover(rgb(HOVER))
+                            .cursor(Cursor::Pointer)
+                            .on_press(|s: &mut FlowchartEditor| {
+                                s.update_chrome(|c| c.status = None);
+                            })
+                            .child(typeset_with(TYPE_CONTROL, WEIGHT_BOLD, FOREGROUND, "x")),
+                    ),
+            );
+        }
+
+        viewport
+    }
+}
+
+fn drop_target_lane(target: &GridDropTarget) -> &str {
+    match target {
+        GridDropTarget::Cell(slot) => &slot.lane,
+        GridDropTarget::InsertColumn { lane, .. } | GridDropTarget::InsertTrack { lane, .. } => {
+            lane
+        }
     }
 }

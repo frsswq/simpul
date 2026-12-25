@@ -66,7 +66,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
         "HopsMetrics",
         "line_hops_with_metrics return type",
     ),
-    ("flow_core", "LaneBox", "Frame::lanes element type"),
     (
         "flow_core",
         "LaneLayout",
@@ -94,11 +93,6 @@ const ALLOWLIST: &[(&str, &str, &str)] = &[
         "flow_core",
         "RouteMetrics",
         "LayoutMetrics::route field type",
-    ),
-    (
-        "flow_core",
-        "TextStyle",
-        "Flow/Step/Lane/Line typography style field type",
     ),
     (
         "flow_core",

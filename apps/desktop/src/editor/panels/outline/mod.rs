@@ -2,123 +2,27 @@
 //! from start to finish in logical execution order, with live two-way sync against the canvas.
 
 mod actions;
-mod fields;
-mod row;
 
-use std::cell::RefCell;
+use std::collections::HashMap;
 
-use gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
-};
-use gpui_component::input::{InputEvent, InputState};
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex};
-use simpul_kernel::Slot;
+use flow_core::{Flow, OutlineNext, OutlineRow, Step, StepKind, step_by_id};
+use rune::{Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, row, text_input};
 
 use super::super::FlowchartEditor;
-use super::super::icons::{ICON_CLOSE, ICON_OUTLINE, svg_icon};
-use super::super::state::{
-    EditorMode, OUTLINE_SIDEBAR_SLOT, OutlineInteraction, OutlineSidebarState,
+use super::super::icons::{
+    ICON_CLOSE, ICON_OUTLINE, ICON_PLUS, ICON_TRASH, shape_icon_svg, svg_icon,
 };
+use super::super::state::{EditorMode, OUTLINE_SIDEBAR_SLOT, OutlineInteraction};
 use crate::theme::{
-    ACCENT_BORDER, BACKGROUND, BORDER_SUBTLE, FOREGROUND, HOVER, ICON_SM, MUTED_FOREGROUND,
-    RADIUS_SM, SIDEBAR, SIDEBAR_BORDER, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, TYPE_CAPTION,
-    TYPE_CONTROL, TYPE_LABEL, TYPE_NUMERIC, font_features_tabular,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE,
+    FOREGROUND, HOVER, ICON_SM, MUTED_FOREGROUND, RADIUS_SM, RADIUS_XS, RING, SIDEBAR,
+    SIDEBAR_BORDER, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL,
+    TYPE_NUMERIC, WEIGHT_MEDIUM, WEIGHT_NORMAL, WEIGHT_SEMIBOLD, rgb, typeset, typeset_with,
 };
-
-/// GPUI widgets for the right outline sidebar stored in `StateSlots` (zero flat fields on editor).
-pub(in crate::editor) struct OutlineUiWidgets {
-    pub input: gpui::Entity<InputState>,
-    pub scroll: ScrollHandle,
-    pub shown_step: RefCell<Option<String>>,
-    /// Maps each rendered child index in `outline-list-scroll` to its `step_id` (`None` for section headers).
-    pub row_items: RefCell<Vec<Option<String>>>,
-    _subscription: Subscription,
-}
-
-impl OutlineUiWidgets {
-    /// Resolve the outline row `step_id` under `screen_pos` during a vertical drag-to-swap,
-    /// returning `None` when outside the list bounds or over `exclude_step_id`.
-    pub(super) fn hit_swap_target(
-        &self,
-        screen_pos: gpui::Point<gpui::Pixels>,
-        exclude_step_id: &str,
-    ) -> Option<String> {
-        let bounds = self.scroll.bounds();
-        let left = f64::from(bounds.left());
-        let right = f64::from(bounds.right());
-        let top = f64::from(bounds.top());
-        let bottom = f64::from(bounds.bottom());
-        if right - left <= 1.0 || bottom - top <= 1.0 {
-            return None;
-        }
-        let sx = f64::from(screen_pos.x);
-        let sy = f64::from(screen_pos.y);
-        if sx < left - 16.0 || sx > right + 16.0 || sy < top - 8.0 || sy > bottom + 8.0 {
-            return None;
-        }
-        let content_y = sy - f64::from(self.scroll.offset().y);
-        let items = self.row_items.borrow();
-        for (idx, entry) in items.iter().enumerate() {
-            let Some(step_id) = entry.as_deref() else {
-                continue;
-            };
-            if let Some(item_bounds) = self.scroll.bounds_for_item(idx) {
-                let iy0 = f64::from(item_bounds.top());
-                let iy1 = f64::from(item_bounds.bottom());
-                if content_y >= iy0 && content_y <= iy1 {
-                    return (step_id != exclude_step_id).then(|| step_id.to_owned());
-                }
-            }
-        }
-        None
-    }
-}
-
-pub(in crate::editor) static OUTLINE_UI_SLOT: Slot<OutlineUiWidgets> = Slot::new();
 
 impl FlowchartEditor {
-    /// Initialize outline sidebar state and GPUI widgets in `StateSlots`.
-    pub(in crate::editor) fn init_outline_sidebar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.slots
-            .insert(&OUTLINE_SIDEBAR_SLOT, OutlineSidebarState::default());
-        let input = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if !this.outline_is_editing_text() {
-                    return;
-                }
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let val = state.read(cx).value().to_string();
-                    this.commit_outline_text_edit(val, window, cx);
-                }
-            },
-        );
-        self.slots.insert(
-            &OUTLINE_UI_SLOT,
-            OutlineUiWidgets {
-                input,
-                scroll: ScrollHandle::new(),
-                shown_step: RefCell::new(None),
-                row_items: RefCell::new(Vec::new()),
-                _subscription: subscription,
-            },
-        );
-    }
-
     /// Render the collapsible, resizable right outline sidebar when expanded.
-    pub(in crate::editor) fn render_outline_sidebar(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(in crate::editor) fn render_outline_sidebar(&self) -> Option<El> {
         let state = self.slots.get(&OUTLINE_SIDEBAR_SLOT)?;
         if !state.is_open() {
             return None;
@@ -128,224 +32,448 @@ impl FlowchartEditor {
         let resizing = matches!(self.mode, EditorMode::ResizingOutlineSidebar { .. });
         let outline = self.cached_outline();
         let flow = self.flow();
+        let steps_by_id = step_by_id(flow);
         let total_steps = flow.steps.len();
 
-        // Sync canvas selection -> sidebar scroll once per selection change.
-        let active_step_id = self
-            .single_selected_step_id()
-            .or_else(|| self.selected_document());
-        let mut list = v_flex()
-            .id("outline-list-scroll")
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .overflow_y_scroll();
-
-        if let Some(ui) = self.slots.get(&OUTLINE_UI_SLOT) {
-            if let Some(ref sel_id) = active_step_id {
-                let needs_scroll = ui.shown_step.borrow().as_deref() != Some(sel_id.as_str());
-                if needs_scroll {
-                    let child_idx = outline
-                        .steps
-                        .iter()
-                        .position(|r| r.step_id == *sel_id)
-                        .or_else(|| {
-                            outline
-                                .disconnected
-                                .iter()
-                                .position(|r| r.step_id == *sel_id)
-                                .map(|j| outline.steps.len() + 1 + j)
-                        });
-                    if let Some(idx) = child_idx {
-                        ui.scroll.scroll_to_item(idx);
-                    }
-                    *ui.shown_step.borrow_mut() = Some(sel_id.clone());
-                }
-            } else {
-                *ui.shown_step.borrow_mut() = None;
-            }
-            list = list.track_scroll(&ui.scroll);
+        let mut rows_col = col().w_full().padding(SPACE_1_5).gap(SPACE_1);
+        for item in &outline.steps {
+            rows_col = rows_col.child(self.render_outline_row(item, &interaction, &steps_by_id));
         }
-
-        let mut rendered_items: Vec<Option<String>> = Vec::new();
+        if !outline.disconnected.is_empty() {
+            rows_col = rows_col.child(el().w_full().px(SPACE_1).pt(SPACE_2).pb(2.0).child(
+                typeset_with(
+                    TYPE_CAPTION,
+                    WEIGHT_SEMIBOLD,
+                    MUTED_FOREGROUND,
+                    format!("DISCONNECTED ({})", outline.disconnected.len()),
+                ),
+            ));
+            for item in &outline.disconnected {
+                rows_col =
+                    rows_col.child(self.render_outline_row(item, &interaction, &steps_by_id));
+            }
+        }
         if total_steps == 0 {
-            list = list.child(
-                v_flex()
-                    .w_full()
-                    .py(px(24.0))
-                    .px(px(SPACE_3))
-                    .items_center()
-                    .gap(px(SPACE_1))
-                    .child(
-                        div()
-                            .text_size(px(TYPE_CONTROL.size))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(FOREGROUND))
-                            .child("No steps yet"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TYPE_LABEL.size))
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child("Drag shapes onto the canvas to build this flowchart."),
-                    ),
+            rows_col = rows_col.child(
+                el().w_full()
+                    .py(28.0)
+                    .center()
+                    .child(typeset(TYPE_LABEL, "No steps in this sheet yet.")),
             );
-        } else {
-            for row_data in &outline.steps {
-                if let Some(card) = self.render_outline_row(row_data, &interaction, false, cx) {
-                    rendered_items.push(Some(row_data.step_id.clone()));
-                    list = list.child(card);
-                }
-            }
-
-            if !outline.disconnected.is_empty() {
-                rendered_items.push(None);
-                list = list.child(
-                    h_flex()
-                        .w_full()
-                        .px(px(SPACE_2))
-                        .py(px(SPACE_1))
-                        .bg(rgb(BACKGROUND))
-                        .border_b_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .items_center()
-                        .gap(px(SPACE_1_5))
-                        .child(
-                            div()
-                                .text_size(px(TYPE_CAPTION.size))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(MUTED_FOREGROUND))
-                                .child(SharedString::from(format!(
-                                    "DISCONNECTED ({})",
-                                    outline.disconnected.len()
-                                ))),
-                        ),
-                );
-                for row_data in &outline.disconnected {
-                    if let Some(card) = self.render_outline_row(row_data, &interaction, true, cx) {
-                        rendered_items.push(Some(row_data.step_id.clone()));
-                        list = list.child(card);
-                    }
-                }
-            }
-        }
-        if let Some(ui) = self.slots.get(&OUTLINE_UI_SLOT) {
-            *ui.row_items.borrow_mut() = rendered_items;
         }
 
-        let header = h_flex()
-            .w_full()
-            .h(px(34.0))
-            .flex_shrink_0()
-            .px(px(SPACE_2))
-            .bg(rgb(BACKGROUND))
-            .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_1_5))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_1_5))
-                    .child(svg_icon(ICON_OUTLINE, ICON_SM, MUTED_FOREGROUND))
-                    .child(
-                        div()
-                            .text_size(px(TYPE_CONTROL.size))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(FOREGROUND))
-                            .child("Outline"),
-                    )
-                    .child(
-                        div()
-                            .px(px(5.0))
-                            .py(px(1.0))
-                            .rounded(px(RADIUS_SM))
-                            .bg(rgb(SIDEBAR))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .text_size(px(TYPE_NUMERIC.size))
-                            .font_features(font_features_tabular())
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child(SharedString::from(format!("{total_steps}"))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("outline-close-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded(px(RADIUS_SM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .tooltip(|window, cx| Tooltip::new("Collapse Outline").build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_outline_sidebar(window, cx);
-                    }))
-                    .child(svg_icon(ICON_CLOSE, 12.0, MUTED_FOREGROUND)),
-            );
-
-        let resize_handle = div()
-            .id("outline-resize-handle")
-            .w(px(5.0))
+        let resize_handle = el()
+            .key("outline-resize-handle")
+            .w(5.0)
             .h_full()
-            .flex_shrink_0()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .bg(rgb(if resizing { ACCENT_BORDER } else { SIDEBAR }))
-            .border_l_1()
-            .border_color(rgb(if resizing {
+            .fill(rgb(if resizing {
                 ACCENT_BORDER
             } else {
                 SIDEBAR_BORDER
             }))
-            .hover(|s| s.bg(rgb(ACCENT_BORDER)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                    this.mode = EditorMode::ResizingOutlineSidebar {
-                        start_screen_x: f64::from(event.position.x),
-                        initial_width: sidebar_width,
-                    };
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
+            .cursor(Cursor::ResizeEw)
+            .on_drag(
+                move |s: &mut FlowchartEditor, drag: &mut Drag, tx: &mut Tx| match drag.phase {
+                    Phase::Down => {
+                        s.mode = EditorMode::ResizingOutlineSidebar {
+                            start_screen_x: f64::from(drag.window[0]),
+                            initial_width: sidebar_width,
+                        };
+                    }
+                    Phase::Move => s.on_drag_move(drag.window, tx),
+                    Phase::Up => s.mode = EditorMode::Idle,
+                },
             );
 
-        let panel = h_flex()
-            .id("outline-sidebar")
-            .w(px(sidebar_width))
+        let header = row()
+            .w_full()
+            .h(34.0)
+            .px(SPACE_3)
+            .items_center()
+            .justify_between()
+            .fill(rgb(BACKGROUND))
+            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(BORDER_SUBTLE))
+            .child(
+                row()
+                    .items_center()
+                    .gap(SPACE_1_5)
+                    .child(svg_icon(ICON_OUTLINE, ICON_SM, MUTED_FOREGROUND))
+                    .child(typeset_with(
+                        TYPE_CONTROL,
+                        WEIGHT_SEMIBOLD,
+                        FOREGROUND,
+                        format!("Outline ({total_steps})"),
+                    )),
+            )
+            .child(
+                el().key("outline-close")
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(RADIUS_SM)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Close Outline Sidebar")
+                    .on_press(|s: &mut FlowchartEditor| s.close_outline_sidebar())
+                    .child(svg_icon(ICON_CLOSE, ICON_SM, MUTED_FOREGROUND)),
+            );
+
+        let body = col()
+            .key("outline-sidebar-body")
+            .w(sidebar_width)
             .h_full()
-            .flex_shrink_0()
-            .bg(rgb(SIDEBAR))
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_popovers();
-                    if matches!(
-                        this.outline_interaction(),
-                        OutlineInteraction::PickingRole { .. }
-                            | OutlineInteraction::PickingType { .. }
-                            | OutlineInteraction::AddingConnection { .. }
-                    ) {
-                        this.cancel_outline_interaction(window, cx);
-                    }
-                    cx.stop_propagation();
+            .fill(rgb(SIDEBAR))
+            .child(header)
+            .child(
+                col()
+                    .key("outline-list-scroll")
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .w_full()
+                    .scroll(ScrollSpec::default())
+                    .child(rows_col),
+            );
+
+        Some(
+            row()
+                .key("outline-sidebar")
+                .h_full()
+                .child(resize_handle)
+                .child(body),
+        )
+    }
+
+    fn render_outline_row(
+        &self,
+        item: &OutlineRow,
+        interaction: &OutlineInteraction,
+        steps_by_id: &HashMap<&str, &Step>,
+    ) -> El {
+        let flow = self.flow();
+        let Some(&step) = steps_by_id.get(item.step_id.as_str()) else {
+            return el();
+        };
+        let step_id = step.id.clone();
+        let is_selected = self.selection.contains(&step.id)
+            || self.selected_document().as_deref() == Some(step.id.as_str());
+        let is_swap_target = matches!(
+            &self.mode,
+            EditorMode::DraggingOutlineRow {
+                target_step: Some(tid),
+                moved: true,
+                ..
+            } if tid == &step.id
+        );
+        let lane_name = flow
+            .lanes
+            .iter()
+            .find(|l| l.id == step.lane)
+            .map_or("Role", |l| l.name.as_str());
+
+        let editing_activity = matches!(
+            interaction,
+            OutlineInteraction::EditingActivity { step_id: id } if id == &step.id
+        );
+        let editing_doc = matches!(
+            interaction,
+            OutlineInteraction::EditingDocument { step_id: id } if id == &step.id
+        );
+        let picking_kind = matches!(
+            interaction,
+            OutlineInteraction::PickingType { step_id: id } if id == &step.id
+        );
+        let picking_lane = matches!(
+            interaction,
+            OutlineInteraction::PickingRole { step_id: id } if id == &step.id
+        );
+
+        let sid_sel = step_id.clone();
+        let sid_edit = step_id.clone();
+        let sid_kind = step_id.clone();
+        let sid_lane = step_id.clone();
+        let sid_doc = step_id.clone();
+        let sid_del = step_id.clone();
+        let sid_add = step_id.clone();
+
+        let activity_el = if editing_activity {
+            el().grow(1.0)
+                .min_w(0.0)
+                .px(SPACE_1)
+                .py(2.0)
+                .radius(RADIUS_XS)
+                .fill(rgb(CARD))
+                .border(1.0, rgb(RING))
+                .child(
+                    text_input(&self.outline_input, TYPE_CONTROL.to_rune())
+                        .key("outline-inline-input")
+                        .label("Outline step text")
+                        .single_line()
+                        .w_full()
+                        .color(rgb(FOREGROUND))
+                        .on_edit(|s: &mut FlowchartEditor| &mut s.outline_input)
+                        .on_submit(|s: &mut FlowchartEditor, tx: &mut Tx| {
+                            let val = s.outline_input.text.clone();
+                            s.commit_outline_text_edit(val, tx);
+                        }),
+                )
+        } else {
+            el().key(format!("ol-act-{step_id}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                    s.outline_select_step(&sid_sel);
+                    let _ = tx;
+                })
+                .on_double_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                    s.outline_begin_edit_activity(&sid_edit, tx);
+                })
+                .child(
+                    typeset_with(
+                        TYPE_CONTROL,
+                        if is_selected {
+                            WEIGHT_MEDIUM
+                        } else {
+                            WEIGHT_NORMAL
+                        },
+                        FOREGROUND,
+                        if step.text.trim().is_empty() {
+                            step.kind.default_text()
+                        } else {
+                            step.text.as_str()
+                        },
+                    )
+                    .wrap(),
+                )
+        };
+
+        let top_line = row()
+            .w_full()
+            .gap(SPACE_1_5)
+            .items_center()
+            .child(
+                el().key(format!("ol-kind-{step_id}"))
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .fill(rgb(if picking_kind { ACCENT } else { BACKGROUND }))
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help(format!("Type: {} (click to change)", step.kind.label()))
+                    .on_press(move |s: &mut FlowchartEditor| {
+                        s.outline_toggle_kind_picker(&sid_kind);
+                    })
+                    .child(svg_icon(shape_icon_svg(step.kind), 14.0, FOREGROUND)),
+            )
+            .child(el().w(22.0).center().child(typeset(
+                TYPE_NUMERIC,
+                if step.number.is_empty() {
+                    "-"
+                } else {
+                    step.number.as_str()
+                },
+            )))
+            .child(activity_el)
+            .child(
+                el().key(format!("ol-add-{step_id}"))
+                    .size(20.0, 20.0)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Add next step")
+                    .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                        s.outline_add_next_step(&sid_add, tx);
+                    })
+                    .child(svg_icon(ICON_PLUS, 11.0, MUTED_FOREGROUND)),
+            )
+            .child(
+                el().key(format!("ol-del-{step_id}"))
+                    .size(20.0, 20.0)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Delete step")
+                    .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                        s.outline_delete_step(&sid_del, tx);
+                    })
+                    .child(svg_icon(ICON_TRASH, 11.0, DESTRUCTIVE)),
+            );
+
+        let mut meta_line = row().w_full().gap(SPACE_1).items_center().child(
+            el().key(format!("ol-lane-{step_id}"))
+                .px(6.0)
+                .py(1.0)
+                .radius(RADIUS_XS)
+                .fill(rgb(if picking_lane { ACCENT } else { BACKGROUND }))
+                .border(1.0, rgb(BORDER_SUBTLE))
+                .hover(rgb(HOVER))
+                .cursor(Cursor::Pointer)
+                .help("Click to move to another swimlane")
+                .on_press(move |s: &mut FlowchartEditor| s.outline_toggle_lane_picker(&sid_lane))
+                .child(typeset(TYPE_CAPTION, lane_name)),
+        );
+
+        if step.kind.allows_document() {
+            if editing_doc {
+                meta_line = meta_line.child(
+                    el().grow(1.0)
+                        .min_w(60.0)
+                        .px(SPACE_1)
+                        .py(1.0)
+                        .radius(RADIUS_XS)
+                        .fill(rgb(CARD))
+                        .border(1.0, rgb(RING))
+                        .child(
+                            text_input(&self.outline_input, TYPE_CAPTION.to_rune())
+                                .key("outline-inline-input")
+                                .label("Outline document label")
+                                .single_line()
+                                .w_full()
+                                .color(rgb(FOREGROUND))
+                                .on_edit(|s: &mut FlowchartEditor| &mut s.outline_input)
+                                .on_submit(|s: &mut FlowchartEditor, tx: &mut Tx| {
+                                    let val = s.outline_input.text.clone();
+                                    s.commit_outline_text_edit(val, tx);
+                                }),
+                        ),
+                );
+            } else {
+                let doc_label = step
+                    .document
+                    .as_deref()
+                    .map_or("+ Doc".to_owned(), |d| format!("Doc: {d}"));
+                meta_line = meta_line.child(
+                    el().key(format!("ol-doc-{step_id}"))
+                        .px(6.0)
+                        .py(1.0)
+                        .radius(RADIUS_XS)
+                        .fill(rgb(BACKGROUND))
+                        .hover(rgb(HOVER))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                            s.outline_begin_edit_document(&sid_doc, tx);
+                        })
+                        .child(typeset(TYPE_CAPTION, doc_label).truncate()),
+                );
+            }
+        }
+
+        let mut card = col()
+            .key(format!("outline-row-{step_id}"))
+            .w_full()
+            .px(SPACE_2)
+            .py(SPACE_1_5)
+            .gap(SPACE_1)
+            .radius(RADIUS_SM)
+            .fill(rgb(if is_selected { ACCENT } else { CARD }))
+            .border(
+                1.0,
+                rgb(if is_swap_target {
+                    RING
+                } else if is_selected {
+                    ACCENT_BORDER
+                } else {
+                    BORDER
                 }),
             )
-            .child(resize_handle)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .child(header)
-                    .child(list),
-            );
+            .child(top_line)
+            .child(meta_line);
 
-        Some(panel.into_any_element())
+        if picking_kind {
+            let mut picker = row().w_full().gap(SPACE_1).pt(2.0);
+            for k in StepKind::STENCIL {
+                let sid = step_id.clone();
+                let active = step.kind.is_same_shape(k);
+                picker = picker.child(
+                    el().key(format!("ol-pick-k-{step_id}-{k:?}"))
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(RADIUS_XS)
+                        .fill(rgb(if active { ACCENT } else { BACKGROUND }))
+                        .hover(rgb(HOVER))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                            s.outline_set_step_kind(&sid, k, tx);
+                        })
+                        .child(typeset_with(
+                            TYPE_CAPTION,
+                            WEIGHT_MEDIUM,
+                            if active {
+                                ACCENT_FOREGROUND
+                            } else {
+                                FOREGROUND
+                            },
+                            k.label(),
+                        )),
+                );
+            }
+            card = card.child(picker);
+        }
+
+        if picking_lane {
+            let mut picker = row().w_full().gap(SPACE_1).pt(2.0);
+            for lane in &flow.lanes {
+                let sid = step_id.clone();
+                let lid = lane.id.clone();
+                let active = step.lane == lane.id;
+                picker = picker.child(
+                    el().key(format!("ol-pick-l-{step_id}-{}", lane.id))
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(RADIUS_XS)
+                        .fill(rgb(if active { ACCENT } else { BACKGROUND }))
+                        .hover(rgb(HOVER))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                            s.outline_set_step_lane(&sid, &lid, tx);
+                        })
+                        .child(typeset_with(
+                            TYPE_CAPTION,
+                            WEIGHT_MEDIUM,
+                            if active {
+                                ACCENT_FOREGROUND
+                            } else {
+                                FOREGROUND
+                            },
+                            lane.name.as_str(),
+                        )),
+                );
+            }
+            card = card.child(picker);
+        }
+
+        if !item.next.is_empty() {
+            let mut next_row = row().w_full().gap(SPACE_1).items_center();
+            next_row = next_row.child(typeset(TYPE_CAPTION, "->"));
+            for edge in &item.next {
+                next_row = next_row.child(render_outline_next_chip(flow, &step_id, edge));
+            }
+            card = card.child(next_row);
+        }
+
+        card
     }
+}
+
+fn render_outline_next_chip(flow: &Flow, step_id: &str, edge: &OutlineNext) -> El {
+    let target_title = flow
+        .steps
+        .iter()
+        .find(|s| s.id == edge.to_step_id)
+        .map_or(edge.to_step_id.as_str(), |s| s.text.as_str());
+    let chip_text = match &edge.label {
+        Some(lbl) if !lbl.trim().is_empty() => format!("{lbl}: {target_title}"),
+        _ => target_title.to_owned(),
+    };
+    let tid = edge.to_step_id.clone();
+    el().key(format!("ol-next-{step_id}-{}", edge.line_id))
+        .px(5.0)
+        .py(1.0)
+        .radius(RADIUS_XS)
+        .fill(rgb(BACKGROUND))
+        .hover(rgb(HOVER))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut FlowchartEditor| s.outline_select_step(&tid))
+        .child(typeset(TYPE_CAPTION, chip_text).truncate())
 }

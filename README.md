@@ -113,27 +113,15 @@ Open the command palette with `Ctrl+K` on Windows and Linux or `Cmd+K` on macOS.
 
 ## Development
 
-Simpul uses Rust and GPUI.
+Simpul uses Rust and Rune.
 The [desktop app](apps/desktop) handles drawing, input, and file dialogs.
 The [flow core](crates/flow-core) handles layout, routing, undo history, and file formats.
 The [kernel](crates/simpul-kernel) provides shared state and command tools.
 
 ### Linux dependencies
 
-Install the native development packages required by GPUI on Linux:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y \
-  pkg-config \
-  libfontconfig1-dev \
-  libfreetype-dev \
-  libxkbcommon-dev \
-  libxkbcommon-x11-dev \
-  libxcb1-dev \
-  libwayland-dev \
-  libvulkan-dev
-```
+Rune uses pure-Rust Wayland, X11, Vulkan, and text shaping crates, so no X11, Wayland, or font C `-dev` headers are required to build on Linux.
+At runtime, Simpul uses your Wayland or X11 display server and a Vulkan driver (falling back to software rendering when needed).
 
 ### Run locally
 

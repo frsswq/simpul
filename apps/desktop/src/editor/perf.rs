@@ -1,8 +1,5 @@
 //! Lightweight per-window performance diagnostics: fixed-size frame paint ring buffer,
 //! layout-cache hit/miss and work counters, launch milestone marks, and opt-in HUD overlay.
-//!
-//! Stored in [`PERF_SLOT`] (`simpul_kernel::StateSlots`) so `FlowchartEditor` gains zero flat
-//! fields. Recording a frame performs zero heap allocations in steady state.
 
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -10,18 +7,14 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use flow_core::LayoutMetrics;
-use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
-};
-use gpui_component::{h_flex, v_flex};
+use rune::{Cursor, El, col, el, row};
 use simpul_kernel::Slot;
 
 use super::FlowchartEditor;
 use crate::theme::{
     BORDER, CARD, FOREGROUND, HOVER, MUTED_FOREGROUND, RADIUS_SM, SPACE_1, SPACE_1_5, SPACE_2,
-    SPACE_2_5, STATUS_BAR_HEIGHT, TYPE_LABEL, TYPE_NUMERIC, font_features_tabular, shadow_popover,
-    typeset,
+    SPACE_2_5, STATUS_BAR_HEIGHT, TYPE_LABEL, TYPE_NUMERIC, WEIGHT_SEMIBOLD, rgb, shadow_popover,
+    typeset, typeset_with,
 };
 
 const PAINT_RING_CAP: usize = 120;
@@ -102,7 +95,7 @@ impl PerfTracker {
     }
 }
 
-/// Shared per-window handle stored in [`PERF_SLOT`] and cloned into the canvas paint closure.
+/// Shared per-window handle stored in [`PERF_SLOT`].
 #[derive(Debug, Clone)]
 pub(in crate::editor) struct PerfMonitorHandle {
     inner: Rc<RefCell<PerfTracker>>,
@@ -162,136 +155,152 @@ impl PerfMonitorHandle {
             emit_launch_mark(origin, "frame.first.painted");
         }
     }
+
+    fn snapshot(&self) -> PerfSnapshot {
+        let guard = self.inner.borrow();
+        let (p50_ms, p95_ms) = guard.paint_percentiles();
+        let total = guard.layout_hits + guard.layout_misses;
+        let hit_rate = if total == 0 {
+            100.0
+        } else {
+            (guard.layout_hits as f64 / total as f64) * 100.0
+        };
+        PerfSnapshot {
+            last_paint_ms: guard.last_paint_ms,
+            p50_ms,
+            p95_ms,
+            frames_painted: guard.frames_painted,
+            last_layout_ms: guard.last_layout_ms,
+            max_layout_ms: guard.max_layout_ms,
+            hit_rate,
+            layout_hits: guard.layout_hits,
+            layout_misses: guard.layout_misses,
+            metrics: guard.last_metrics,
+        }
+    }
 }
 
-/// Per-window slot holding the editor's performance telemetry ring and HUD visibility.
+struct PerfSnapshot {
+    last_paint_ms: f64,
+    p50_ms: f64,
+    p95_ms: f64,
+    frames_painted: u64,
+    last_layout_ms: f64,
+    max_layout_ms: f64,
+    hit_rate: f64,
+    layout_hits: u64,
+    layout_misses: u64,
+    metrics: LayoutMetrics,
+}
+
 pub(in crate::editor) static PERF_SLOT: Slot<PerfMonitorHandle> = Slot::new();
 
 impl FlowchartEditor {
-    pub(in crate::editor) fn perf_handle(&self) -> Option<PerfMonitorHandle> {
+    pub(super) fn perf_handle(&self) -> Option<PerfMonitorHandle> {
         self.slots.get(&PERF_SLOT).cloned()
     }
 
-    pub(in crate::editor) fn render_perf_hud(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn toggle_perf_hud(&mut self) {
+        let visible = self.perf_handle().is_some_and(|h| h.toggle_visible());
+        self.set_status(
+            if visible {
+                "Performance HUD shown."
+            } else {
+                "Performance HUD hidden."
+            },
+            false,
+        );
+    }
+
+    pub(super) fn render_perf_hud(&self) -> Option<El> {
         let handle = self.perf_handle()?;
         if !handle.is_visible() {
             return None;
         }
-
-        let (
-            frames,
-            last_paint,
-            p50_paint,
-            p95_paint,
-            last_layout,
-            max_layout,
-            hits,
-            misses,
-            metrics,
-        ) = {
-            let guard = handle.inner.borrow();
-            let (p50, p95) = guard.paint_percentiles();
-            (
-                guard.frames_painted,
-                guard.last_paint_ms,
-                p50,
-                p95,
-                guard.last_layout_ms,
-                guard.max_layout_ms,
-                guard.layout_hits,
-                guard.layout_misses,
-                guard.last_metrics,
-            )
+        let snap = handle.snapshot();
+        let m = snap.metrics;
+        let hud_row = |label: &str, value: String| {
+            row()
+                .w_full()
+                .justify_between()
+                .gap(SPACE_2)
+                .child(typeset(TYPE_LABEL, label))
+                .child(typeset_with(TYPE_NUMERIC, 500.0, FOREGROUND, value))
         };
-        let total_cache = hits.saturating_add(misses);
-        let hit_pct = if total_cache == 0 {
-            100.0
-        } else {
-            (hits as f64 / total_cache as f64) * 100.0
-        };
-
-        let paint_line =
-            format!("Paint {last_paint:.2} ms  (p50 {p50_paint:.2} / p95 {p95_paint:.2})");
-        let layout_line = format!(
-            "Layout {last_layout:.2} ms (max {max_layout:.2})  ·  cache {hit_pct:.0}% ({hits}/{total_cache})"
-        );
-        let route_line = format!(
-            "Route fast {}/{}  ·  A* {} ({} pops)  ·  hop chk {}",
-            metrics.route.fast_path_hits,
-            metrics.route.lines_routed,
-            metrics.route.astar_runs,
-            metrics.route.astar_states_popped,
-            metrics.hops.segments_checked,
-        );
+        let close_btn = el()
+            .key("perf-hud-close")
+            .px(SPACE_1)
+            .radius(RADIUS_SM)
+            .hover(rgb(HOVER))
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut FlowchartEditor| s.toggle_perf_hud())
+            .child(typeset_with(TYPE_LABEL, 600.0, MUTED_FOREGROUND, "x"));
 
         Some(
-            v_flex()
-                .id("perf-hud-overlay")
-                .absolute()
-                .occlude()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .left(px(58.0))
-                .bottom(px(STATUS_BAR_HEIGHT + 38.0))
-                .px(px(SPACE_2_5))
-                .py(px(SPACE_2))
-                .gap(px(SPACE_1))
-                .rounded(px(RADIUS_SM))
-                .bg(rgb(CARD))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .shadow(shadow_popover())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
+            col()
+                .key("perf-hud")
+                .absolute(
+                    58.0,
+                    (self.window_size.1 - STATUS_BAR_HEIGHT - 178.0).max(90.0),
+                )
+                .w(244.0)
+                .px(SPACE_2_5)
+                .py(SPACE_2)
+                .gap(SPACE_1)
+                .radius(RADIUS_SM)
+                .fill(rgb(CARD))
+                .border(1.0, rgb(BORDER))
+                .box_shadow(shadow_popover())
                 .child(
-                    h_flex()
+                    row()
+                        .w_full()
                         .justify_between()
                         .items_center()
-                        .gap(px(SPACE_2))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(FOREGROUND))
-                                .font_features(font_features_tabular())
-                                .child(typeset(TYPE_LABEL, format!("Perf  ·  {frames} frames"))),
-                        )
-                        .child(
-                            div()
-                                .id("perf-hud-close")
-                                .px(px(SPACE_1_5))
-                                .rounded(px(RADIUS_SM))
-                                .cursor_pointer()
-                                .text_size(px(TYPE_LABEL.size))
-                                .text_color(rgb(MUTED_FOREGROUND))
-                                .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FOREGROUND)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(perf) = this.perf_handle() {
-                                        perf.toggle_visible();
-                                        cx.notify();
-                                    }
-                                }))
-                                .child("x"),
-                        ),
+                        .pb(SPACE_1)
+                        .child(typeset_with(
+                            TYPE_LABEL,
+                            WEIGHT_SEMIBOLD,
+                            FOREGROUND,
+                            "Performance HUD",
+                        ))
+                        .child(close_btn),
                 )
-                .child(
-                    div()
-                        .text_color(rgb(FOREGROUND))
-                        .font_features(font_features_tabular())
-                        .child(typeset(TYPE_NUMERIC, paint_line)),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(MUTED_FOREGROUND))
-                        .font_features(font_features_tabular())
-                        .child(typeset(TYPE_NUMERIC, layout_line)),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(MUTED_FOREGROUND))
-                        .font_features(font_features_tabular())
-                        .child(typeset(TYPE_NUMERIC, route_line)),
-                )
-                .into_any_element(),
+                .child(hud_row(
+                    "Paint last / p50 / p95",
+                    format!(
+                        "{:.2} / {:.2} / {:.2} ms",
+                        snap.last_paint_ms, snap.p50_ms, snap.p95_ms
+                    ),
+                ))
+                .child(hud_row(
+                    "Frames painted",
+                    format!("{}", snap.frames_painted),
+                ))
+                .child(hud_row(
+                    "Layout last / max",
+                    format!("{:.2} / {:.2} ms", snap.last_layout_ms, snap.max_layout_ms),
+                ))
+                .child(hud_row(
+                    "Cache hit rate",
+                    format!(
+                        "{:.0}% ({}/{})",
+                        snap.hit_rate,
+                        snap.layout_hits,
+                        snap.layout_hits + snap.layout_misses
+                    ),
+                ))
+                .child(hud_row(
+                    "Routes (fast / A*)",
+                    format!(
+                        "{} / {} ({} pops)",
+                        m.route.fast_path_hits, m.route.astar_runs, m.route.astar_states_popped
+                    ),
+                ))
+                .child(hud_row(
+                    "Crossings / checks",
+                    format!("{} / {}", m.hops.hops_found, m.hops.segments_checked),
+                ))
+                .gap(SPACE_1_5),
         )
     }
 }

@@ -1,10 +1,10 @@
-//! Pointer drag progression, strict-grid mouse-up commits, scroll zoom, and live connection preview.
+//! Pointer drag progression across canvas, stencil rail, sheet tabs, zoom slider, and outline.
 
 use flow_core::{
     MAX_LABEL_OFFSET_PX, MAX_VERTICAL_SPACING, MIN_VERTICAL_SPACING, Point, Waypoint,
     drag_path_segment, ordered_flow_rows,
 };
-use gpui::{Context, MouseMoveEvent, Window};
+use rune::Tx;
 
 use super::super::FlowchartEditor;
 use super::super::panels::SHEET_TAB_SCROLL_SLOT;
@@ -16,35 +16,23 @@ use crate::canvas_geom::{
 };
 
 impl FlowchartEditor {
-    pub(in crate::editor) fn on_global_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let in_canvas = self.canvas_bounds.contains(&event.position);
-        let world_pt = self.screen_to_world(event.position);
+    /// Update the active drag mode from window-space pointer coordinates `[wx, wy]`.
+    pub(in crate::editor) fn on_drag_move(&mut self, win: [f32; 2], tx: &mut Tx) {
+        let in_canvas = self.window_point_in_canvas(win);
+        let local = self.window_to_canvas_local(win);
+        let world_pt = self.camera.local_to_world(local);
         let cached = self.cached_full_layout();
         let layout = &*cached.layout;
 
         match &mut self.mode {
-            EditorMode::Idle | EditorMode::ConnectingFromStep { .. } => {
-                if in_canvas {
-                    self.update_autoconnect_hover(world_pt, cx);
-                    self.refresh_hover_cursor(event.position, cx);
-                }
-            }
-            EditorMode::InlineEditing { .. } => {
-                if in_canvas {
-                    self.refresh_hover_cursor(event.position, cx);
-                }
-            }
+            EditorMode::Idle
+            | EditorMode::ConnectingFromStep { .. }
+            | EditorMode::InlineEditing { .. } => {}
             EditorMode::Panning { last_screen } => {
-                let curr = Point::new(f64::from(event.position.x), f64::from(event.position.y));
+                let curr = Point::new(f64::from(win[0]), f64::from(win[1]));
                 self.camera
                     .pan(curr.x - last_screen.x, curr.y - last_screen.y);
                 *last_screen = curr;
-                cx.notify();
             }
             EditorMode::MovingSteps {
                 start_slot,
@@ -58,7 +46,6 @@ impl FlowchartEditor {
                         *moved = true;
                     }
                     *target = next_target;
-                    cx.notify();
                 }
             }
             EditorMode::ReorderingLane {
@@ -71,12 +58,10 @@ impl FlowchartEditor {
                     *moved = true;
                 }
                 *target_index = lane_reorder_target_index(layout, lane_id, world_pt.y);
-                cx.notify();
             }
             EditorMode::ConnectingLine { cursor_world, .. }
             | EditorMode::ReconnectingLine { cursor_world, .. } => {
                 *cursor_world = world_pt;
-                cx.notify();
             }
             EditorMode::DraggingLineSegment {
                 seg_idx,
@@ -92,7 +77,6 @@ impl FlowchartEditor {
                 if *preview_via != next_via {
                     *preview_via = next_via;
                     *moved = true;
-                    cx.notify();
                 }
             }
             EditorMode::DraggingLineLabel {
@@ -116,15 +100,11 @@ impl FlowchartEditor {
                             .saturating_add(dy)
                             .clamp(-MAX_LABEL_OFFSET_PX, MAX_LABEL_OFFSET_PX),
                     );
-                    if *current_offset != next {
-                        *current_offset = next;
-                        cx.notify();
-                    }
+                    *current_offset = next;
                 }
             }
             EditorMode::MarqueeSelect { current_world, .. } => {
                 *current_world = world_pt;
-                cx.notify();
             }
             EditorMode::DraggingPaletteShape {
                 start_screen,
@@ -133,7 +113,7 @@ impl FlowchartEditor {
                 dragged,
                 ..
             } => {
-                let curr = Point::new(f64::from(event.position.x), f64::from(event.position.y));
+                let curr = Point::new(f64::from(win[0]), f64::from(win[1]));
                 if curr.distance(*start_screen) > 4.0 {
                     *dragged = true;
                 }
@@ -145,9 +125,8 @@ impl FlowchartEditor {
                     None
                 };
                 if in_canvas {
-                    self.update_autoconnect_hover(world_pt, cx);
+                    self.update_autoconnect_hover(world_pt, tx);
                 }
-                cx.notify();
             }
             EditorMode::DraggingPaletteLane {
                 start_screen,
@@ -155,13 +134,12 @@ impl FlowchartEditor {
                 insert_index,
                 dragged,
             } => {
-                let curr = Point::new(f64::from(event.position.x), f64::from(event.position.y));
+                let curr = Point::new(f64::from(win[0]), f64::from(win[1]));
                 if curr.distance(*start_screen) > 4.0 {
                     *dragged = true;
                 }
                 *cursor_world = in_canvas.then_some(world_pt);
                 *insert_index = in_canvas.then(|| lane_insert_index_at(layout, world_pt.y));
-                cx.notify();
             }
             EditorMode::DraggingPaletteDocument {
                 start_screen,
@@ -169,7 +147,7 @@ impl FlowchartEditor {
                 cursor_world,
                 dragged,
             } => {
-                let curr = Point::new(f64::from(event.position.x), f64::from(event.position.y));
+                let curr = Point::new(f64::from(win[0]), f64::from(win[1]));
                 if curr.distance(*start_screen) > 4.0 {
                     *dragged = true;
                 }
@@ -182,7 +160,6 @@ impl FlowchartEditor {
                 } else {
                     None
                 };
-                cx.notify();
             }
             EditorMode::ResizingColumnGap {
                 target,
@@ -196,13 +173,10 @@ impl FlowchartEditor {
                     *moved = true;
                 }
                 let (min_px, max_px) = Self::horizontal_gap_bounds(*target);
-                let next = (f64::from(*initial_gap) + delta)
+                *current_gap = (f64::from(*initial_gap) + delta)
                     .round()
-                    .clamp(f64::from(min_px), f64::from(max_px)) as u16;
-                if *current_gap != next {
-                    *current_gap = next;
-                    cx.notify();
-                }
+                    .clamp(f64::from(min_px), f64::from(max_px))
+                    as u16;
             }
             EditorMode::ResizingRowGap {
                 start_world_y,
@@ -221,14 +195,10 @@ impl FlowchartEditor {
                 } else {
                     raw_delta
                 };
-                let next = (f64::from(*initial_gap) + scaled_delta).round().clamp(
+                *current_gap = (f64::from(*initial_gap) + scaled_delta).round().clamp(
                     f64::from(MIN_VERTICAL_SPACING),
                     f64::from(MAX_VERTICAL_SPACING),
                 ) as u16;
-                if *current_gap != next {
-                    *current_gap = next;
-                    cx.notify();
-                }
             }
             EditorMode::ResizingStepSpan {
                 step_id,
@@ -258,9 +228,9 @@ impl FlowchartEditor {
                         };
                         let (ns_lane, ns_track) = &rows[next_s];
                         let (ne_lane, ne_track) = &rows[next_e];
-                        if *start_lane != *ns_lane
+                        if start_lane != ns_lane
                             || *start_track != *ns_track
-                            || *end_lane != *ne_lane
+                            || end_lane != ne_lane
                             || *end_track != *ne_track
                         {
                             start_lane.clone_from(ns_lane);
@@ -268,14 +238,12 @@ impl FlowchartEditor {
                             end_lane.clone_from(ne_lane);
                             *end_track = *ne_track;
                             *moved = true;
-                            cx.notify();
                         }
                     }
                 }
             }
             EditorMode::DraggingMinimap => {
-                self.pan_to_minimap_screen(event.position);
-                cx.notify();
+                self.pan_to_minimap_local(local);
             }
             EditorMode::DraggingZoomSlider {
                 track_left,
@@ -283,15 +251,11 @@ impl FlowchartEditor {
             } => {
                 let left = *track_left;
                 let width = *track_width;
-                self.set_zoom_from_slider_x(f64::from(event.position.x), left, width);
-                cx.notify();
+                self.set_zoom_from_slider_x(f64::from(win[0]), left, width);
             }
             EditorMode::DraggingPageBreak { target_col, .. } => {
-                if let Some(next_col) = nearest_page_break_column(layout, world_pt.x)
-                    && *target_col != next_col
-                {
-                    *target_col = next_col;
-                    cx.notify();
+                if let Some(col) = nearest_page_break_column(layout, world_pt.x) {
+                    *target_col = col;
                 }
             }
             EditorMode::DraggingSheetTab {
@@ -300,33 +264,45 @@ impl FlowchartEditor {
                 moved,
                 ..
             } => {
-                if !*moved
-                    && (f64::from(event.position.x) - *start_screen_x).abs()
-                        >= SHEET_TAB_DRAG_THRESHOLD_PX
-                {
+                let sx = f64::from(win[0]);
+                if (sx - *start_screen_x).abs() >= SHEET_TAB_DRAG_THRESHOLD_PX {
                     *moved = true;
                 }
                 if *moved {
-                    let next_gap = self
+                    let count = self.sheets.len();
+                    *insert_index = self
                         .slots
                         .get(&SHEET_TAB_SCROLL_SLOT)
-                        .and_then(|s| s.update_drag_target(self.sheets.len(), event.position));
-                    *insert_index = next_gap;
-                    cx.notify();
+                        .and_then(|scroll| scroll.drag_target(count, win));
                 }
             }
             EditorMode::ResizingOutlineSidebar {
                 start_screen_x,
                 initial_width,
             } => {
-                let target_w =
-                    *initial_width + (*start_screen_x - f64::from(event.position.x)) as f32;
-                self.slots
-                    .update(&OUTLINE_SIDEBAR_SLOT, |s| s.set_width(target_w));
-                cx.notify();
+                let delta = (*start_screen_x - f64::from(win[0])) as f32;
+                let next_w = *initial_width + delta;
+                self.slots.update(&OUTLINE_SIDEBAR_SLOT, |state| {
+                    state.set_width(next_w);
+                });
             }
-            EditorMode::DraggingOutlineRow { .. } => {
-                self.update_outline_row_drag(event.position, cx);
+            EditorMode::DraggingOutlineRow {
+                step_id,
+                start_screen_y,
+                moved,
+                ..
+            } => {
+                let sy = f64::from(win[1]);
+                if (sy - *start_screen_y).abs() >= 5.0 {
+                    *moved = true;
+                }
+                if *moved {
+                    let sid = step_id.clone();
+                    let next_target = self.outline_hit_swap_target(win, &sid);
+                    if let EditorMode::DraggingOutlineRow { target_step, .. } = &mut self.mode {
+                        *target_step = next_target;
+                    }
+                }
             }
         }
     }

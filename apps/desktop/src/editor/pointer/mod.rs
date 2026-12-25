@@ -6,15 +6,13 @@ mod hit;
 mod scroll;
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use flow_core::{
-    End, Flow, MAX_HORIZONTAL_SPACING, MAX_MARGIN_SPACING, MIN_HORIZONTAL_SPACING,
-    MIN_MARGIN_SPACING, Point, Side, Waypoint, add_line, frame_of, place_step,
-    place_step_in_new_column, place_step_in_new_track, set_column_gap, set_left_margin,
-    set_right_margin, set_row_gap, step_at_slot,
+    Flow, MAX_HORIZONTAL_SPACING, MAX_MARGIN_SPACING, MIN_HORIZONTAL_SPACING, MIN_MARGIN_SPACING,
+    Point, Side, Waypoint, add_line, frame_of, set_column_gap, set_left_margin, set_right_margin,
+    set_row_gap,
 };
-use gpui::{Context, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint, Window};
+use rune::{Drag, Phase, PointerButton, PointerEvent, Tx};
 
 pub(super) use self::hit::{CanvasHit, mode_cursor, nearest_page_break_column};
 use super::FlowchartEditor;
@@ -22,13 +20,12 @@ use super::state::{
     EditorMode, HeaderSelection, HorizontalGap, HoverEffect, HoverEvent, PageViewMode,
 };
 use crate::canvas_geom::{
-    GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_drop_target, hit_step,
-    is_side_occupied,
+    GridDropTarget, autoconnect_geometry, has_adjacent_lane, hit_step, is_side_occupied,
 };
-use crate::paint::minimap_transform;
+use crate::paint::minimap_screen_to_world;
 
-/// Grace period before hiding `AutoConnect` arrows after the pointer leaves.
-const AUTOCONNECT_GRACE_MS: u64 = 500;
+/// Grace period (seconds) before hiding `AutoConnect` arrows after the pointer leaves.
+const AUTOCONNECT_GRACE_SECS: f64 = 0.500;
 
 impl FlowchartEditor {
     pub(in crate::editor) fn effective_horizontal_gap(flow: &Flow, target: HorizontalGap) -> u16 {
@@ -64,14 +61,9 @@ impl FlowchartEditor {
         &mut self,
         target: HorizontalGap,
         px: Option<u16>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        tx: Option<&mut Tx>,
     ) {
-        self.apply_edit_and_sync(
-            |f| Self::apply_horizontal_gap_to_flow(f, target, px),
-            window,
-            cx,
-        );
+        self.apply_edit_and_sync(|f| Self::apply_horizontal_gap_to_flow(f, target, px), tx);
         let msg = match (target, px) {
             (HorizontalGap::LeftMargin, None) => "Reset left margin to global spacing.".to_owned(),
             (HorizontalGap::RightMargin, None) => {
@@ -93,30 +85,40 @@ impl FlowchartEditor {
                 format!("Column {} gap set to {effective} px.", col + 1)
             }
         };
-        self.set_status(msg, false, cx);
+        self.set_status(msg, false);
     }
 
-    pub(super) fn dispatch_hover(&mut self, event: HoverEvent, cx: &mut Context<Self>) {
+    pub(super) fn dispatch_hover(&mut self, event: HoverEvent, mut tx: Option<&mut Tx>) {
         let effects = self.hover.step(&mut self.hover_seq, event);
         for effect in effects {
             match effect {
                 HoverEffect::ScheduleGraceHide(token) => {
-                    cx.spawn(async move |weak, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(AUTOCONNECT_GRACE_MS))
-                            .await;
-                        let _ = weak.update(cx, |this, cx| {
-                            this.dispatch_hover(HoverEvent::GraceExpired(token), cx);
-                        });
-                    })
-                    .detach();
+                    let now = tx.as_ref().map_or(self.last_clock, |t| t.clock());
+                    let due = now + AUTOCONNECT_GRACE_SECS;
+                    self.pending_hover_grace = Some((token, due));
+                    if let Some(t) = tx.as_deref_mut() {
+                        t.wake_at(due);
+                    }
                 }
-                HoverEffect::Redraw => cx.notify(),
+                HoverEffect::Redraw => {}
             }
         }
     }
 
-    pub(super) fn update_autoconnect_hover(&mut self, world_pt: Point, cx: &mut Context<Self>) {
+    /// Expire pending `AutoConnect` grace-hide timers deterministically from `poll`.
+    pub(super) fn poll_hover_grace(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        if let Some((token, due)) = self.pending_hover_grace {
+            if clock >= due {
+                self.pending_hover_grace = None;
+                self.dispatch_hover(HoverEvent::GraceExpired(token), Some(tx));
+                return true;
+            }
+            tx.wake_at(due);
+        }
+        false
+    }
+
+    pub(super) fn update_autoconnect_hover(&mut self, world_pt: Point, tx: &mut Tx) {
         if self.mode.is_editing() || matches!(self.mode, EditorMode::ConnectingFromStep { .. }) {
             return;
         }
@@ -124,7 +126,6 @@ impl FlowchartEditor {
         let cached = self.cached_full_layout();
         let layout = &*cached.layout;
 
-        // If hovering an available arrow or its mini menu of the currently hovered step, keep alive.
         if let Some(hovered_id) = self.hover.step_id().map(str::to_owned)
             && let Some(step_rect) = layout.step_rect(&hovered_id)
         {
@@ -142,56 +143,101 @@ impl FlowchartEditor {
                             step_id: hovered_id,
                             side,
                         },
-                        cx,
+                        Some(tx),
                     );
                     return;
                 }
             }
         }
 
-        // Otherwise check if pointer is over a step.
         if let Some(step) = hit_step(flow, layout, world_pt) {
             let id = step.id.clone();
-            self.dispatch_hover(HoverEvent::EnterStep(id), cx);
+            self.dispatch_hover(HoverEvent::EnterStep(id), Some(tx));
             return;
         }
 
-        self.dispatch_hover(HoverEvent::PointerLeft, cx);
+        self.dispatch_hover(HoverEvent::PointerLeft, Some(tx));
     }
 
-    pub(super) fn screen_to_local(&self, screen: GpuiPoint<Pixels>) -> Point {
+    /// Convert a window-space point `[wx, wy]` into canvas-local coordinates.
+    pub(super) fn window_to_canvas_local(&self, win: [f32; 2]) -> Point {
         Point::new(
-            f64::from(screen.x - self.canvas_bounds.origin.x),
-            f64::from(screen.y - self.canvas_bounds.origin.y),
+            f64::from(win[0] - self.canvas_rect[0]),
+            f64::from(win[1] - self.canvas_rect[1]),
         )
     }
 
-    pub(super) fn screen_to_world(&self, screen: GpuiPoint<Pixels>) -> Point {
-        self.camera.local_to_world(self.screen_to_local(screen))
+    /// True if a window-space point `[wx, wy]` lies inside the canvas viewport rect.
+    pub(super) fn window_point_in_canvas(&self, win: [f32; 2]) -> bool {
+        let [cx, cy, cw, ch] = self.canvas_rect;
+        cw > 1.0
+            && ch > 1.0
+            && win[0] >= cx
+            && win[0] <= cx + cw
+            && win[1] >= cy
+            && win[1] <= cy + ch
     }
 
-    pub(super) fn pan_to_minimap_screen(&mut self, screen: GpuiPoint<Pixels>) {
+    pub(super) fn pan_to_minimap_local(&mut self, local: Point) {
         let active = self.displayed_flow();
         let frame = frame_of(&active);
-        let tf = minimap_transform(self.canvas_bounds, &frame);
-        let world_center = tf.screen_to_world(screen);
-        let vw = f64::from(self.canvas_bounds.size.width);
-        let vh = f64::from(self.canvas_bounds.size.height);
+        let world_center = minimap_screen_to_world(
+            self.canvas_rect[2],
+            self.canvas_rect[3],
+            &frame,
+            local.x as f32,
+            local.y as f32,
+        );
+        let vw = f64::from(self.canvas_rect[2]);
+        let vh = f64::from(self.canvas_rect[3]);
         self.camera.offset = Point::new(
             vw / 2.0 - world_center.x * self.camera.zoom,
             vh / 2.0 - world_center.y * self.camera.zoom,
         );
     }
 
-    /// First click on the header title or code selects it (format from the ribbon); a second
-    /// click on the selected field or a double-click starts inline text editing.
-    fn press_header(
-        &mut self,
-        field: HeaderSelection,
-        click_count: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn on_canvas_pointer_move(&mut self, ev: PointerEvent, tx: &mut Tx) {
+        if ev.w > 1.0 && ev.h > 1.0 {
+            self.canvas_rect = [ev.window_x - ev.x, ev.window_y - ev.y, ev.w, ev.h];
+        }
+        let local = Point::new(f64::from(ev.x), f64::from(ev.y));
+        let world_pt = self.camera.local_to_world(local);
+        match self.mode {
+            EditorMode::Idle | EditorMode::ConnectingFromStep { .. } => {
+                self.update_autoconnect_hover(world_pt, tx);
+                self.refresh_hover_cursor(local);
+            }
+            EditorMode::InlineEditing { .. } => {
+                self.refresh_hover_cursor(local);
+            }
+            _ => {}
+        }
+    }
+
+    /// Unified Rune `on_drag` handler for the canvas viewport (Primary + Middle buttons).
+    pub(super) fn on_canvas_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+        if drag.w > 1.0 && drag.h > 1.0 {
+            self.canvas_rect = [
+                drag.window[0] - drag.x,
+                drag.window[1] - drag.y,
+                drag.w,
+                drag.h,
+            ];
+        }
+        match drag.phase {
+            Phase::Down => self.on_canvas_mouse_down(drag, tx),
+            Phase::Move => self.on_drag_move(drag.window, tx),
+            Phase::Up => {
+                if drag.cancelled() {
+                    self.mode = EditorMode::Idle;
+                } else {
+                    self.on_drag_up(drag.window, tx);
+                }
+            }
+        }
+    }
+
+    fn press_header(&mut self, field: HeaderSelection, clicks: u32, tx: &mut Tx) {
         let already_selected = self.selected_header() == Some(field);
         self.selection.clear();
         self.selected_lane = None;
@@ -199,122 +245,102 @@ impl FlowchartEditor {
             chrome.selected_header = Some(field);
             chrome.selected_document = None;
         });
-        self.sync_inspector_inputs(window, cx);
-        if click_count >= 2 || already_selected {
+        self.sync_inspector_inputs();
+        if clicks >= 2 || already_selected {
             let key = match field {
                 HeaderSelection::Title => "title",
                 HeaderSelection::Code => "code",
             };
-            self.begin_inline_header_edit(key, window, cx);
+            self.begin_inline_header_edit(key, tx);
         }
-        cx.notify();
     }
 
-    /// Click on an attached Document callout shape: single-click selects it (so Delete removes
-    /// just the document like in Visio); double-click edits its text inline.
-    fn press_document(
-        &mut self,
-        step_id: String,
-        click_count: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn press_document(&mut self, step_id: String, clicks: u32, tx: &mut Tx) {
         self.selection.clear();
         self.selected_lane = None;
         self.update_chrome(|chrome| {
             chrome.selected_header = None;
             chrome.selected_document = Some(step_id.clone());
         });
-        self.sync_inspector_inputs(window, cx);
-        if click_count >= 2 {
-            self.begin_inline_document_edit(&step_id, window, cx);
+        self.sync_inspector_inputs();
+        if clicks >= 2 {
+            self.begin_inline_document_edit(&step_id, tx);
         }
-        cx.notify();
     }
 
-    pub(super) fn on_canvas_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus_handle.focus(window, cx);
+    fn on_canvas_mouse_down(&mut self, drag: &Drag, tx: &mut Tx) {
+        tx.blur();
         self.close_popovers();
 
-        // If currently editing inline text and user clicked outside, save first.
         if self.mode.is_editing() {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), window, cx);
+            let value = self.inline_editor.text.clone();
+            self.commit_inline_edit(Some(value), Some(tx));
         }
 
-        // Middle mouse or Space+left drag pans the viewport.
-        if event.button == MouseButton::Middle
-            || (event.button == MouseButton::Left && self.space_pan_held)
+        let button = tx.button();
+        if button == PointerButton::Middle
+            || (button == PointerButton::Primary && self.space_pan_held)
         {
             self.mode = EditorMode::Panning {
-                last_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
+                last_screen: Point::new(f64::from(drag.window[0]), f64::from(drag.window[1])),
             };
-            cx.notify();
+            return;
+        }
+        if button != PointerButton::Primary {
             return;
         }
 
-        if event.button != MouseButton::Left {
-            return;
-        }
+        let local = Point::new(f64::from(drag.x), f64::from(drag.y));
+        let world_pt = self.camera.local_to_world(local);
+        let clicks = drag.clicks;
 
-        // Single-page print preview uses rebased column indices; return to `All` before editing.
         if self.page_view_mode() != PageViewMode::All {
-            if self.show_minimap()
-                && crate::paint::minimap_bounds(self.canvas_bounds).contains(&event.position)
-            {
-                self.pan_to_minimap_screen(event.position);
+            if self.point_in_minimap(local) {
+                self.pan_to_minimap_local(local);
                 self.mode = EditorMode::DraggingMinimap;
-                cx.notify();
                 return;
             }
-            self.set_page_view(PageViewMode::All, cx);
-            self.set_status("Returned to All Pages view for editing.", false, cx);
+            self.set_page_view_mode(PageViewMode::All);
+            self.set_status("Returned to All Pages view for editing.", false);
             return;
         }
 
-        // Handle keyboard connect mode (`C`): click any target step to connect, else cancel.
         if let EditorMode::ConnectingFromStep { from_step } = self.mode.clone() {
             self.mode = EditorMode::Idle;
-            let hit_target = match self.hit_canvas(event.position) {
+            let hit_target = match self.hit_canvas(local) {
                 CanvasHit::Step(id) | CanvasHit::StepDocument(id) => Some(id),
                 _ => None,
             };
             if let Some(target_id) = hit_target
                 && target_id != from_step
             {
-                let (next, added_id) =
-                    add_line(self.flow(), End::auto(&from_step), End::auto(&target_id));
+                let (next, added_id) = add_line(
+                    self.flow(),
+                    flow_core::End::auto(&from_step),
+                    flow_core::End::auto(&target_id),
+                );
                 if let Some(line_id) = added_id
                     && self.history_mut().push(next)
                 {
                     self.selected_lane = None;
                     self.update_chrome(super::state::ChromeState::clear_aux_selections);
                     self.selection = HashSet::from([line_id]);
-                    self.reconcile_after_flow_change(Some(window), cx);
-                    self.sync_inspector_inputs(window, cx);
-                    self.set_status("Connected shapes.", false, cx);
+                    self.reconcile_after_flow_change(Some(tx));
+                    self.sync_inspector_inputs();
+                    self.set_status("Connected shapes.", false);
                 } else {
-                    self.set_status("Those two shapes are already connected.", false, cx);
+                    self.set_status("Those two shapes are already connected.", false);
                 }
             } else {
-                self.set_status("Cancelled connect mode.", false, cx);
+                self.set_status("Cancelled connect mode.", false);
             }
-            cx.notify();
             return;
         }
 
-        let world_pt = self.screen_to_world(event.position);
-
-        let id = match self.hit_canvas(event.position) {
+        let step_id = match self.hit_canvas(local) {
             CanvasHit::Minimap => {
-                self.pan_to_minimap_screen(event.position);
+                self.pan_to_minimap_local(local);
                 self.mode = EditorMode::DraggingMinimap;
-                cx.notify();
                 return;
             }
             CanvasHit::AutoConnectMenuItem {
@@ -323,11 +349,16 @@ impl FlowchartEditor {
                 kind,
                 same_lane,
             } => {
-                self.trigger_autoconnect(&step_id, side, Some(kind), same_lane, window, cx);
+                self.trigger_autoconnect_shape(&step_id, side, kind, same_lane, tx);
                 return;
             }
             CanvasHit::AutoConnectArrow { step_id, side } => {
-                self.trigger_autoconnect(&step_id, side, None, event.modifiers.alt, window, cx);
+                if drag.press_mods.alt && matches!(side, Side::Top | Side::Bottom) {
+                    let kind = self.quick_kind;
+                    self.chain_same_lane_and_edit(&step_id, side == Side::Bottom, kind, None, tx);
+                } else {
+                    self.trigger_autoconnect_click(&step_id, side, tx);
+                }
                 return;
             }
             CanvasHit::LineEndpoint {
@@ -341,7 +372,6 @@ impl FlowchartEditor {
                     fixed_end,
                     cursor_world: world_pt,
                 };
-                cx.notify();
                 return;
             }
             CanvasHit::LineSegmentHandle {
@@ -367,7 +397,6 @@ impl FlowchartEditor {
                         preview_via: line.via.clone(),
                         moved: false,
                     };
-                    cx.notify();
                 }
                 return;
             }
@@ -391,8 +420,7 @@ impl FlowchartEditor {
                         end_track,
                         moved: false,
                     };
-                    self.dispatch_hover(HoverEvent::Clear, cx);
-                    cx.notify();
+                    self.dispatch_hover(HoverEvent::Clear, Some(tx));
                 }
                 return;
             }
@@ -409,20 +437,19 @@ impl FlowchartEditor {
                     from_anchor: anchor,
                     cursor_world: world_pt,
                 };
-                cx.notify();
                 return;
             }
             CanvasHit::StepDocument(step_id) => {
-                self.press_document(step_id, event.click_count, window, cx);
+                self.press_document(step_id, clicks, tx);
                 return;
             }
             CanvasHit::LineLabel(line_id) => {
                 self.update_chrome(super::state::ChromeState::clear_aux_selections);
                 self.selected_lane = None;
                 self.selection = HashSet::from([line_id.clone()]);
-                self.sync_inspector_inputs(window, cx);
-                if event.click_count >= 2 {
-                    self.begin_inline_line_edit(&line_id, window, cx);
+                self.sync_inspector_inputs();
+                if clicks >= 2 {
+                    self.begin_inline_line_edit(&line_id, tx);
                 } else if let Some(line) = self.flow().lines.iter().find(|l| l.id == line_id) {
                     let initial_offset = line.label_offset.unwrap_or(Waypoint::new(0, 0));
                     self.mode = EditorMode::DraggingLineLabel {
@@ -433,34 +460,56 @@ impl FlowchartEditor {
                         moved: false,
                     };
                 }
-                cx.notify();
                 return;
             }
             CanvasHit::Step(id) => id,
             CanvasHit::Line(line_id) => {
                 self.update_chrome(super::state::ChromeState::clear_aux_selections);
-                self.press_line(line_id, event, window, cx);
+                self.selected_lane = None;
+                if drag.press_mods.shift {
+                    if !self.selection.remove(&line_id) {
+                        self.selection.insert(line_id.clone());
+                    }
+                } else {
+                    self.selection = HashSet::from([line_id.clone()]);
+                }
+                self.sync_inspector_inputs();
+                if clicks >= 2 {
+                    self.begin_inline_line_edit(&line_id, tx);
+                }
                 return;
             }
             CanvasHit::LaneHeader { lane_id, index } => {
                 self.update_chrome(super::state::ChromeState::clear_aux_selections);
-                self.press_lane_header(lane_id, index, event, world_pt, window, cx);
+                self.selection.clear();
+                self.selected_lane = Some(lane_id.clone());
+                self.sync_inspector_inputs();
+                if clicks >= 2 {
+                    self.begin_inline_lane_edit(&lane_id, tx);
+                } else {
+                    self.mode = EditorMode::ReorderingLane {
+                        lane_id,
+                        start_world_y: world_pt.y,
+                        target_index: index,
+                        moved: false,
+                    };
+                }
                 return;
             }
             CanvasHit::HeaderLogo => {
                 if self.flow().logo.is_some() {
-                    self.open_logo_menu(window, cx);
+                    self.open_logo_menu();
                 } else {
-                    self.action_replace_logo(cx);
+                    self.action_replace_logo(tx);
                 }
                 return;
             }
             CanvasHit::HeaderTitle => {
-                self.press_header(HeaderSelection::Title, event.click_count, window, cx);
+                self.press_header(HeaderSelection::Title, clicks, tx);
                 return;
             }
             CanvasHit::HeaderCode => {
-                self.press_header(HeaderSelection::Code, event.click_count, window, cx);
+                self.press_header(HeaderSelection::Code, clicks, tx);
                 return;
             }
             CanvasHit::PageBreak(col) => {
@@ -468,12 +517,11 @@ impl FlowchartEditor {
                     original_col: col,
                     target_col: col,
                 };
-                cx.notify();
                 return;
             }
             CanvasHit::HorizontalGap(target) => {
-                if event.click_count >= 2 {
-                    self.commit_horizontal_gap(target, None, window, cx);
+                if clicks >= 2 {
+                    self.commit_horizontal_gap(target, None, Some(tx));
                     return;
                 }
                 let initial_gap = Self::effective_horizontal_gap(self.flow(), target);
@@ -484,7 +532,6 @@ impl FlowchartEditor {
                     current_gap: initial_gap,
                     moved: false,
                 };
-                cx.notify();
                 return;
             }
             CanvasHit::RowGap {
@@ -492,10 +539,10 @@ impl FlowchartEditor {
                 track,
                 is_lane_bottom,
             } => {
-                if event.click_count >= 2 {
+                if clicks >= 2 {
                     let lid = lane_id.clone();
-                    self.apply_edit_and_sync(|f| set_row_gap(f, &lid, track, None), window, cx);
-                    self.set_status("Reset row spacing to global spacing.", false, cx);
+                    self.apply_edit_and_sync(|f| set_row_gap(f, &lid, track, None), Some(tx));
+                    self.set_status("Reset row spacing to global spacing.", false);
                     return;
                 }
                 let initial_gap = self.flow().spacing.effective_row_gap_px(&lane_id, track);
@@ -508,167 +555,58 @@ impl FlowchartEditor {
                     is_lane_bottom,
                     moved: false,
                 };
-                cx.notify();
                 return;
             }
             CanvasHit::Empty => {
-                // Double-clicking empty canvas space inside a swimlane drops the active shape
-                // directly (snapping to the cell, inserting a column, or opening a new row).
-                if event.click_count >= 2 {
-                    let flow = self.flow().clone();
-                    let cached = self.cached_full_layout();
-                    let layout = &*cached.layout;
-                    if let Some(target) = hit_drop_target(&flow, layout, world_pt) {
-                        let kind = self.quick_kind;
-                        let (next, added) = match target {
-                            GridDropTarget::Cell(slot) => {
-                                if step_at_slot(&flow, &slot).is_some() {
-                                    place_step_in_new_column(
-                                        &flow, kind, &slot.lane, slot.track, slot.col,
-                                    )
-                                } else {
-                                    place_step(&flow, kind, slot)
-                                }
-                            }
-                            GridDropTarget::InsertColumn { lane, track, col } => {
-                                place_step_in_new_column(&flow, kind, &lane, track, col)
-                            }
-                            GridDropTarget::InsertTrack {
-                                lane,
-                                insert_track,
-                                col,
-                            } => place_step_in_new_track(&flow, kind, &lane, insert_track, col),
-                        };
-                        if let Some(new_id) = added
-                            && self.history_mut().push(next)
-                        {
-                            self.selected_lane = None;
-                            self.update_chrome(super::state::ChromeState::clear_aux_selections);
-                            self.selection = HashSet::from([new_id.clone()]);
-                            self.reconcile_after_flow_change(Some(window), cx);
-                            self.sync_inspector_inputs(window, cx);
-                            self.begin_inline_edit(&new_id, window, cx);
-                        }
-                        return;
-                    }
-                }
-                if !event.modifiers.shift {
+                if !drag.press_mods.shift {
                     self.selection.clear();
                     self.selected_lane = None;
                     self.update_chrome(super::state::ChromeState::clear_aux_selections);
-                    self.sync_inspector_inputs(window, cx);
+                    self.sync_inspector_inputs();
                 }
                 self.mode = EditorMode::MarqueeSelect {
                     start_world: world_pt,
                     current_world: world_pt,
-                    additive: event.modifiers.shift,
+                    additive: drag.press_mods.shift,
                 };
-                cx.notify();
                 return;
             }
         };
 
-        // Step hit: select, double-click to edit, or drag to a spatial grid drop target.
+        // Clicked a step body: select (or toggle with Shift), double-click to edit, else start drag.
         self.selected_lane = None;
         self.update_chrome(super::state::ChromeState::clear_aux_selections);
-        let anchor_slot = self
-            .flow()
-            .steps
-            .iter()
-            .find(|s| s.id == id)
-            .map(flow_core::Step::slot);
-
-        if event.click_count >= 2 {
-            self.selection = HashSet::from([id.clone()]);
-            self.sync_inspector_inputs(window, cx);
-            self.begin_inline_edit(&id, window, cx);
+        if drag.press_mods.shift {
+            if !self.selection.remove(&step_id) {
+                self.selection.insert(step_id.clone());
+            }
+            self.sync_inspector_inputs();
             return;
         }
-        if event.modifiers.shift {
-            if self.selection.contains(&id) {
-                self.selection.remove(&id);
-            } else {
-                self.selection.insert(id.clone());
-            }
-        } else if !self.selection.contains(&id) {
-            self.selection = HashSet::from([id.clone()]);
+        if !self.selection.contains(&step_id) {
+            self.selection = HashSet::from([step_id.clone()]);
+            self.sync_inspector_inputs();
         }
-        self.sync_inspector_inputs(window, cx);
-
-        if self.selection.contains(&id)
-            && let Some(start_slot) = anchor_slot
-        {
+        if clicks >= 2 {
+            self.begin_inline_edit(&step_id, tx);
+            return;
+        }
+        if let Some(step) = self.flow().steps.iter().find(|s| s.id == step_id) {
+            let start_slot = step.slot();
             let step_ids: HashSet<String> = self
-                .flow()
-                .steps
+                .selection
                 .iter()
-                .filter(|s| self.selection.contains(&s.id))
-                .map(|s| s.id.clone())
+                .filter(|id| self.flow().steps.iter().any(|s| s.id == **id))
+                .cloned()
                 .collect();
-            if !step_ids.is_empty() && step_ids.contains(&id) {
-                self.mode = EditorMode::MovingSteps {
-                    anchor_id: id,
-                    step_ids,
-                    target: GridDropTarget::Cell(start_slot.clone()),
-                    start_slot,
-                    moved: false,
-                };
-            }
+            self.mode = EditorMode::MovingSteps {
+                anchor_id: step_id,
+                step_ids,
+                start_slot: start_slot.clone(),
+                target: GridDropTarget::Cell(start_slot),
+                moved: false,
+            };
+            self.dispatch_hover(HoverEvent::Clear, Some(tx));
         }
-        cx.notify();
-    }
-
-    /// Line hit: double-click to edit the label inline, single-click to select.
-    fn press_line(
-        &mut self,
-        line_id: String,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.selected_lane = None;
-        if event.click_count >= 2 {
-            self.selection = HashSet::from([line_id.clone()]);
-            self.sync_inspector_inputs(window, cx);
-            self.begin_inline_line_edit(&line_id, window, cx);
-            return;
-        }
-        if event.modifiers.shift {
-            if self.selection.contains(&line_id) {
-                self.selection.remove(&line_id);
-            } else {
-                self.selection.insert(line_id);
-            }
-        } else {
-            self.selection = HashSet::from([line_id]);
-        }
-        self.sync_inspector_inputs(window, cx);
-        cx.notify();
-    }
-
-    /// Swimlane header hit: double-click to rename, drag to reorder, click to select.
-    fn press_lane_header(
-        &mut self,
-        lane_id: String,
-        lane_index: usize,
-        event: &MouseDownEvent,
-        world_pt: Point,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.selection.clear();
-        self.selected_lane = Some(lane_id.clone());
-        self.sync_inspector_inputs(window, cx);
-        if event.click_count >= 2 {
-            self.begin_inline_lane_edit(&lane_id, window, cx);
-            return;
-        }
-        self.mode = EditorMode::ReorderingLane {
-            lane_id,
-            start_world_y: world_pt.y,
-            target_index: lane_index,
-            moved: false,
-        };
-        cx.notify();
     }
 }

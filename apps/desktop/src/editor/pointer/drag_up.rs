@@ -1,4 +1,4 @@
-//! Pointer mouse-up commits for strict-grid canvas, stencil, and sidebar drags.
+//! Pointer mouse-up commits for strict-grid canvas, stencil, sheet-tab, and outline drags.
 
 use std::collections::HashSet;
 
@@ -9,7 +9,7 @@ use flow_core::{
     set_document, set_line_label_offset, set_line_via, set_row_gap, set_step_row_span,
     step_at_slot,
 };
-use gpui::{Context, MouseUpEvent, Window};
+use rune::Tx;
 
 use super::super::FlowchartEditor;
 use super::super::state::{EditorMode, sheet_tab_drop_target_index};
@@ -18,33 +18,17 @@ use crate::canvas_geom::{
 };
 
 impl FlowchartEditor {
-    pub(in crate::editor) fn on_global_mouse_up(
-        &mut self,
-        event: &MouseUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Commit or discard the active pointer interaction on release and return to `Idle`.
+    pub(in crate::editor) fn on_drag_up(&mut self, win: [f32; 2], tx: &mut Tx) {
         if self.mode.is_idle()
             || self.mode.is_editing()
             || matches!(self.mode, EditorMode::ConnectingFromStep { .. })
         {
             return;
         }
-        self.finish_pointer_interaction(event, window, cx);
-        if self.mode.is_idle() && self.canvas_bounds.contains(&event.position) {
-            self.refresh_hover_cursor(event.position, cx);
-        }
-    }
-
-    /// Commit or discard the active pointer interaction and return to `Idle`.
-    fn finish_pointer_interaction(
-        &mut self,
-        event: &MouseUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let world_pt = self.screen_to_world(event.position);
-        let in_canvas = self.canvas_bounds.contains(&event.position);
+        let in_canvas = self.window_point_in_canvas(win);
+        let local = self.window_to_canvas_local(win);
+        let world_pt = self.camera.local_to_world(local);
         let prev = std::mem::replace(&mut self.mode, EditorMode::Idle);
 
         match prev {
@@ -69,8 +53,7 @@ impl FlowchartEditor {
                                 DEFAULT_MAX_COLS_PER_PAGE,
                             )
                         },
-                        window,
-                        cx,
+                        Some(tx),
                     );
                     self.set_status(
                         format!(
@@ -78,7 +61,6 @@ impl FlowchartEditor {
                             usize::from(target_col) + 1
                         ),
                         false,
-                        cx,
                     );
                 }
             }
@@ -93,7 +75,7 @@ impl FlowchartEditor {
                     && let Some(target) =
                         sheet_tab_drop_target_index(self.sheets.len(), from_index, gap)
                 {
-                    self.move_sheet_to(from_index, target, cx);
+                    self.move_sheet_to(from_index, target, Some(tx));
                 }
             }
             EditorMode::DraggingOutlineRow {
@@ -103,7 +85,7 @@ impl FlowchartEditor {
                 ..
             } => {
                 if moved && let Some(target_id) = target_step {
-                    self.outline_swap_steps(&step_id, &target_id, window, cx);
+                    self.outline_swap_steps(&step_id, &target_id, tx);
                 }
             }
             EditorMode::MovingSteps {
@@ -119,8 +101,7 @@ impl FlowchartEditor {
                             GridDropTarget::Cell(slot) => {
                                 self.apply_edit_and_sync(
                                     |flow| move_step_to_slot(flow, &anchor_id, slot.clone()),
-                                    window,
-                                    cx,
+                                    Some(tx),
                                 );
                             }
                             GridDropTarget::InsertColumn { lane, track, col } => {
@@ -128,8 +109,7 @@ impl FlowchartEditor {
                                     |flow| {
                                         move_step_to_new_column(flow, &anchor_id, &lane, track, col)
                                     },
-                                    window,
-                                    cx,
+                                    Some(tx),
                                 );
                             }
                             GridDropTarget::InsertTrack {
@@ -147,8 +127,7 @@ impl FlowchartEditor {
                                             col,
                                         )
                                     },
-                                    window,
-                                    cx,
+                                    Some(tx),
                                 );
                             }
                         }
@@ -177,8 +156,7 @@ impl FlowchartEditor {
                                 .unwrap_or(0);
                         self.apply_edit_and_sync(
                             |flow| move_steps_by_delta(flow, &step_ids, d_lane, d_col),
-                            window,
-                            cx,
+                            Some(tx),
                         );
                     }
                 }
@@ -192,8 +170,7 @@ impl FlowchartEditor {
                 if moved {
                     self.apply_edit_and_sync(
                         |flow| reorder_lane(flow, &lane_id, target_index),
-                        window,
-                        cx,
+                        Some(tx),
                     );
                 }
             }
@@ -217,8 +194,8 @@ impl FlowchartEditor {
                     {
                         self.selected_lane = None;
                         self.selection = HashSet::from([line_id]);
-                        self.reconcile_after_flow_change(Some(window), cx);
-                        self.sync_inspector_inputs(window, cx);
+                        self.reconcile_after_flow_change(Some(tx));
+                        self.sync_inspector_inputs();
                     }
                 }
             }
@@ -240,8 +217,7 @@ impl FlowchartEditor {
                     };
                     self.apply_edit_and_sync(
                         |flow| reconnect_line(flow, &line_id, new_from.clone(), new_to.clone()),
-                        window,
-                        cx,
+                        Some(tx),
                     );
                 }
             }
@@ -254,8 +230,7 @@ impl FlowchartEditor {
                 if moved {
                     self.apply_edit_and_sync(
                         |flow| set_line_via(flow, &line_id, preview_via.clone()),
-                        window,
-                        cx,
+                        Some(tx),
                     );
                 }
             }
@@ -271,8 +246,7 @@ impl FlowchartEditor {
                         (current_offset.x != 0 || current_offset.y != 0).then_some(current_offset);
                     self.apply_edit_and_sync(
                         |flow| set_line_label_offset(flow, &line_id, next_offset),
-                        window,
-                        cx,
+                        Some(tx),
                     );
                 }
             }
@@ -305,7 +279,7 @@ impl FlowchartEditor {
                             self.selection.insert(step.id.clone());
                         }
                     }
-                    self.sync_inspector_inputs(window, cx);
+                    self.sync_inspector_inputs();
                 }
             }
             EditorMode::DraggingPaletteShape {
@@ -320,7 +294,6 @@ impl FlowchartEditor {
                     let flow = self.flow().clone();
                     let cached = self.cached_full_layout();
                     let layout = &*cached.layout;
-                    // If dropped on an available AutoConnect arrow, chain directly onto that step.
                     if let Some(hovered_id) = self.hover.step_id().map(str::to_owned)
                         && let Some(step_rect) = layout.step_rect(&hovered_id)
                     {
@@ -336,20 +309,11 @@ impl FlowchartEditor {
                                 self.camera.zoom,
                             );
                             if geom.bridge_rect.contains(world_pt) {
-                                self.trigger_autoconnect(
-                                    &hovered_id,
-                                    side,
-                                    Some(kind),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                                cx.notify();
+                                self.trigger_autoconnect_shape(&hovered_id, side, kind, false, tx);
                                 return;
                             }
                         }
                     }
-                    // Otherwise drop directly into the spatial grid target (cell, new column, or new row).
                     if let Some(drop_target) =
                         target.or_else(|| hit_drop_target(&flow, layout, world_pt))
                     {
@@ -377,9 +341,9 @@ impl FlowchartEditor {
                         {
                             self.selected_lane = None;
                             self.selection = HashSet::from([new_id.clone()]);
-                            self.reconcile_after_flow_change(Some(window), cx);
-                            self.sync_inspector_inputs(window, cx);
-                            self.begin_inline_edit(&new_id, window, cx);
+                            self.reconcile_after_flow_change(Some(tx));
+                            self.sync_inspector_inputs();
+                            self.begin_inline_edit(&new_id, tx);
                         }
                     }
                 }
@@ -391,7 +355,6 @@ impl FlowchartEditor {
             } => {
                 let target_idx = if dragged {
                     if !in_canvas {
-                        cx.notify();
                         return;
                     }
                     insert_index.unwrap_or_else(|| self.flow().lanes.len())
@@ -403,9 +366,9 @@ impl FlowchartEditor {
                 if self.history_mut().push(next) {
                     self.selection.clear();
                     self.selected_lane = Some(new_lane_id.clone());
-                    self.reconcile_after_flow_change(Some(window), cx);
-                    self.sync_inspector_inputs(window, cx);
-                    self.begin_inline_lane_edit(&new_lane_id, window, cx);
+                    self.reconcile_after_flow_change(Some(tx));
+                    self.sync_inspector_inputs();
+                    self.begin_inline_lane_edit(&new_lane_id, tx);
                 }
             }
             EditorMode::DraggingPaletteDocument {
@@ -434,8 +397,7 @@ impl FlowchartEditor {
                         let sid = step_id.clone();
                         self.apply_edit_and_sync(
                             |f| set_document(f, &sid, Some("Document".to_owned())),
-                            window,
-                            cx,
+                            Some(tx),
                         );
                     }
                     self.selected_lane = None;
@@ -444,13 +406,12 @@ impl FlowchartEditor {
                         chrome.selected_header = None;
                         chrome.selected_document = Some(step_id.clone());
                     });
-                    self.sync_inspector_inputs(window, cx);
-                    self.begin_inline_document_edit(&step_id, window, cx);
+                    self.sync_inspector_inputs();
+                    self.begin_inline_document_edit(&step_id, tx);
                 } else if !dragged {
                     self.set_status(
                         "Drag Document onto a Process, Decision, or Subprocess shape (or select one first).",
                         false,
-                        cx,
                     );
                 }
             }
@@ -463,10 +424,10 @@ impl FlowchartEditor {
             } => {
                 if moved {
                     if current_gap != initial_gap {
-                        self.commit_horizontal_gap(target, Some(current_gap), window, cx);
+                        self.commit_horizontal_gap(target, Some(current_gap), Some(tx));
                     }
                 } else {
-                    self.begin_inline_gap_edit(target, window, cx);
+                    self.begin_inline_gap_edit(target, tx);
                 }
             }
             EditorMode::ResizingRowGap {
@@ -481,10 +442,9 @@ impl FlowchartEditor {
                     let lid = lane_id.clone();
                     self.apply_edit_and_sync(
                         |f| set_row_gap(f, &lid, track, Some(current_gap)),
-                        window,
-                        cx,
+                        Some(tx),
                     );
-                    self.set_status(format!("Row spacing set to {current_gap} px."), false, cx);
+                    self.set_status(format!("Row spacing set to {current_gap} px."), false);
                 }
             }
             EditorMode::ResizingStepSpan {
@@ -503,19 +463,20 @@ impl FlowchartEditor {
                     let before = self.flow().clone();
                     self.apply_edit_and_sync(
                         |f| set_step_row_span(f, &sid, &sl, start_track, &el, end_track),
-                        window,
-                        cx,
+                        Some(tx),
                     );
                     if self.flow() == &before {
                         self.set_status(
                             "Cannot span rows: another shape occupies that column.",
                             false,
-                            cx,
                         );
                     }
                 }
             }
         }
-        cx.notify();
+
+        if self.mode.is_idle() && in_canvas {
+            self.refresh_hover_cursor(local);
+        }
     }
 }

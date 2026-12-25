@@ -9,15 +9,15 @@ use crate::canvas_geom::{GridDropTarget, hit_drop_target};
 impl FlowchartEditor {
     /// World point of the visible canvas center.
     fn view_center_world(&self) -> Point {
-        let w = f64::from(self.canvas_bounds.size.width);
-        let h = f64::from(self.canvas_bounds.size.height);
+        let w = f64::from(self.canvas_rect[2]);
+        let h = f64::from(self.canvas_rect[3]);
         self.camera.local_to_world(Point::new(w / 2.0, h / 2.0))
     }
 
     /// Visible world rectangle of the canvas.
     fn visible_world_rect(&self) -> Rect {
-        let w = f64::from(self.canvas_bounds.size.width);
-        let h = f64::from(self.canvas_bounds.size.height);
+        let w = f64::from(self.canvas_rect[2]);
+        let h = f64::from(self.canvas_rect[3]);
         let tl = self.camera.local_to_world(Point::new(0.0, 0.0));
         let br = self.camera.local_to_world(Point::new(w, h));
         Rect::new(tl.x, tl.y, (br.x - tl.x).max(0.0), (br.y - tl.y).max(0.0))
@@ -90,8 +90,8 @@ impl FlowchartEditor {
             return;
         }
         let center = self.camera.world_to_local(union.center());
-        let w = f64::from(self.canvas_bounds.size.width);
-        let h = f64::from(self.canvas_bounds.size.height);
+        let w = f64::from(self.canvas_rect[2]);
+        let h = f64::from(self.canvas_rect[3]);
         self.camera.pan(w / 2.0 - center.x, h / 2.0 - center.y);
     }
 }

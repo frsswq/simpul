@@ -1,15 +1,11 @@
-//! Row 2 of the top ribbon: Figma-style Font Family/Size/Bold controls, Horizontal & Vertical
-//! Margin/Spacing inputs, and contextual Shape, Connector, Multi-select, and Swimlane actions.
+//! Row 2 Figma-style format & layout ribbon: Font Family, Bold, Font Size, Horizontal/Vertical
+//! Spacing with scope indicator & Reset, and contextual selection controls.
 
-use flow_core::{TextStylePatch, reset_layout_spacing, set_column_gap, set_row_gap};
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
+use flow_core::{
+    MAX_FONT_SIZE, MIN_FONT_SIZE, TextStylePatch, reset_layout_spacing, set_column_gap,
+    set_layout_spacing, set_row_gap,
 };
-use gpui_component::input::Input;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{Sizable as _, h_flex};
+use rune::{Cursor, El, Tx, el, row, text_input};
 
 use super::{
     BOLD_BTN_W, FONT_TRIGGER_W, RIBBON_CTRL_H, SIZE_BOX_W, SPACING_BOX_W, ribbon_chip_btn,
@@ -21,593 +17,402 @@ use crate::editor::icons::{
 };
 use crate::editor::state::{HeaderSelection, ToolbarMenu};
 use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
-    DISABLED_FOREGROUND, FOREGROUND, FORMAT_BAR_HEIGHT, HOVER, ICON_SM, MUTED_FOREGROUND,
-    RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, TYPE_LABEL, TYPE_RIBBON_ITEM,
-    font_features_tabular, toolbar_divider,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, CARD, FOREGROUND,
+    FORMAT_BAR_HEIGHT, HOVER, ICON_SM, MUTED_FOREGROUND, RADIUS_SM, SPACE_1, SPACE_1_5, SPACE_2,
+    SPACE_3, TYPE_CAPTION, TYPE_NUMERIC, TYPE_RIBBON_ITEM, WEIGHT_BOLD, WEIGHT_NORMAL, rgb,
+    toolbar_divider, typeset, typeset_with,
 };
 
 impl FlowchartEditor {
-    pub(super) fn render_format_ribbon_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let target = self.current_text_target();
-        let has_target = target.is_some();
-        let summary = target
-            .as_ref()
-            .map(|t| summarize_text_format(self.flow(), t));
-        let active_menu = self.toolbar_menu();
+    pub(in crate::editor) fn selected_spacing_column(&self) -> Option<u16> {
+        let step_id = self.single_selected_step_id()?;
+        self.flow()
+            .steps
+            .iter()
+            .find(|s| s.id == step_id)
+            .map(|s| s.col)
+    }
 
-        let font_label: SharedString = match &summary {
-            Some(s) => s
-                .font
-                .clone()
-                .map_or_else(|| "Mixed".into(), SharedString::from),
-            None => "Font".into(),
-        };
-        let font_is_muted = summary.as_ref().is_none_or(|s| s.font.is_none());
-        let bold_active = summary.as_ref().is_some_and(|s| s.bold == Some(true));
-        let next_bold = !bold_active;
-
-        let font_menu_open = active_menu == ToolbarMenu::FontFamily;
-        let size_menu_open = active_menu == ToolbarMenu::FontSize;
-
-        // 1. Figma-style Font Family dropdown trigger
-        let font_tooltip = if has_target {
-            format!("Font Family: {font_label}")
-        } else {
-            "Select shapes, connectors, or a swimlane to change font".to_owned()
-        };
-        let mut font_trigger = h_flex()
-            .id("rb-font-family")
-            .flex_shrink_0()
-            .w(px(FONT_TRIGGER_W))
-            .h(px(RIBBON_CTRL_H))
-            .px(px(SPACE_2))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(rgb(if font_menu_open {
-                ACCENT_BORDER
-            } else {
-                BORDER
-            }))
-            .bg(rgb(if font_menu_open {
-                ACCENT
-            } else if has_target {
-                CARD
-            } else {
-                BACKGROUND
-            }))
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_1))
-            // No tooltip while the dropdown is open, so it never covers the search box.
-            .when(!font_menu_open, |el| {
-                el.tooltip(move |window, cx| Tooltip::new(font_tooltip.clone()).build(window, cx))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(TYPE_RIBBON_ITEM.size))
-                    .text_color(rgb(if !has_target {
-                        DISABLED_FOREGROUND
-                    } else if font_is_muted {
-                        MUTED_FOREGROUND
-                    } else {
-                        FOREGROUND
-                    }))
-                    .child(font_label),
-            )
-            .child(svg_icon(
-                ICON_CHEVRON_DOWN,
-                ICON_SM,
-                if has_target {
-                    MUTED_FOREGROUND
-                } else {
-                    DISABLED_FOREGROUND
-                },
-            ));
-        if has_target {
-            font_trigger = font_trigger
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(if font_menu_open { ACCENT } else { HOVER })))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_font_family_menu(window, cx);
-                }));
+    pub(in crate::editor) fn selected_spacing_row(&self) -> Option<(String, u16)> {
+        if let Some(step_id) = self.single_selected_step_id() {
+            return self
+                .flow()
+                .steps
+                .iter()
+                .find(|s| s.id == step_id)
+                .map(|s| (s.lane.clone(), s.track));
         }
+        if let Some(ref lane_id) = self.selected_lane {
+            let max_track = self
+                .flow()
+                .steps
+                .iter()
+                .filter(|s| s.lane == *lane_id)
+                .map(|s| s.track)
+                .max()
+                .unwrap_or(0);
+            return Some((lane_id.clone(), max_track));
+        }
+        None
+    }
 
-        // 2. Bold toggle button
-        let mut bold_btn = div()
-            .id("rb-font-bold")
-            .w(px(BOLD_BTN_W))
-            .h(px(RIBBON_CTRL_H))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(rgb(if bold_active { ACCENT_BORDER } else { BORDER }))
-            .bg(rgb(if bold_active {
-                ACCENT
-            } else if has_target {
-                CARD
+    pub(super) fn commit_font_size_input(&mut self, tx: &mut Tx) {
+        let raw = self.font_size_input.text.trim().to_owned();
+        if let Ok(parsed) = raw.parse::<u16>()
+            && let Some(target) = self.current_text_target()
+        {
+            let clamped = parsed.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+            self.apply_text_patch(&target, TextStylePatch::Size(Some(clamped)), Some(tx));
+        } else {
+            self.sync_inspector_inputs();
+        }
+        tx.blur();
+    }
+
+    pub(super) fn commit_spacing_h_input(&mut self, tx: &mut Tx) {
+        let raw = self.spacing_h_input.text.trim().to_owned();
+        if let Ok(parsed) = raw.parse::<u16>() {
+            if let Some(col) = self.selected_spacing_column() {
+                self.apply_edit_and_sync(|f| set_column_gap(f, col, Some(parsed)), Some(tx));
             } else {
-                BACKGROUND
-            }))
-            .flex()
+                let mut next_spacing = self.flow().spacing.clone();
+                next_spacing.horizontal = Some(parsed);
+                self.apply_edit_and_sync(|f| set_layout_spacing(f, next_spacing.clone()), Some(tx));
+            }
+        } else {
+            self.sync_inspector_inputs();
+        }
+        tx.blur();
+    }
+
+    pub(super) fn commit_spacing_v_input(&mut self, tx: &mut Tx) {
+        let raw = self.spacing_v_input.text.trim().to_owned();
+        if let Ok(parsed) = raw.parse::<u16>() {
+            if let Some((lane_id, track)) = self.selected_spacing_row() {
+                self.apply_edit_and_sync(
+                    |f| set_row_gap(f, &lane_id, track, Some(parsed)),
+                    Some(tx),
+                );
+            } else {
+                let mut next_spacing = self.flow().spacing.clone();
+                next_spacing.vertical = Some(parsed);
+                self.apply_edit_and_sync(|f| set_layout_spacing(f, next_spacing.clone()), Some(tx));
+            }
+        } else {
+            self.sync_inspector_inputs();
+        }
+        tx.blur();
+    }
+
+    pub(super) fn reset_scoped_spacing(&mut self, tx: &mut Tx) {
+        let sel_col = self.selected_spacing_column();
+        let sel_row = self.selected_spacing_row();
+        if sel_col.is_some() || sel_row.is_some() {
+            self.apply_edit_and_sync(
+                |f| {
+                    let mut next = f.clone();
+                    if let Some(c) = sel_col {
+                        next = set_column_gap(&next, c, None);
+                    }
+                    if let Some((ref lid, tr)) = sel_row {
+                        next = set_row_gap(&next, lid, tr, None);
+                    }
+                    next
+                },
+                Some(tx),
+            );
+            self.set_status("Reset local spacing override to global default.", false);
+        } else {
+            self.apply_edit_and_sync(reset_layout_spacing, Some(tx));
+            self.set_status("Reset all spacing to defaults.", false);
+        }
+    }
+
+    pub(super) fn render_format_bar(&self) -> El {
+        let mut bar = row()
+            .key("format-bar")
+            .w_full()
+            .h(FORMAT_BAR_HEIGHT)
+            .px(SPACE_3)
+            .gap(SPACE_1_5)
             .items_center()
-            .justify_center()
-            .tooltip(|window, cx| Tooltip::new("Bold").build(window, cx))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(if !has_target {
-                        DISABLED_FOREGROUND
-                    } else if bold_active {
+            .fill(rgb(CARD))
+            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(BORDER));
+
+        // 1. Typography group (when any text target is selected)
+        if let Some(target) = self.current_text_target() {
+            let summary = summarize_text_format(self.flow(), &target);
+            let font_label = summary.font.as_deref().unwrap_or("Mixed");
+            let font_open = self.toolbar_menu() == ToolbarMenu::FontFamily;
+            let size_open = self.toolbar_menu() == ToolbarMenu::FontSize;
+            let is_bold = summary.bold == Some(true);
+            let bold_target = target.clone();
+
+            let font_trigger = row()
+                .key("rb-font-family")
+                .w(FONT_TRIGGER_W)
+                .h(RIBBON_CTRL_H)
+                .px(SPACE_2)
+                .items_center()
+                .justify_between()
+                .radius(RADIUS_SM)
+                .fill(rgb(if font_open { ACCENT } else { CARD }))
+                .border(1.0, rgb(if font_open { ACCENT_BORDER } else { BORDER }))
+                .hover(rgb(if font_open { ACCENT } else { HOVER }))
+                .cursor(Cursor::Pointer)
+                .help("Font Family")
+                .on_press(|s: &mut FlowchartEditor, tx: &mut Tx| {
+                    s.toggle_font_family_menu_focus(tx);
+                })
+                .child(
+                    typeset_with(TYPE_RIBBON_ITEM, WEIGHT_NORMAL, FOREGROUND, font_label)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(svg_icon(ICON_CHEVRON_DOWN, 11.0, MUTED_FOREGROUND));
+
+            let bold_btn = el()
+                .key("rb-bold")
+                .size(BOLD_BTN_W, RIBBON_CTRL_H)
+                .center()
+                .radius(RADIUS_SM)
+                .fill(rgb(if is_bold { ACCENT } else { CARD }))
+                .border(1.0, rgb(if is_bold { ACCENT_BORDER } else { BORDER }))
+                .hover(rgb(if is_bold { ACCENT } else { HOVER }))
+                .cursor(Cursor::Pointer)
+                .help("Toggle Bold")
+                .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                    s.apply_text_patch(
+                        &bold_target,
+                        TextStylePatch::Bold(Some(!is_bold)),
+                        Some(tx),
+                    );
+                })
+                .child(typeset_with(
+                    TYPE_RIBBON_ITEM,
+                    WEIGHT_BOLD,
+                    if is_bold {
                         ACCENT_FOREGROUND
                     } else {
                         FOREGROUND
-                    }))
-                    .child("B"),
-            );
-        if let Some(t_bold) = target {
-            bold_btn = bold_btn
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(if bold_active { ACCENT } else { HOVER })))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.apply_text_patch(
-                        &t_bold,
-                        TextStylePatch::Bold(Some(next_bold)),
-                        window,
-                        cx,
-                    );
-                }));
+                    },
+                    "B",
+                ));
+
+            let size_input = text_input(&self.font_size_input, TYPE_NUMERIC.to_rune())
+                .key("rb-font-size-input")
+                .label("Font size")
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(rgb(FOREGROUND))
+                .placeholder("Mix", rgb(MUTED_FOREGROUND))
+                .on_edit(|s: &mut FlowchartEditor| &mut s.font_size_input)
+                .on_submit(|s: &mut FlowchartEditor, tx: &mut Tx| s.commit_font_size_input(tx));
+
+            let size_box = row()
+                .key("rb-font-size")
+                .w(SIZE_BOX_W)
+                .h(RIBBON_CTRL_H)
+                .pl(SPACE_1_5)
+                .pr(SPACE_1)
+                .items_center()
+                .radius(RADIUS_SM)
+                .fill(rgb(CARD))
+                .border(1.0, rgb(if size_open { ACCENT_BORDER } else { BORDER }))
+                .help("Font Size (px)")
+                .child(size_input)
+                .child(
+                    el().key("rb-font-size-drop")
+                        .size(16.0, 20.0)
+                        .center()
+                        .radius(3.0)
+                        .hover(rgb(HOVER))
+                        .cursor(Cursor::Pointer)
+                        .on_press(|s: &mut FlowchartEditor| {
+                            s.update_chrome(|c| c.toolbar_menu.toggle(ToolbarMenu::FontSize));
+                        })
+                        .child(svg_icon(ICON_CHEVRON_DOWN, 10.0, MUTED_FOREGROUND)),
+                );
+
+            bar = bar
+                .child(font_trigger)
+                .child(bold_btn)
+                .child(size_box)
+                .child(toolbar_divider());
         }
 
-        // 3. Compact Font Size editable combobox + dropdown chevron
-        let mut size_chevron = div()
-            .id("rb-font-size-menu")
-            .w(px(16.0))
-            .h_full()
-            .border_l_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(!size_menu_open, |el| {
-                el.tooltip(|window, cx| Tooltip::new("Font Size Presets").build(window, cx))
-            })
-            .child(svg_icon(
-                ICON_CHEVRON_DOWN,
-                10.0,
-                if has_target {
-                    MUTED_FOREGROUND
-                } else {
-                    DISABLED_FOREGROUND
-                },
-            ));
-        if has_target {
-            size_chevron = size_chevron
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(if size_menu_open { ACCENT } else { HOVER })))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update_chrome(|chrome| {
-                        chrome.toolbar_menu.toggle(ToolbarMenu::FontSize);
-                    });
-                    cx.notify();
-                }));
-        }
-
-        let size_field: AnyElement = if has_target {
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .pl(px(SPACE_0_5))
-                .flex()
-                .items_center()
-                .font_features(font_features_tabular())
-                .child(Input::new(&self.font_size_input).appearance(false).xsmall())
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .pl(px(SPACE_1_5))
-                .flex()
-                .items_center()
-                .text_size(px(TYPE_RIBBON_ITEM.size))
-                .text_color(rgb(DISABLED_FOREGROUND))
-                .child("-")
-                .into_any_element()
-        };
-
-        let size_combo = h_flex()
-            .id("rb-font-size-combo")
-            .w(px(SIZE_BOX_W))
-            .h(px(RIBBON_CTRL_H))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(rgb(if size_menu_open {
-                ACCENT_BORDER
-            } else {
-                BORDER
-            }))
-            .bg(rgb(if has_target { CARD } else { BACKGROUND }))
-            .items_center()
-            .overflow_hidden()
-            .tooltip(move |window, cx| {
-                Tooltip::new(if has_target {
-                    "Font Size (px) - Type a value or pick from menu"
-                } else {
-                    "Select items to change font size"
-                })
-                .build(window, cx)
-            })
-            .child(size_field)
-            .child(size_chevron);
-
-        // 4. Context-aware Horizontal & Vertical Margin Spacing controls (per-column/row or global)
-        let scoped_col = self.selected_spacing_column();
-        let scoped_row = self.selected_spacing_row();
+        // 2. Spacing group with scope chip, H/V numeric inputs, and Reset button
+        let sel_col = self.selected_spacing_column();
+        let sel_row = self.selected_spacing_row();
         let spacing = &self.flow().spacing;
-        let global_h = spacing.effective_horizontal();
-        let global_v = spacing.effective_vertical();
-        let col_ov_count = spacing.col_gaps.len();
-        let row_ov_count: usize = spacing
-            .row_gaps
-            .values()
-            .map(std::collections::BTreeMap::len)
-            .sum();
-        let has_outer_margin = spacing.has_outer_margin_override();
-        let col_override = scoped_col.is_some_and(|c| spacing.has_col_gap_override(c));
-        let row_override = scoped_row
-            .as_ref()
-            .is_some_and(|(lid, t)| spacing.has_row_gap_override(lid, *t));
-        let global_h_has_overrides = scoped_col.is_none() && (col_ov_count > 0 || has_outer_margin);
-        let global_v_has_overrides = scoped_row.is_none() && row_ov_count > 0;
-        let h_highlighted = col_override || global_h_has_overrides;
-        let v_highlighted = row_override || global_v_has_overrides;
-
-        let h_tooltip = match scoped_col {
-            Some(c) if col_override => format!(
-                "Column {} Gap (32-200 px) · Overrides global {global_h} px · Drag gap or type",
-                c + 1
-            ),
-            Some(c) => format!(
-                "Column {} Gap (32-200 px) · Following global {global_h} px · Drag gap or type",
-                c + 1
-            ),
-            None if global_h_has_overrides => {
-                let mut parts: Vec<String> = Vec::new();
-                if col_ov_count == 1 {
-                    parts.push("1 custom column gap".to_owned());
-                } else if col_ov_count > 1 {
-                    parts.push(format!("{col_ov_count} custom column gaps"));
-                }
-                if spacing.has_left_margin_override() {
-                    parts.push(format!("left margin {} px", spacing.effective_left_margin_px()));
-                }
-                if spacing.has_right_margin_override() {
-                    parts.push(format!("right margin {} px", spacing.effective_right_margin_px()));
-                }
-                format!(
-                    "Global Column Spacing (32-200 px) · Active overrides: {}",
-                    parts.join(", ")
-                )
-            }
-            None => "Global Column Spacing & Margin (32-200 px, default 80) · Drag margins or gaps on canvas"
-                .to_owned(),
-        };
-        let v_tooltip = match &scoped_row {
-            Some(_) if row_override => format!(
-                "Selected Row / Lane Spacing (24-160 px) · Overrides global {global_v} px · Drag gap or type"
-            ),
-            Some(_) => format!(
-                "Selected Row / Lane Spacing (24-160 px) · Following global {global_v} px · Drag gap or type"
-            ),
-            None if global_v_has_overrides => {
-                let noun = if row_ov_count == 1 {
-                    "1 custom row/lane gap".to_owned()
-                } else {
-                    format!("{row_ov_count} custom row/lane gaps")
-                };
-                format!("Global Row Spacing (24-160 px) · Active overrides: {noun}")
-            }
-            None => {
-                "Global Row Spacing & Margin (24-160 px, default 56) · Drag row/lane gaps on canvas"
-                    .to_owned()
-            }
+        let h_override = sel_col.map_or(
+            spacing.horizontal.is_some()
+                || !spacing.col_gaps.is_empty()
+                || spacing.left_margin.is_some()
+                || spacing.right_margin.is_some(),
+            |c| spacing.col_gaps.contains_key(&c),
+        );
+        let v_override = sel_row.as_ref().map_or(
+            spacing.vertical.is_some() || !spacing.row_gaps.is_empty(),
+            |(lid, tr)| {
+                spacing
+                    .row_gaps
+                    .get(lid)
+                    .is_some_and(|tracks| tracks.contains_key(tr))
+            },
+        );
+        let scope_label = match (sel_col, &sel_row) {
+            (Some(c), Some((_, tr))) => format!("Col {} · R{}", c + 1, tr + 1),
+            (Some(c), None) => format!("Col {}", c + 1),
+            (None, Some(_)) => "All + Lane".to_owned(),
+            (None, None) => "All".to_owned(),
         };
 
-        let make_scope_chip = |id: &'static str, text: String, tip: &'static str, local: bool| {
-            let mut el = div()
-                .id(id)
-                .h(px(20.0))
-                .px(px(SPACE_1_5))
-                .rounded(px(RADIUS_SM))
-                .flex()
-                .items_center()
-                .text_size(px(TYPE_LABEL.size))
-                .font_weight(FontWeight::MEDIUM)
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                .child(text);
-            if local {
-                el = el
-                    .bg(rgb(BACKGROUND))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_color(rgb(FOREGROUND));
-            } else {
-                el = el.px(px(SPACE_1)).text_color(rgb(MUTED_FOREGROUND));
-            }
-            el
-        };
+        let h_input = text_input(&self.spacing_h_input, TYPE_NUMERIC.to_rune())
+            .key("rb-spacing-h-input")
+            .label("Horizontal spacing")
+            .single_line()
+            .grow(1.0)
+            .min_w(0.0)
+            .color(rgb(FOREGROUND))
+            .on_edit(|s: &mut FlowchartEditor| &mut s.spacing_h_input)
+            .on_submit(|s: &mut FlowchartEditor, tx: &mut Tx| s.commit_spacing_h_input(tx));
 
-        let h_scope_badge = match (scoped_col, &scoped_row) {
-            (Some(col), Some((_, track))) if *track > 0 => make_scope_chip(
-                "rb-spacing-scope-h",
-                format!("Col {} · R{}", col + 1, track + 1),
-                "Editing selected column & row spacing (deselect to edit global spacing)",
-                true,
-            ),
-            (Some(col), _) => make_scope_chip(
-                "rb-spacing-scope-h",
-                format!("Col {}", col + 1),
-                "Editing selected column & row spacing (deselect to edit global spacing)",
-                true,
-            ),
-            (None, _) => make_scope_chip(
-                "rb-spacing-scope-h",
-                "All".to_owned(),
-                "Editing global spacing for all columns, rows, and margins",
-                false,
-            ),
-        };
-        let v_scope_badge = (scoped_col.is_none() && scoped_row.is_some()).then(|| {
-            make_scope_chip(
-                "rb-spacing-scope-v",
-                "Lane".to_owned(),
-                "Editing selected swimlane vertical spacing (deselect to edit global spacing)",
-                true,
-            )
-        });
+        let v_input = text_input(&self.spacing_v_input, TYPE_NUMERIC.to_rune())
+            .key("rb-spacing-v-input")
+            .label("Vertical spacing")
+            .single_line()
+            .grow(1.0)
+            .min_w(0.0)
+            .color(rgb(FOREGROUND))
+            .on_edit(|s: &mut FlowchartEditor| &mut s.spacing_v_input)
+            .on_submit(|s: &mut FlowchartEditor, tx: &mut Tx| s.commit_spacing_v_input(tx));
 
-        let spacing_h = h_flex()
-            .id("rb-spacing-h")
-            .w(px(SPACING_BOX_W))
-            .h(px(RIBBON_CTRL_H))
-            .pl(px(SPACE_1_5))
-            .pr(px(SPACE_0_5))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(rgb(if h_highlighted { ACCENT_BORDER } else { BORDER }))
-            .bg(rgb(if h_highlighted { ACCENT } else { CARD }))
+        let spacing_h_box = row()
+            .key("rb-spacing-h")
+            .w(SPACING_BOX_W)
+            .h(RIBBON_CTRL_H)
+            .px(SPACE_1_5)
+            .gap(SPACE_1)
             .items_center()
-            .gap(px(SPACE_0_5))
-            .tooltip(move |window, cx| Tooltip::new(h_tooltip.clone()).build(window, cx))
+            .radius(RADIUS_SM)
+            .fill(rgb(if h_override { ACCENT } else { CARD }))
+            .border(1.0, rgb(if h_override { ACCENT_BORDER } else { BORDER }))
+            .help("Horizontal Spacing (px)")
             .child(svg_icon(
                 ICON_SPACING_H,
                 ICON_SM,
-                if h_highlighted {
+                if h_override {
                     ACCENT_FOREGROUND
                 } else {
                     MUTED_FOREGROUND
                 },
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .font_features(font_features_tabular())
-                    .child(Input::new(&self.spacing_h_input).appearance(false).xsmall()),
-            );
+            .child(h_input);
 
-        let spacing_v = h_flex()
-            .id("rb-spacing-v")
-            .w(px(SPACING_BOX_W))
-            .h(px(RIBBON_CTRL_H))
-            .pl(px(SPACE_1_5))
-            .pr(px(SPACE_0_5))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(rgb(if v_highlighted { ACCENT_BORDER } else { BORDER }))
-            .bg(rgb(if v_highlighted { ACCENT } else { CARD }))
+        let spacing_v_box = row()
+            .key("rb-spacing-v")
+            .w(SPACING_BOX_W)
+            .h(RIBBON_CTRL_H)
+            .px(SPACE_1_5)
+            .gap(SPACE_1)
             .items_center()
-            .gap(px(SPACE_0_5))
-            .tooltip(move |window, cx| Tooltip::new(v_tooltip.clone()).build(window, cx))
+            .radius(RADIUS_SM)
+            .fill(rgb(if v_override { ACCENT } else { CARD }))
+            .border(1.0, rgb(if v_override { ACCENT_BORDER } else { BORDER }))
+            .help("Vertical Spacing (px)")
             .child(svg_icon(
                 ICON_SPACING_V,
                 ICON_SM,
-                if v_highlighted {
+                if v_override {
                     ACCENT_FOREGROUND
                 } else {
                     MUTED_FOREGROUND
                 },
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .font_features(font_features_tabular())
-                    .child(Input::new(&self.spacing_v_input).appearance(false).xsmall()),
-            );
+            .child(v_input);
 
-        let in_global_scope = scoped_col.is_none() && scoped_row.is_none();
-        let show_reset = if in_global_scope {
-            !spacing.is_default()
-        } else {
-            col_override || row_override
-        };
-        let reset_gap_btn = show_reset.then(|| {
-            let col_to_clear = scoped_col;
-            let row_to_clear = scoped_row.clone();
-            let reset_all = in_global_scope;
-            let reset_tip = if reset_all {
-                if spacing.horizontal.is_none() && spacing.vertical.is_none() {
-                    "Reset all custom column, row, and margin overrides to global (80 / 56 px)"
-                        .to_owned()
-                } else {
-                    "Reset all spacing and margins to defaults (80 / 56 px)".to_owned()
-                }
+        let any_spacing_override = h_override || v_override;
+        let reset_btn = el()
+            .key("rb-spacing-reset")
+            .size(RIBBON_CTRL_H, RIBBON_CTRL_H)
+            .center()
+            .radius(RADIUS_SM)
+            .fill(rgb(CARD))
+            .border(1.0, rgb(BORDER))
+            .hover(rgb(HOVER))
+            .cursor(Cursor::Pointer)
+            .help(if sel_col.is_some() || sel_row.is_some() {
+                "Reset Selected Spacing Override"
             } else {
-                format!("Reset selected spacing to global ({global_h} / {global_v} px)")
-            };
-            div()
-                .id("rb-spacing-reset")
-                .w(px(24.0))
-                .h(px(RIBBON_CTRL_H))
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(CARD))
-                .hover(|s| s.bg(rgb(HOVER)))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(reset_tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if reset_all {
-                        this.apply_edit_and_sync(reset_layout_spacing, window, cx);
-                        this.set_status(
-                            "Reset all spacing and margins to defaults (80 / 56 px).",
-                            false,
-                            cx,
-                        );
-                    } else {
-                        let c = col_to_clear;
-                        let r = row_to_clear.clone();
-                        this.apply_edit_and_sync(
-                            |f| {
-                                let mut next = f.clone();
-                                if let Some(col) = c {
-                                    next = set_column_gap(&next, col, None);
-                                }
-                                if let Some((ref lid, track)) = r {
-                                    next = set_row_gap(&next, lid, track, None);
-                                }
-                                next
-                            },
-                            window,
-                            cx,
-                        );
-                        this.set_status("Reset selected spacing back to global.", false, cx);
-                    }
-                }))
-                .child(svg_icon(ICON_ROTATE_CCW, ICON_SM, MUTED_FOREGROUND))
-        });
-
-        let contextual = self.render_contextual_ribbon_group(cx);
-
-        let mut bar = h_flex()
-            .w_full()
-            .h(px(FORMAT_BAR_HEIGHT))
-            .px(px(SPACE_3))
-            .items_center()
-            .gap(px(SPACE_1))
-            .bg(rgb(CARD))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            // Text format controls show only when there is text to format.
-            .when(has_target, |bar| {
-                bar.child(font_trigger)
-                    .child(bold_btn)
-                    .child(size_combo)
-                    .child(toolbar_divider())
+                "Reset All Spacing to Defaults"
             })
-            .child(h_scope_badge)
-            .child(spacing_h)
-            .children(v_scope_badge)
-            .child(spacing_v)
-            .children(reset_gap_btn);
-        if let Some(ctx_group) = contextual {
-            bar = bar.child(toolbar_divider()).child(ctx_group);
-        }
-        bar
-    }
+            .on_press(|s: &mut FlowchartEditor, tx: &mut Tx| s.reset_scoped_spacing(tx))
+            .child(svg_icon(
+                ICON_ROTATE_CCW,
+                ICON_SM,
+                if any_spacing_override {
+                    ACCENT_FOREGROUND
+                } else {
+                    MUTED_FOREGROUND
+                },
+            ));
 
-    fn render_contextual_ribbon_group(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let flow = self.flow();
-        let selected_step = self
-            .single_selected_step_id()
-            .and_then(|id| flow.steps.iter().find(|s| s.id == id).cloned());
-        let selected_line = self
-            .single_selected_line_id()
-            .and_then(|id| flow.lines.iter().find(|l| l.id == id).cloned());
-        let selected_lane = self
-            .selected_lane
-            .as_deref()
-            .and_then(|id| flow.lanes.iter().find(|l| l.id == id).cloned());
-        let multi_count = self.selection.len();
+        bar = bar
+            .child(
+                el().px(6.0)
+                    .h(20.0)
+                    .center()
+                    .radius(3.0)
+                    .fill(rgb(BACKGROUND))
+                    .child(typeset(TYPE_CAPTION, scope_label)),
+            )
+            .child(spacing_h_box)
+            .child(spacing_v_box)
+            .child(reset_btn);
 
-        if let Some(step) = selected_step {
-            return Some(self.render_step_ribbon_controls(&step, cx));
-        }
-        if let Some(line) = selected_line {
-            return Some(self.render_line_ribbon_controls(&line, cx));
-        }
-        if multi_count > 1 {
-            return Some(self.render_multi_ribbon_controls(multi_count, cx));
-        }
-        if let Some(lane) = selected_lane {
-            let lid = lane.id;
-            return Some(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_1_5))
-                    .child(
-                        div()
-                            .text_size(px(TYPE_LABEL.size))
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child(format!("Swimlane: {}", lane.name)),
-                    )
-                    .child(ribbon_chip_btn(
-                        "rb-rename-lane",
-                        "Rename",
-                        false,
-                        cx.listener(move |this, _, window, cx| {
-                            this.begin_inline_lane_edit(&lid, window, cx);
-                        }),
-                    ))
-                    .into_any_element(),
-            );
-        }
-
-        if let Some(hdr) = self.selected_header() {
-            let (label, field_key) = match hdr {
-                HeaderSelection::Title => ("Header: Title", "title"),
-                HeaderSelection::Code => ("Header: Code", "code"),
+        // 3. Contextual selection controls
+        if let Some(step_id) = self.single_selected_step_id()
+            && let Some(step) = self.flow().steps.iter().find(|s| s.id == step_id)
+        {
+            bar = bar
+                .child(toolbar_divider())
+                .child(self.render_step_ribbon_controls(step));
+        } else if let Some(line_id) = self.single_selected_line_id()
+            && let Some(line) = self.flow().lines.iter().find(|l| l.id == line_id)
+        {
+            bar = bar
+                .child(toolbar_divider())
+                .child(self.render_line_ribbon_controls(line));
+        } else if self.selection.len() > 1 {
+            bar = bar
+                .child(toolbar_divider())
+                .child(self.render_multi_step_ribbon_controls());
+        } else if let Some(ref lane_id) = self.selected_lane {
+            let lid = lane_id.clone();
+            bar = bar.child(toolbar_divider()).child(ribbon_chip_btn(
+                "rb-rename-lane",
+                "Rename Swimlane",
+                false,
+                "Rename selected swimlane (F2)",
+                move |s, tx| s.begin_inline_lane_edit(&lid, tx),
+            ));
+        } else if let Some(hdr) = self.selected_header() {
+            let key = match hdr {
+                HeaderSelection::Title => "title",
+                HeaderSelection::Code => "code",
             };
-            return Some(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_1_5))
-                    .child(
-                        div()
-                            .text_size(px(TYPE_LABEL.size))
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child(label),
-                    )
-                    .child(ribbon_chip_btn(
-                        "rb-edit-header",
-                        "Edit Text",
-                        false,
-                        cx.listener(move |this, _, window, cx| {
-                            this.begin_inline_header_edit(field_key, window, cx);
-                        }),
-                    ))
-                    .into_any_element(),
-            );
+            bar = bar.child(toolbar_divider()).child(ribbon_chip_btn(
+                "rb-edit-header",
+                "Edit Text",
+                false,
+                "Edit selected header text (F2)",
+                move |s, tx| s.begin_inline_header_edit(key, tx),
+            ));
         }
 
-        None
+        bar
     }
 }

@@ -1,4 +1,4 @@
-//! Visio-inspired Shapes stencil pane, canvas viewport, page tab strip, and bottom status/zoom bar.
+//! Visio-inspired slim left stencil rail, canvas viewport, sheet tab strip, and bottom status/zoom bar.
 
 mod inline_overlay;
 mod outline;
@@ -8,482 +8,398 @@ mod viewport;
 pub(in crate::editor) use self::sheet_tabs::{SHEET_TAB_SCROLL_SLOT, SheetTabScroll};
 
 use flow_core::{DEFAULT_MAX_COLS_PER_PAGE, Point, StepKind, split_flow_pages};
-use gpui::{
-    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    canvas, div, px, rgb, svg,
-};
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex};
+use rune::{Cursor, Drag, El, Phase, Tx, col, el, row};
 
+use super::FlowchartEditor;
 use super::icons::{
     ICON_DOCUMENT, ICON_FIT, ICON_LANE, ICON_MINIMAP, ICON_MINUS, ICON_PLUS, shape_icon_svg,
     svg_icon,
 };
 use super::state::{EditorMode, PageViewMode};
-use super::{FlowchartEditor, ToggleMinimap, ZoomFit, ZoomIn, ZoomOut};
 use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER_SUBTLE, CTRL_MD, CTRL_XS,
-    DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL, MUTED_FOREGROUND, RADIUS_SM, RADIUS_XS,
-    SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND, SLIDER_TRACK, SPACE_0_5,
-    SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC,
-    TYPE_RIBBON_ITEM, font_features_tabular,
+    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD, CTRL_MD,
+    CTRL_XS, DESTRUCTIVE, FOREGROUND, HOVER, ICON_SM, ICON_STENCIL, MUTED_FOREGROUND, PRIMARY,
+    RADIUS_SM, RADIUS_XS, SHAPES_RAIL_WIDTH, SIDEBAR, SIDEBAR_BORDER, SIDEBAR_FOREGROUND,
+    SLIDER_TRACK, SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, STATUS_BAR_HEIGHT, TYPE_NUMERIC,
+    TYPE_RIBBON_ITEM, WEIGHT_MEDIUM, WEIGHT_NORMAL, rgb, typeset_with,
 };
 
 impl FlowchartEditor {
-    fn begin_palette_shape_drag(
-        &mut self,
-        kind: StepKind,
-        event: &MouseDownEvent,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode.is_editing() {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), window, cx);
+    fn handle_palette_shape_drag(&mut self, kind: StepKind, drag: &mut Drag, tx: &mut Tx) {
+        match drag.phase {
+            Phase::Down => {
+                if self.mode.is_editing() {
+                    let value = self.inline_editor.text.clone();
+                    self.commit_inline_edit(Some(value), Some(tx));
+                }
+                self.quick_kind = kind;
+                self.mode = EditorMode::DraggingPaletteShape {
+                    kind,
+                    start_screen: Point::new(f64::from(drag.window[0]), f64::from(drag.window[1])),
+                    target: None,
+                    cursor_world: None,
+                    dragged: false,
+                };
+            }
+            Phase::Move => self.on_drag_move(drag.window, tx),
+            Phase::Up => {
+                if drag.cancelled() {
+                    self.mode = EditorMode::Idle;
+                } else {
+                    self.on_drag_up(drag.window, tx);
+                }
+            }
         }
-        self.quick_kind = kind;
-        self.mode = EditorMode::DraggingPaletteShape {
-            kind,
-            start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
-            target: None,
-            cursor_world: None,
-            dragged: false,
-        };
-        cx.notify();
     }
 
-    fn begin_palette_lane_drag(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode.is_editing() {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), window, cx);
+    fn handle_palette_document_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+        match drag.phase {
+            Phase::Down => {
+                if self.mode.is_editing() {
+                    let value = self.inline_editor.text.clone();
+                    self.commit_inline_edit(Some(value), Some(tx));
+                }
+                self.mode = EditorMode::DraggingPaletteDocument {
+                    start_screen: Point::new(f64::from(drag.window[0]), f64::from(drag.window[1])),
+                    target_step: None,
+                    cursor_world: None,
+                    dragged: false,
+                };
+            }
+            Phase::Move => self.on_drag_move(drag.window, tx),
+            Phase::Up => {
+                if drag.cancelled() {
+                    self.mode = EditorMode::Idle;
+                } else {
+                    self.on_drag_up(drag.window, tx);
+                }
+            }
         }
-        self.mode = EditorMode::DraggingPaletteLane {
-            start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
-            cursor_world: None,
-            insert_index: None,
-            dragged: false,
-        };
-        cx.notify();
     }
 
-    fn begin_palette_document_drag(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode.is_editing() {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), window, cx);
+    fn handle_palette_lane_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+        match drag.phase {
+            Phase::Down => {
+                if self.mode.is_editing() {
+                    let value = self.inline_editor.text.clone();
+                    self.commit_inline_edit(Some(value), Some(tx));
+                }
+                self.mode = EditorMode::DraggingPaletteLane {
+                    start_screen: Point::new(f64::from(drag.window[0]), f64::from(drag.window[1])),
+                    cursor_world: None,
+                    insert_index: None,
+                    dragged: false,
+                };
+            }
+            Phase::Move => self.on_drag_move(drag.window, tx),
+            Phase::Up => {
+                if drag.cancelled() {
+                    self.mode = EditorMode::Idle;
+                } else {
+                    self.on_drag_up(drag.window, tx);
+                }
+            }
         }
-        self.mode = EditorMode::DraggingPaletteDocument {
-            start_screen: Point::new(f64::from(event.position.x), f64::from(event.position.y)),
-            target_step: None,
-            cursor_world: None,
-            dragged: false,
-        };
-        cx.notify();
     }
 
-    /// Render the fixed slim icon stencil rail on the left (no expand toggle).
-    pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .w(px(SHAPES_RAIL_WIDTH))
+    /// Render the fixed slim icon stencil rail on the left.
+    pub(super) fn render_palette(&self) -> El {
+        let mut rail = col()
+            .key("stencil-rail")
+            .w(SHAPES_RAIL_WIDTH)
             .h_full()
-            .py(px(SPACE_2))
-            .gap(px(SPACE_1))
+            .py(SPACE_2)
+            .gap(SPACE_1)
             .items_center()
-            .bg(rgb(SIDEBAR))
-            .border_r_1()
-            .border_color(rgb(SIDEBAR_BORDER))
-            .children(StepKind::STENCIL.into_iter().map(|kind| {
-                let is_active = self.quick_kind.is_same_shape(kind);
-                let icon_svg = shape_icon_svg(kind);
-                let tooltip = kind.label();
-                div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "rail-shape-{kind:?}"
-                    ))))
-                    .w(px(36.0))
-                    .h(px(CTRL_MD))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
-                    .bg(rgb(if is_active { ACCENT } else { SIDEBAR }))
-                    .hover(move |s| s.bg(rgb(if is_active { ACCENT } else { HOVER })))
-                    .cursor_grab()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.begin_palette_shape_drag(kind, event, window, cx);
-                        }),
-                    )
-                    .child(
-                        svg()
-                            .data(icon_svg.as_bytes())
-                            .size(px(ICON_STENCIL))
-                            .text_color(rgb(if is_active {
+            .fill(rgb(SIDEBAR))
+            .border_sides([0.0, 1.0, 0.0, 0.0], rgb(SIDEBAR_BORDER));
+
+        for kind in StepKind::STENCIL {
+            let is_active = self.quick_kind.is_same_shape(kind);
+            let btn = el()
+                .key(format!("rail-shape-{kind:?}"))
+                .size(36.0, CTRL_MD)
+                .center()
+                .radius(RADIUS_SM)
+                .fill(rgb(if is_active { ACCENT } else { SIDEBAR }))
+                .border(1.0, rgb(if is_active { ACCENT_BORDER } else { SIDEBAR }))
+                .hover(rgb(if is_active { ACCENT } else { HOVER }))
+                .cursor(Cursor::Grab)
+                .help(format!("Drag {} onto canvas", kind.label()))
+                .on_drag(
+                    move |s: &mut FlowchartEditor, drag: &mut Drag, tx: &mut Tx| {
+                        s.handle_palette_shape_drag(kind, drag, tx);
+                    },
+                )
+                .child(svg_icon(
+                    shape_icon_svg(kind),
+                    ICON_STENCIL,
+                    if is_active {
+                        ACCENT_FOREGROUND
+                    } else {
+                        SIDEBAR_FOREGROUND
+                    },
+                ));
+            rail = rail.child(btn);
+        }
+
+        let divider = el().w(26.0).h(1.0).my(SPACE_0_5).fill(rgb(BORDER_SUBTLE));
+        let doc_btn = el()
+            .key("rail-document")
+            .size(36.0, CTRL_MD)
+            .center()
+            .radius(RADIUS_SM)
+            .fill(rgb(SIDEBAR))
+            .hover(rgb(HOVER))
+            .cursor(Cursor::Grab)
+            .help("Drag Document onto a shape (or click with shape selected)")
+            .on_drag(|s: &mut FlowchartEditor, drag: &mut Drag, tx: &mut Tx| {
+                s.handle_palette_document_drag(drag, tx);
+            })
+            .child(svg_icon(ICON_DOCUMENT, ICON_STENCIL, SIDEBAR_FOREGROUND));
+
+        let lane_btn = el()
+            .key("rail-swimlane")
+            .size(36.0, CTRL_MD)
+            .center()
+            .radius(RADIUS_SM)
+            .fill(rgb(SIDEBAR))
+            .hover(rgb(HOVER))
+            .cursor(Cursor::Grab)
+            .help("Drag Swimlane onto canvas (or click to append)")
+            .on_drag(|s: &mut FlowchartEditor, drag: &mut Drag, tx: &mut Tx| {
+                s.handle_palette_lane_drag(drag, tx);
+            })
+            .child(svg_icon(ICON_LANE, ICON_STENCIL, SIDEBAR_FOREGROUND));
+
+        rail.child(divider).child(doc_btn).child(lane_btn)
+    }
+
+    /// Render the bottom status bar with print-page preview chips, status text, and zoom controls.
+    pub(super) fn render_status_bar(&self) -> El {
+        let mut left = row().items_center().gap(SPACE_2).grow(1.0).min_w(0.0);
+
+        if self.flow().page_breaks.is_some() {
+            let pages = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
+            let cur_view = self.page_view_mode();
+            let mut chips = row().items_center().gap(SPACE_0_5).child(typeset_with(
+                TYPE_RIBBON_ITEM,
+                WEIGHT_NORMAL,
+                MUTED_FOREGROUND,
+                "Print pages",
+            ));
+            let all_active = cur_view == PageViewMode::All;
+            chips = chips.child(
+                el().key("page-chip-all")
+                    .h(18.0)
+                    .px(6.0)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .fill(rgb(if all_active { ACCENT } else { CARD }))
+                    .border(1.0, rgb(if all_active { ACCENT_BORDER } else { BORDER }))
+                    .hover(rgb(if all_active { ACCENT } else { HOVER }))
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut FlowchartEditor| s.set_page_view_mode(PageViewMode::All))
+                    .child(typeset_with(
+                        TYPE_NUMERIC,
+                        if all_active {
+                            WEIGHT_MEDIUM
+                        } else {
+                            WEIGHT_NORMAL
+                        },
+                        if all_active {
+                            ACCENT_FOREGROUND
+                        } else {
+                            FOREGROUND
+                        },
+                        "All",
+                    )),
+            );
+            for i in 0..pages.len() {
+                let active = cur_view == PageViewMode::Page(i);
+                chips = chips.child(
+                    el().key(format!("page-chip-{i}"))
+                        .h(18.0)
+                        .px(6.0)
+                        .center()
+                        .radius(RADIUS_XS)
+                        .fill(rgb(if active { ACCENT } else { CARD }))
+                        .border(1.0, rgb(if active { ACCENT_BORDER } else { BORDER }))
+                        .hover(rgb(if active { ACCENT } else { HOVER }))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut FlowchartEditor| {
+                            s.set_page_view_mode(PageViewMode::Page(i));
+                        })
+                        .child(typeset_with(
+                            TYPE_NUMERIC,
+                            if active { WEIGHT_MEDIUM } else { WEIGHT_NORMAL },
+                            if active {
                                 ACCENT_FOREGROUND
                             } else {
-                                SIDEBAR_FOREGROUND
-                            })),
-                    )
-            }))
-            .child(
-                div()
-                    .id("rail-document")
-                    .w(px(36.0))
-                    .h(px(CTRL_MD))
-                    .rounded(px(RADIUS_SM))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .cursor_grab()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Document (drag onto a shape or click with a shape selected)")
-                            .build(window, cx)
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.begin_palette_document_drag(event, window, cx);
-                        }),
-                    )
-                    .child(svg_icon(ICON_DOCUMENT, ICON_STENCIL, SIDEBAR_FOREGROUND)),
-            )
-            .child(div().w(px(28.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
-            .child(
-                div()
-                    .id("rail-swimlane")
-                    .w(px(36.0))
-                    .h(px(CTRL_MD))
-                    .rounded(px(RADIUS_SM))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .cursor_grab()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Swimlane (drag between lanes or click to insert)")
-                            .build(window, cx)
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.begin_palette_lane_drag(event, window, cx);
-                        }),
-                    )
-                    .child(svg_icon(ICON_LANE, 20.0, SIDEBAR_FOREGROUND)),
-            )
-            .into_any_element()
-    }
-
-    /// Render the Visio-style bottom page tab strip and status/zoom bar.
-    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (msg_text, msg_color) = match self.status() {
-            // Errors show in the canvas error banner instead.
-            Some(s) if s.is_error => (String::new(), DESTRUCTIVE),
-            Some(s) => (s.text.clone(), MUTED_FOREGROUND),
-            None => (String::new(), MUTED_FOREGROUND),
-        };
-        let zoom_pct = format!("{}%", (self.camera.zoom * 100.0).round() as i32);
-        let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0);
-        let thumb_left = (slider_ratio * 84.0) as f32;
-        let slider_entity = cx.entity().downgrade();
-        let show_minimap = self.show_minimap();
-        let page_count = split_flow_pages(self.flow(), DEFAULT_MAX_COLS_PER_PAGE)
-            .len()
-            .max(1);
-        let active_page = self.page_view_mode();
-        let tab_bar_row = self.render_sheet_tab_bar(cx);
-
-        // Print page preview chips live in the status bar, apart from the sheet tabs.
-        let page_chips = (page_count > 1).then(|| {
-            let mut chips = h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(SPACE_1))
-                .pr(px(SPACE_3))
-                .child(
-                    div()
-                        .pr(px(SPACE_0_5))
-                        .text_size(px(TYPE_RIBBON_ITEM.size))
-                        .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                        .text_color(rgb(MUTED_FOREGROUND))
-                        .child("Print pages"),
-                )
-                .child(print_page_chip(
-                    "page-view-all",
-                    "All".to_owned(),
-                    active_page == PageViewMode::All,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_page_view(PageViewMode::All, cx);
-                    }),
-                ));
-            for p_idx in 0..page_count {
-                chips = chips.child(print_page_chip(
-                    format!("page-view-{p_idx}"),
-                    format!("{}", p_idx + 1),
-                    active_page == PageViewMode::Page(p_idx),
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_page_view(PageViewMode::Page(p_idx), cx);
-                    }),
-                ));
+                                FOREGROUND
+                            },
+                            format!("{}", i + 1),
+                        )),
+                );
             }
-            chips
-        });
+            left = left.child(chips);
+        }
 
-        let status_msg_el = (!msg_text.is_empty()).then(|| {
-            div()
-                .pr(px(SPACE_3))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(TYPE_RIBBON_ITEM.size))
-                .line_height(px(TYPE_RIBBON_ITEM.line_height))
-                .text_color(rgb(msg_color))
-                .child(msg_text)
-        });
+        if let Some(status) = self.status_message() {
+            left = left.child(
+                typeset_with(
+                    TYPE_RIBBON_ITEM,
+                    WEIGHT_NORMAL,
+                    if status.is_error {
+                        DESTRUCTIVE
+                    } else {
+                        MUTED_FOREGROUND
+                    },
+                    status.text.as_str(),
+                )
+                .truncate()
+                .min_w(0.0),
+            );
+        }
 
-        v_flex()
-            .w_full()
-            .bg(rgb(BACKGROUND))
-            .child(tab_bar_row)
+        let minimap_on = self.show_minimap();
+        let zoom_pct = (self.camera.zoom * 100.0).round() as u32;
+        let slider_ratio = ((self.camera.zoom - 0.25) / 2.25).clamp(0.0, 1.0) as f32;
+        let slider_w = 84.0_f32;
+        let knob_x = (slider_ratio * (slider_w - 10.0)).clamp(0.0, slider_w - 10.0);
+
+        let slider = el()
+            .key("zoom-slider-track")
+            .size(slider_w, CTRL_XS)
+            .items_center()
+            .cursor(Cursor::ResizeEw)
+            .help("Drag to adjust zoom (25%-250%)")
+            .on_drag(|s: &mut FlowchartEditor, drag: &mut Drag, tx: &mut Tx| {
+                let left_edge = f64::from(drag.window[0] - drag.x);
+                let width = f64::from(drag.w.max(1.0));
+                match drag.phase {
+                    Phase::Down => {
+                        s.set_zoom_from_slider_x(f64::from(drag.window[0]), left_edge, width);
+                        s.mode = EditorMode::DraggingZoomSlider {
+                            track_left: left_edge,
+                            track_width: width,
+                        };
+                    }
+                    Phase::Move => s.on_drag_move(drag.window, tx),
+                    Phase::Up => {
+                        s.mode = EditorMode::Idle;
+                    }
+                }
+            })
             .child(
-                h_flex()
-                    .w_full()
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .px(px(SPACE_2_5))
-                    .justify_between()
-                    .items_center()
-                    .bg(rgb(BACKGROUND))
-                    .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .children(page_chips)
-                            .children(status_msg_el),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap(px(SPACE_1_5))
-                            .items_center()
-                            .child(
-                                div()
-                                    .id("status-minimap")
-                                    .w(px(22.0))
-                                    .h(px(CTRL_XS))
-                                    .rounded(px(RADIUS_XS))
-                                    .bg(rgb(if show_minimap { ACCENT } else { BACKGROUND }))
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Pan & Zoom").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.action_toggle_minimap(&ToggleMinimap, window, cx);
-                                    }))
-                                    .child(svg_icon(
-                                        ICON_MINIMAP,
-                                        ICON_SM,
-                                        if show_minimap {
-                                            ACCENT_FOREGROUND
-                                        } else {
-                                            MUTED_FOREGROUND
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("status-fit")
-                                    .w(px(22.0))
-                                    .h(px(CTRL_XS))
-                                    .rounded(px(RADIUS_XS))
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Fit to Window").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.action_zoom_fit(&ZoomFit, window, cx);
-                                    }))
-                                    .child(svg_icon(ICON_FIT, ICON_SM, MUTED_FOREGROUND)),
-                            )
-                            .child(
-                                div()
-                                    .id("status-zoom-out")
-                                    .w(px(CTRL_XS))
-                                    .h(px(CTRL_XS))
-                                    .rounded(px(RADIUS_XS))
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Zoom Out").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.action_zoom_out(&ZoomOut, window, cx);
-                                    }))
-                                    .child(svg_icon(ICON_MINUS, ICON_SM, MUTED_FOREGROUND)),
-                            )
-                            .child(
-                                div()
-                                    .id("status-zoom-slider")
-                                    .relative()
-                                    .w(px(90.0))
-                                    .h(px(14.0))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Drag or click to zoom (25%-250%)")
-                                            .build(window, cx)
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                            let track_left =
-                                                f64::from(this.zoom_slider_bounds.origin.x);
-                                            let track_width =
-                                                f64::from(this.zoom_slider_bounds.size.width)
-                                                    .max(90.0);
-                                            this.set_zoom_from_slider_x(
-                                                f64::from(event.position.x),
-                                                track_left,
-                                                track_width,
-                                            );
-                                            this.mode = EditorMode::DraggingZoomSlider {
-                                                track_left,
-                                                track_width,
-                                            };
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        canvas(
-                                            move |bounds, _window, cx| {
-                                                let _ = slider_entity.update(cx, |this, _cx| {
-                                                    this.zoom_slider_bounds = bounds;
-                                                });
-                                            },
-                                            |_, (), _, _| {},
-                                        )
-                                        .absolute()
-                                        .inset_0(),
-                                    )
-                                    .child(div().w_full().h(px(2.0)).bg(rgb(SLIDER_TRACK)))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(px(thumb_left))
-                                            .top(px(2.0))
-                                            .w(px(6.0))
-                                            .h(px(10.0))
-                                            .rounded(px(2.0))
-                                            .bg(rgb(MUTED_FOREGROUND)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("status-zoom-in")
-                                    .w(px(CTRL_XS))
-                                    .h(px(CTRL_XS))
-                                    .rounded(px(RADIUS_XS))
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(|window, cx| Tooltip::new("Zoom In").build(window, cx))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.action_zoom_in(&ZoomIn, window, cx);
-                                    }))
-                                    .child(svg_icon(ICON_PLUS, ICON_SM, MUTED_FOREGROUND)),
-                            )
-                            .child(
-                                div()
-                                    .id("status-zoom-reset")
-                                    .w(px(42.0))
-                                    .h(px(CTRL_XS))
-                                    .rounded(px(RADIUS_XS))
-                                    .hover(|s| s.bg(rgb(HOVER)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(TYPE_NUMERIC.size))
-                                    .line_height(px(TYPE_NUMERIC.line_height))
-                                    .font_features(font_features_tabular())
-                                    .text_color(rgb(FOREGROUND))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Reset Zoom (100%)").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let center = Point::new(
-                                            f64::from(this.canvas_bounds.size.width) / 2.0,
-                                            f64::from(this.canvas_bounds.size.height) / 2.0,
-                                        );
-                                        if this.camera.zoom > 0.0 {
-                                            this.camera.zoom_at(center, 1.0 / this.camera.zoom);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(zoom_pct),
-                            ),
-                    ),
+                el().w(slider_w)
+                    .h(2.0)
+                    .absolute(0.0, 9.0)
+                    .radius(1.0)
+                    .fill(rgb(SLIDER_TRACK)),
             )
-    }
-}
+            .child(
+                el().size(10.0, 10.0)
+                    .absolute(knob_x, 5.0)
+                    .radius(5.0)
+                    .fill(rgb(PRIMARY)),
+            );
 
-fn print_page_chip(
-    id: impl Into<SharedString>,
-    label: String,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(ElementId::Name(id.into()))
-        .h(px(18.0))
-        .min_w(px(22.0))
-        .px(px(SPACE_1_5))
-        .rounded(px(RADIUS_XS))
-        .bg(rgb(if active { ACCENT } else { BACKGROUND }))
-        .border_1()
-        .border_color(rgb(if active { ACCENT_BORDER } else { BORDER_SUBTLE }))
-        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(10.5))
-        .text_color(rgb(if active {
-            ACCENT_FOREGROUND
-        } else {
-            MUTED_FOREGROUND
-        }))
-        .on_click(on_click)
-        .child(label)
+        let right = row()
+            .items_center()
+            .gap(SPACE_1)
+            .child(
+                el().key("sb-minimap")
+                    .size(CTRL_XS, CTRL_XS)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .fill(rgb(if minimap_on { ACCENT } else { BACKGROUND }))
+                    .hover(rgb(if minimap_on { ACCENT } else { HOVER }))
+                    .cursor(Cursor::Pointer)
+                    .help("Toggle Pan & Zoom Minimap")
+                    .on_press(|s: &mut FlowchartEditor| s.action_toggle_minimap())
+                    .child(svg_icon(
+                        ICON_MINIMAP,
+                        ICON_SM,
+                        if minimap_on {
+                            ACCENT_FOREGROUND
+                        } else {
+                            MUTED_FOREGROUND
+                        },
+                    )),
+            )
+            .child(
+                el().key("sb-fit")
+                    .size(CTRL_XS, CTRL_XS)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Fit to Window (Ctrl+0)")
+                    .on_press(|s: &mut FlowchartEditor| s.action_zoom_fit())
+                    .child(svg_icon(ICON_FIT, ICON_SM, MUTED_FOREGROUND)),
+            )
+            .child(
+                el().key("sb-zoom-out")
+                    .size(CTRL_XS, CTRL_XS)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Zoom Out (Ctrl+-)")
+                    .on_press(|s: &mut FlowchartEditor| s.action_zoom_out())
+                    .child(svg_icon(ICON_MINUS, 11.0, MUTED_FOREGROUND)),
+            )
+            .child(slider)
+            .child(
+                el().key("sb-zoom-in")
+                    .size(CTRL_XS, CTRL_XS)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Zoom In (Ctrl+=)")
+                    .on_press(|s: &mut FlowchartEditor| s.action_zoom_in())
+                    .child(svg_icon(ICON_PLUS, 11.0, MUTED_FOREGROUND)),
+            )
+            .child(
+                el().key("sb-zoom-pct")
+                    .h(CTRL_XS)
+                    .px(SPACE_1_5)
+                    .center()
+                    .radius(RADIUS_XS)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .help("Reset Zoom to 100%")
+                    .on_press(|s: &mut FlowchartEditor| {
+                        let center = Point::new(
+                            f64::from(s.canvas_rect[2]) * 0.5,
+                            f64::from(s.canvas_rect[3]) * 0.5,
+                        );
+                        if s.camera.zoom > 0.0 {
+                            let factor = 1.0 / s.camera.zoom;
+                            s.camera.zoom_at(center, factor);
+                        }
+                    })
+                    .child(typeset_with(
+                        TYPE_NUMERIC,
+                        WEIGHT_MEDIUM,
+                        MUTED_FOREGROUND,
+                        format!("{zoom_pct}%"),
+                    )),
+            );
+
+        row()
+            .key("status-bar")
+            .w_full()
+            .h(STATUS_BAR_HEIGHT)
+            .px(SPACE_3)
+            .gap(SPACE_2)
+            .items_center()
+            .justify_between()
+            .fill(rgb(BACKGROUND))
+            .border_sides([1.0, 0.0, 0.0, 0.0], rgb(BORDER_SUBTLE))
+            .child(left)
+            .child(right)
+    }
 }

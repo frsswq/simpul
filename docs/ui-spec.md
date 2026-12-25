@@ -123,8 +123,7 @@ Each canvas aid has one job and one look, as in Microsoft Visio.
 - Hover arrows (`AutoConnect`) and corner handles do not show during a drag.
 
 During a drag, the cursor stays locked across the window until button release.
-GPUI has no four-headed move cursor, so Simpul uses open and closed hand cursors.
-On Windows, GPUI renders open hand, closed hand, and copy cursors as the standard arrow.
+Simpul uses grab/grabbing cursors for canvas panning and move/resize/crosshair cursors for direct manipulation.
 
 ## Copy and Audience Rules
 
@@ -137,10 +136,10 @@ Simpul is for non-technical business users.
 
 ## Visual Verification
 
-After any UI layout or styling edit, capture and inspect a live headless screenshot outside the git repository:
+After any UI layout or styling edit, capture and inspect a deterministic headless Rune screenshot and element tree outside the git repository:
 
 ```bash
-./scripts/capture_ui.sh /tmp/simpul-ui.png
+./scripts/capture_ui.sh --tree /tmp/simpul-tree.json /tmp/simpul-ui.png
 ```
 
 Do not commit screenshots to git.

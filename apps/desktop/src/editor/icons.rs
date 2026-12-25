@@ -1,25 +1,58 @@
 //! Crisp inline vector SVG icons and the embedded Simpul app icon.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use flow_core::StepKind;
-use gpui::{Image, ImageFormat, IntoElement, Styled as _, px, rgb, svg};
+use rune::{El, Pixels, SurfaceFit, el};
+
+use crate::theme::rgb;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/simpul-64.png");
 
-pub(super) fn app_icon_image() -> Arc<Image> {
-    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    Arc::clone(
-        ICON.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec()))),
-    )
+/// Decode the embedded 64x64 PNG Simpul app icon once into a Rune [`Pixels`] buffer.
+pub(super) fn app_icon_pixels() -> Pixels {
+    static ICON: OnceLock<Pixels> = OnceLock::new();
+    ICON.get_or_init(|| {
+        image::load_from_memory_with_format(APP_ICON_PNG, image::ImageFormat::Png).map_or_else(
+            |_| Pixels::from_rgba(1, 1, vec![0, 0, 0, 0]),
+            |decoded| {
+                let rgba = decoded.into_rgba8();
+                Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+            },
+        )
+    })
+    .clone()
 }
 
-pub(super) fn svg_icon(data: &'static str, size_px: f32, color: u32) -> impl IntoElement {
-    svg()
-        .data(data.as_bytes())
-        .size(px(size_px))
-        .text_color(rgb(color))
-        .flex_shrink_0()
+/// Rasterize an inline `currentColor` SVG icon once at 48 px white alpha mask, then tint in GPU.
+fn cached_svg_mask(svg_data: &'static str) -> Pixels {
+    static CACHE: OnceLock<Mutex<HashMap<usize, Pixels>>> = OnceLock::new();
+    let key = svg_data.as_ptr() as usize;
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return hit.clone();
+    }
+
+    let white_svg = svg_data.replace("currentColor", "#ffffff");
+    let pixels = rune::image::svg_rgba(white_svg.as_bytes(), 48).map_or_else(
+        |_| Pixels::from_rgba(1, 1, vec![0, 0, 0, 0]),
+        |(w, h, rgba)| Pixels::from_rgba(w, h, rgba),
+    );
+
+    if let Ok(mut guard) = map.lock() {
+        guard.entry(key).or_insert_with(|| pixels.clone());
+    }
+    pixels
+}
+
+pub(super) fn svg_icon(data: &'static str, size_px: f32, color: u32) -> El {
+    let mask = cached_svg_mask(data);
+    el().size(size_px, size_px)
+        .pixels_fit(&mask, SurfaceFit::Fit)
+        .pixels_tint(rgb(color))
 }
 
 pub(super) fn shape_icon_svg(kind: StepKind) -> &'static str {
@@ -62,10 +95,8 @@ pub(super) const ICON_SEARCH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" 
 pub(super) const ICON_SPACING_H: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5v14"/><path d="M20 5v14"/><path d="M8 12h8"/><path d="m10 9-3 3 3 3"/><path d="m14 9 3 3-3 3"/></svg>"#;
 pub(super) const ICON_SPACING_V: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14"/><path d="M5 20h14"/><path d="M12 8v8"/><path d="m9 10 3-3 3 3"/><path d="m9 14 3 3 3-3"/></svg>"#;
 pub(super) const ICON_PAGE_BREAK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h5v14H4z"/><path d="M15 5h5v14h-5z"/><path d="M12 3v3"/><path d="M12 10v4"/><path d="M12 18v3"/></svg>"#;
-/// Flowchart document symbol: the same wavy-bottom outline as the canvas document callout.
 pub(super) const ICON_DOCUMENT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 5H22V17Q17 13.6 12 17T2 17Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
 pub(super) const ICON_CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
 pub(super) const ICON_OUTLINE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/><path d="M17 9h2"/><path d="M17 13h2"/><path d="M17 17h2"/></svg>"#;
 pub(super) const ICON_CLOSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 pub(super) const ICON_TRASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>"#;
-pub(super) const ICON_EDIT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>"#;

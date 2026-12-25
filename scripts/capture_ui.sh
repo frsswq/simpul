@@ -5,9 +5,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 OUT_PATH="/tmp/simpul-ui.png"
+TREE_PATH=""
+SCRIPT_PATH=""
+AT_SECS="0.05"
 BUILD=1
-SCREEN_W=1440
-SCREEN_H=900
 WIN_SIZE=""
 APP_ARGS=(--sample)
 USE_WORST_CASE=0
@@ -21,13 +22,7 @@ while (( $# > 0 )); do
         --window-size)
             shift
             WIN_SIZE="${1:-}"
-            if [[ "$WIN_SIZE" =~ ^([0-9]+)[xX]([0-9]+)$ ]]; then
-                SCREEN_W="${BASH_REMATCH[1]}"
-                SCREEN_H="${BASH_REMATCH[2]}"
-                # Ensure the virtual Xvfb framebuffer is at least as big as the window.
-                (( SCREEN_W < 900 )) && SCREEN_W=900
-                (( SCREEN_H < 650 )) && SCREEN_H=650
-            else
+            if [[ ! "$WIN_SIZE" =~ ^([0-9]+)[xX]([0-9]+)$ ]]; then
                 echo "Invalid --window-size (expected WxH): $WIN_SIZE" >&2
                 exit 2
             fi
@@ -46,9 +41,21 @@ while (( $# > 0 )); do
             shift
             APP_ARGS+=(--open-overlay "${1:-}")
             ;;
+        --tree)
+            shift
+            TREE_PATH="${1:-}"
+            ;;
+        --script)
+            shift
+            SCRIPT_PATH="${1:-}"
+            ;;
+        --at)
+            shift
+            AT_SECS="${1:-0.05}"
+            ;;
         -h|--help)
-            echo "Usage: scripts/capture_ui.sh [--no-build] [--worst-case] [--window-size WxH] [--sheet N] [--select-all|--select-first] [--open-overlay export|font|palette|outline] [output.png]"
-            echo "Captures a cropped headless screenshot of Simpul outside the git repository."
+            echo "Usage: scripts/capture_ui.sh [--no-build] [--worst-case] [--window-size WxH] [--sheet N] [--select-all|--select-first] [--open-overlay export|font|palette|outline] [--tree out.json] [--script gesture.json] [--at secs] [output.png]"
+            echo "Captures a deterministic headless Rune screenshot of Simpul outside the git repository."
             exit 0
             ;;
         -*)
@@ -69,13 +76,6 @@ if [[ -n "$WIN_SIZE" ]]; then
     APP_ARGS+=(--window-size "$WIN_SIZE")
 fi
 
-for tool in xvfb-run ffmpeg xwininfo; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "Missing required tool: $tool" >&2
-        exit 1
-    fi
-done
-
 mkdir -p "$(dirname "$OUT_PATH")"
 
 if (( BUILD == 1 )); then
@@ -90,52 +90,15 @@ fi
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-# Pad virtual screen slightly so window positioning stays completely inside Xvfb bounds.
-XVFB_W=$(( SCREEN_W + 80 ))
-XVFB_H=$(( SCREEN_H + 80 ))
+RUNE_FLAGS=(--snap "$OUT_PATH" --at "$AT_SECS")
+if [[ -n "$TREE_PATH" ]]; then
+    mkdir -p "$(dirname "$TREE_PATH")"
+    RUNE_FLAGS+=(--tree "$TREE_PATH")
+fi
+if [[ -n "$SCRIPT_PATH" ]]; then
+    RUNE_FLAGS+=(--script "$SCRIPT_PATH")
+fi
 
-xvfb-run -a -s "-screen 0 ${XVFB_W}x${XVFB_H}x24" bash -c '
-    set -euo pipefail
-    app_bin="$1"
-    out_png="$2"
-    log_dir="$3"
-    shift 3
-    unset WAYLAND_DISPLAY
-    export XDG_DATA_HOME="$log_dir/xdg"
-
-    "$app_bin" "$@" > "$log_dir/app.log" 2>&1 &
-    app_pid=$!
-    trap "kill $app_pid 2>/dev/null || true; wait $app_pid 2>/dev/null || true" EXIT
-
-    geom=""
-    for _ in $(seq 1 40); do
-        sleep 0.25
-        line="$(xwininfo -root -tree 2>/dev/null | grep -E "Simpul\"" | head -n 1 || true)"
-        if [[ -n "$line" ]]; then
-            geom="$(echo "$line" | grep -oE "[0-9]+x[0-9]+\+[0-9]+\+[0-9]+" | head -n 1 || true)"
-            if [[ -n "$geom" ]]; then
-                break
-            fi
-        fi
-    done
-
-    if [[ -z "$geom" ]]; then
-        echo "FAIL: Simpul window did not appear under Xvfb." >&2
-        cat "$log_dir/app.log" >&2 || true
-        exit 1
-    fi
-
-    # Allow GPUI initial fit_view + frame paint to settle
-    sleep 1.4
-
-    size_part="${geom%%+*}"
-    rest="${geom#*+}"
-    off_x="${rest%%+*}"
-    off_y="${rest#*+}"
-
-    ffmpeg -y -draw_mouse 0 -f x11grab -video_size "$size_part" \
-        -i "${DISPLAY}+${off_x},${off_y}" -frames:v 1 "$out_png" \
-        > "$log_dir/ffmpeg.log" 2>&1
-' _ "$ROOT/target/debug/simpul" "$OUT_PATH" "$tmp_dir" "${APP_ARGS[@]}"
+XDG_DATA_HOME="$tmp_dir/xdg" "$ROOT/target/debug/simpul" "${APP_ARGS[@]}" "${RUNE_FLAGS[@]}"
 
 echo "Captured UI screenshot (${OUT_PATH})"

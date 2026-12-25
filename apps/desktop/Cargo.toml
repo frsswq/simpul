@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Simpul - native desktop swimlane flowchart editor built with GPUI and gpui-component."
+description = "Simpul - native desktop swimlane flowchart editor built with Rune."
 
 [lib]
 name = "simpul_desktop"
@@ -14,20 +14,16 @@ path = "src/lib.rs"
 name = "simpul"
 path = "src/main.rs"
 
+[features]
+default = []
+tooling = ["rune/tooling"]
+
 [dependencies]
 flow-core.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
-gpui-component.workspace = true
-gpui-kit-assets.workspace = true
+image.workspace = true
+rune.workspace = true
+serde_json.workspace = true
 simpul-kernel.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = { workspace = true, features = ["wayland", "x11"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { workspace = true, features = ["font-kit"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

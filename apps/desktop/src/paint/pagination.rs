@@ -2,34 +2,32 @@
 //! Off-Page Connector pentagon badges in single-page print preview mode.
 
 use flow_core::{
-    ARROW_SIZE, ComputedLayout, FONT, Flow, LINE_FONT_SIZE, OffPageConnector, Point, Rect, STROKE,
-    compute_opc_layouts, opc_gutters as core_opc_gutters,
+    ARROW_SIZE, ComputedLayout, FONT, Flow, LINE_FONT_SIZE, OffPageConnector, Point, Rect,
+    SOP_TEMPLATE, STROKE, StepKind, compute_opc_layouts, opc_gutters as core_opc_gutters,
 };
-use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, FontWeight, PathBuilder, Pixels, TextAlign, Window,
-    fill, point, px, quad, rgb, size,
-};
+use rune::{Align, Path};
 
-use super::{color_ink, color_paper, paint_wrapped_text, to_screen};
+use super::{
+    CanvasOut, LocalRect, color_accent, color_accent_soft, color_frame_line, color_ink,
+    color_muted_border, color_paper, minimap_transform, rect_to_screen, to_screen,
+};
 use crate::camera::Camera;
-use crate::theme::{MUTED_FOREGROUND, PRIMARY, UI_FONT_FAMILY};
+use crate::theme::{
+    MUTED_FOREGROUND, PRIMARY, UI_FONT_FAMILY, WEIGHT_BOLD, WEIGHT_MEDIUM, WEIGHT_NORMAL,
+    WEIGHT_SEMIBOLD, rgb, rgba,
+};
 
 /// Paint vertical dashed print page-break lines and page number pills in `All` view.
 pub(super) fn paint_page_breaks(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     layout: &ComputedLayout,
     break_cols: &[u16],
-    window: &mut Window,
-    cx: &mut App,
+    out: &mut CanvasOut,
 ) {
     if break_cols.is_empty() || layout.lanes.is_empty() {
         return;
     }
-    let Some(first_lane) = layout.lanes.first() else {
-        return;
-    };
-    let Some(last_lane) = layout.lanes.last() else {
+    let (Some(first_lane), Some(last_lane)) = (layout.lanes.first(), layout.lanes.last()) else {
         return;
     };
     let top_y = first_lane.rect.y;
@@ -46,44 +44,29 @@ pub(super) fn paint_page_breaks(
             continue;
         };
 
-        let top_sp = to_screen(viewport, camera, Point::new(seam_x, top_y));
-        let bot_sp = to_screen(viewport, camera, Point::new(seam_x, bot_y));
-        let mut y = f32::from(top_sp.y);
-        let end_y = f32::from(bot_sp.y);
-        while y < end_y {
-            let dash_end = (y + 6.0).min(end_y);
-            window.paint_quad(fill(
-                Bounds::new(point(top_sp.x, px(y)), size(px(1.5), px(dash_end - y))),
-                rgb(PRIMARY),
-            ));
-            y += 11.0;
-        }
+        let top_sp = to_screen(camera, Point::new(seam_x, top_y));
+        let bot_sp = to_screen(camera, Point::new(seam_x, bot_y));
+        let dash_path = Path::new().move_to(top_sp).line_to(bot_sp);
+        out.stroke_path_dashed(&dash_path, 1.5, &[6.0, 5.0], rgb(PRIMARY));
 
         let label = format!("Page {}", idx + 2);
-        let badge_w = px(54.0);
-        let badge_h = px(16.0);
-        let badge = Bounds::new(
-            point(top_sp.x - badge_w * 0.5, top_sp.y - badge_h - px(4.0)),
-            size(badge_w, badge_h),
+        let badge_w = 54.0_f32;
+        let badge_h = 16.0_f32;
+        let badge = LocalRect::new(
+            top_sp[0] - badge_w * 0.5,
+            top_sp[1] - badge_h - 4.0,
+            badge_w,
+            badge_h,
         );
-        window.paint_quad(quad(
-            badge,
-            Corners::all(px(3.0)),
-            rgb(PRIMARY),
-            Edges::all(px(0.0)),
-            gpui::transparent_black(),
-            BorderStyle::Solid,
-        ));
-        paint_wrapped_text(
+        out.fill_rounded_rect(badge, 3.0, rgb(PRIMARY));
+        out.push_text(
             badge,
             &label,
             UI_FONT_FAMILY,
             9.5,
-            FontWeight::SEMIBOLD,
+            WEIGHT_SEMIBOLD,
             color_paper(),
-            TextAlign::Center,
-            window,
-            cx,
+            Align::Center,
         );
     }
 }
@@ -93,39 +76,36 @@ pub(super) fn opc_gutters(connectors: &[OffPageConnector]) -> (f64, f64) {
     core_opc_gutters(connectors)
 }
 
-/// Paint ISO 5807 / Visio Off-Page Reference downward home-plate pentagons (`A` + `p. N`),
-/// straight horizontal connectors, arrowheads, and labels on a single split page.
+/// Paint ISO 5807 / Visio Off-Page Reference pentagons (`A` + `p. N`), straight horizontal
+/// connectors, arrowheads, and labels on a single split page.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_off_page_connectors(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
     frame_width: f64,
     left_gutter: f64,
     layout: &ComputedLayout,
     connectors: &[OffPageConnector],
-    window: &mut Window,
-    cx: &mut App,
+    out: &mut CanvasOut,
 ) {
     let badges = compute_opc_layouts(flow, layout, connectors, frame_width, left_gutter);
     if badges.is_empty() {
         return;
     }
-    let stroke_w = px(((STROKE * camera.zoom).max(1.2)) as f32);
+    let stroke_w = ((STROKE * camera.zoom).max(1.2)) as f32;
 
     for badge in &badges {
         if badge.connector_path.len() >= 2 {
-            let mut pb = PathBuilder::stroke(stroke_w);
+            let mut pb = Path::new();
             for (i, &pt) in badge.connector_path.iter().enumerate() {
-                let sp = to_screen(viewport, camera, pt);
+                let sp = to_screen(camera, pt);
                 if i == 0 {
-                    pb.move_to(sp);
+                    pb = pb.move_to(sp);
                 } else {
-                    pb.line_to(sp);
+                    pb = pb.line_to(sp);
                 }
             }
-            if let Ok(built) = pb.build() {
-                window.paint_path(built, color_ink());
-            }
+            out.stroke_path(&pb, stroke_w, color_ink());
 
             if let (Some(&prev_world), Some(&tip_world)) = (
                 badge.connector_path.get(badge.connector_path.len() - 2),
@@ -148,21 +128,18 @@ pub(super) fn paint_off_page_connectors(
                         tip_world.x - ux * ARROW_SIZE - px_perp * wing,
                         tip_world.y - uy * ARROW_SIZE - py_perp * wing,
                     );
-                    let mut arrow_pb = PathBuilder::stroke(stroke_w);
-                    arrow_pb.move_to(to_screen(viewport, camera, left_wing));
-                    arrow_pb.line_to(to_screen(viewport, camera, tip_world));
-                    arrow_pb.line_to(to_screen(viewport, camera, right_wing));
-                    if let Ok(built) = arrow_pb.build() {
-                        window.paint_path(built, color_ink());
-                    }
+                    let arrow_pb = Path::new()
+                        .move_to(to_screen(camera, left_wing))
+                        .line_to(to_screen(camera, tip_world))
+                        .line_to(to_screen(camera, right_wing));
+                    out.stroke_path(&arrow_pb, stroke_w, color_ink());
                 }
             }
 
             if let Some(ref lbl) = badge.line_label
                 && !lbl.trim().is_empty()
             {
-                let lbl_rect = super::rect_to_screen(
-                    viewport,
+                let lbl_rect = rect_to_screen(
                     camera,
                     Rect::new(
                         badge.label_center.x - 36.0,
@@ -171,45 +148,32 @@ pub(super) fn paint_off_page_connectors(
                         14.0,
                     ),
                 );
-                paint_wrapped_text(
+                out.push_text(
                     lbl_rect,
                     lbl,
                     FONT,
                     (LINE_FONT_SIZE * camera.zoom).clamp(6.0, 14.0) as f32,
-                    FontWeight::NORMAL,
+                    WEIGHT_NORMAL,
                     color_ink(),
-                    TextAlign::Center,
-                    window,
-                    cx,
+                    Align::Center,
                 );
             }
         }
 
-        // Horizontal flow-direction Off-Page Reference pentagon (`[A>` forward, `<B]` return)
-        let mut fill_pb = PathBuilder::fill();
-        let mut stroke_pb = PathBuilder::stroke(stroke_w);
+        let mut pent = Path::new();
         for (i, &pt) in badge.pentagon.iter().enumerate() {
-            let sp = to_screen(viewport, camera, pt);
+            let sp = to_screen(camera, pt);
             if i == 0 {
-                fill_pb.move_to(sp);
-                stroke_pb.move_to(sp);
+                pent = pent.move_to(sp);
             } else {
-                fill_pb.line_to(sp);
-                stroke_pb.line_to(sp);
+                pent = pent.line_to(sp);
             }
         }
-        fill_pb.close();
-        stroke_pb.close();
-        if let Ok(built) = fill_pb.build() {
-            window.paint_path(built, color_paper());
-        }
-        if let Ok(built) = stroke_pb.build() {
-            window.paint_path(built, color_ink());
-        }
+        pent = pent.close();
+        out.fill_path(&pent, color_paper());
+        out.stroke_path(&pent, stroke_w, color_ink());
 
-        // Tag letter inside horizontal pentagon body
-        let tag_rect = super::rect_to_screen(
-            viewport,
+        let tag_rect = rect_to_screen(
             camera,
             Rect::new(
                 badge.tag_center.x - 12.0,
@@ -218,21 +182,17 @@ pub(super) fn paint_off_page_connectors(
                 16.0,
             ),
         );
-        paint_wrapped_text(
+        out.push_text(
             tag_rect,
             &badge.tag,
             UI_FONT_FAMILY,
             (10.0 * camera.zoom as f32).clamp(6.0, 14.0),
-            FontWeight::BOLD,
+            WEIGHT_BOLD,
             color_ink(),
-            TextAlign::Center,
-            window,
-            cx,
+            Align::Center,
         );
 
-        // Remote page caption underneath (`p. 2` / `p. 1`)
-        let cap_rect = super::rect_to_screen(
-            viewport,
+        let cap_rect = rect_to_screen(
             camera,
             Rect::new(
                 badge.page_ref_center.x - 22.0,
@@ -241,16 +201,112 @@ pub(super) fn paint_off_page_connectors(
                 12.0,
             ),
         );
-        paint_wrapped_text(
+        out.push_text(
             cap_rect,
             &badge.page_ref,
             UI_FONT_FAMILY,
             (8.5 * camera.zoom as f32).clamp(5.0, 12.0),
-            FontWeight::MEDIUM,
-            rgb(MUTED_FOREGROUND).into(),
-            TextAlign::Center,
-            window,
-            cx,
+            WEIGHT_MEDIUM,
+            rgb(MUTED_FOREGROUND),
+            Align::Center,
+        );
+    }
+}
+
+pub(super) fn paint_minimap(
+    viewport_w: f32,
+    viewport_h: f32,
+    camera: Camera,
+    flow: &Flow,
+    layout: &ComputedLayout,
+    out: &mut CanvasOut,
+) {
+    let frame = &layout.frame;
+    let tf = minimap_transform(viewport_w, viewport_h, frame);
+    out.fill_stroke_rounded_rect(tf.bounds, 8.0, rgba(0xFFFFFFEE), 1.0, color_muted_border());
+
+    let f_tl = tf.world_to_screen(Point::ZERO);
+    let f_br = tf.world_to_screen(Point::new(frame.width, frame.height));
+    out.fill_stroke_rect(
+        LocalRect::new(
+            f_tl[0],
+            f_tl[1],
+            (f_br[0] - f_tl[0]).max(1.0),
+            (f_br[1] - f_tl[1]).max(1.0),
+        ),
+        color_paper(),
+        1.0,
+        color_frame_line(),
+    );
+
+    let spec = SOP_TEMPLATE.frame;
+    let sep_x = tf.world_to_screen(Point::new(spec.lane_header_width, 0.0))[0];
+    let sep_top = tf.world_to_screen(Point::new(0.0, frame.title.bottom()))[1];
+    out.line([sep_x, sep_top], [sep_x, f_br[1]], 1.0, color_frame_line());
+    for lane in &frame.lanes {
+        let ly = tf.world_to_screen(Point::new(0.0, lane.rect.y))[1];
+        out.line([f_tl[0], ly], [f_br[0], ly], 1.0, color_frame_line());
+    }
+
+    for path in &layout.line_paths {
+        if path.len() < 2 {
+            continue;
+        }
+        let mut pb = Path::new();
+        for (i, &pt) in path.iter().enumerate() {
+            let sp = tf.world_to_screen(pt);
+            if i == 0 {
+                pb = pb.move_to(sp);
+            } else {
+                pb = pb.line_to(sp);
+            }
+        }
+        out.stroke_path(&pb, 1.0, rgb(0x94A3B8));
+    }
+
+    for step in &flow.steps {
+        if let Some(rect) = layout.step_rect(&step.id) {
+            let tl = tf.world_to_screen(Point::new(rect.x, rect.y));
+            let br = tf.world_to_screen(Point::new(rect.right(), rect.bottom()));
+            let fill = match step.kind {
+                StepKind::Decision => rgb(0xFEF3C7),
+                StepKind::Start | StepKind::End => rgb(0xDCFCE7),
+                _ => rgb(0xDBEAFE),
+            };
+            out.fill_stroke_rect(
+                LocalRect::new(
+                    tl[0],
+                    tl[1],
+                    (br[0] - tl[0]).max(2.0),
+                    (br[1] - tl[1]).max(2.0),
+                ),
+                fill,
+                0.75,
+                rgb(0x475569),
+            );
+        }
+    }
+
+    let vp_tl_world = camera.local_to_world(Point::ZERO);
+    let vp_br_world =
+        camera.local_to_world(Point::new(f64::from(viewport_w), f64::from(viewport_h)));
+    let vp_tl = tf.world_to_screen(vp_tl_world);
+    let vp_br = tf.world_to_screen(vp_br_world);
+    let min_x = tf.bounds.x + 2.0;
+    let min_y = tf.bounds.y + 2.0;
+    let max_x = tf.bounds.x + tf.bounds.w - 2.0;
+    let max_y = tf.bounds.y + tf.bounds.h - 2.0;
+    let rx0 = vp_tl[0].clamp(min_x, max_x);
+    let ry0 = vp_tl[1].clamp(min_y, max_y);
+    let rx1 = vp_br[0].clamp(min_x, max_x);
+    let ry1 = vp_br[1].clamp(min_y, max_y);
+    if rx1 - rx0 > 2.0 && ry1 - ry0 > 2.0 {
+        out.fill_stroke_rounded_rect(
+            LocalRect::new(rx0, ry0, rx1 - rx0, ry1 - ry0),
+            2.0,
+            color_accent_soft(),
+            1.5,
+            color_accent(),
         );
     }
 }

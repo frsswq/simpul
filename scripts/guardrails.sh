@@ -395,7 +395,19 @@ def transitive_deps(start_id):
     return seen
 
 fail = 0
-ui_crates = {"gpui", "gpui-pre", "gpui-pre-platform", "gpui-component", "gpui-kit-assets"}
+ui_crates = {
+    "gpui",
+    "gpui-pre",
+    "gpui-pre-platform",
+    "gpui-component",
+    "gpui-kit-assets",
+    "rune",
+    "rune-core",
+    "rune-el",
+    "rune-host",
+    "rune-gpu",
+    "rune-window",
+}
 
 for pid in workspace_ids:
     pkg = pkg_by_id[pid]
@@ -455,14 +467,16 @@ for pid in workspace_ids:
     if color[pid] == WHITE:
         dfs(pid)
 
-# Verify required target-specific GPUI platform features stay enabled for simpul-desktop.
+# Verify Rune UI runtime resolves cleanly for simpul-desktop across desktop targets.
 platform_feature_checks = [
-    ("aarch64-apple-darwin", "gpui-pre-macos", "font-kit"),
-    ("x86_64-apple-darwin", "gpui-pre-macos", "font-kit"),
-    ("aarch64-apple-darwin", "gpui-pre-apple", "font-kit"),
-    ("x86_64-apple-darwin", "gpui-pre-apple", "font-kit"),
-    ("x86_64-unknown-linux-gnu", "gpui-pre-linux", "wayland"),
-    ("x86_64-unknown-linux-gnu", "gpui-pre-linux", "x11"),
+    ("aarch64-apple-darwin", "rune", "full-runtime"),
+    ("aarch64-apple-darwin", "rune", "native-file-dialog"),
+    ("x86_64-apple-darwin", "rune", "full-runtime"),
+    ("x86_64-unknown-linux-gnu", "rune", "wayland-csd-frame"),
+    ("x86_64-unknown-linux-gnu", "rune", "x11"),
+    ("x86_64-unknown-linux-gnu", "rune", "headless"),
+    ("x86_64-pc-windows-msvc", "rune", "full-runtime"),
+    ("x86_64-pc-windows-msvc", "rune", "native-file-dialog"),
 ]
 for target_triple, dep_crate, required_feature in platform_feature_checks:
     tree_res = subprocess.run(
@@ -510,8 +524,8 @@ PY
         fail=1
     fi
 else
-    if grep -qE '\b(gpui|gpui-pre|gpui-component|gpui-kit-assets)\b' crates/flow-core/Cargo.toml crates/simpul-kernel/Cargo.toml; then
-        echo "FAIL: pure crates must not depend on GPUI crates." >&2
+    if grep -qE '\b(gpui|gpui-pre|gpui-component|gpui-kit-assets|rune|rune-host|rune-el|rune-core)\b' crates/flow-core/Cargo.toml crates/simpul-kernel/Cargo.toml; then
+        echo "FAIL: pure crates must not depend on UI crates." >&2
         fail=1
     fi
 fi

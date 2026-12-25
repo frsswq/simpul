@@ -1,7 +1,4 @@
 //! Visio-style multi-sheet workbook state and tab management (`Sheet 1`, `Sheet 2`, ...).
-//!
-//! Each sheet owns an independent `History<Flow>` undo/redo stack so switching tabs preserves
-//! per-sheet edit history while saving/exporting writes the entire multi-sheet [`Workbook`].
 
 use std::path::PathBuf;
 
@@ -9,13 +6,13 @@ use flow_core::{
     DraftMeta, DraftStore, Flow, History, Sheet, Workbook, load_workbook_bytes, new_flow,
     sample_flow, worst_case_workbook,
 };
-use gpui::{Context, Window};
+use rune::Tx;
 
 use super::FlowchartEditor;
 use super::io::{OpenFailure, open_failure_text};
 use super::panels::SHEET_TAB_SCROLL_SLOT;
 use super::state::{
-    CHROME_SLOT, CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget,
+    CONTEXT_MENU_SLOT, ContextMenuState, EditorMode, HoverEvent, InlineEditTarget,
     OUTLINE_SIDEBAR_SLOT, PageViewMode, StatusMessage, ToolbarMenu,
 };
 
@@ -38,7 +35,7 @@ pub enum StartupOverlay {
     Outline,
 }
 
-/// Optional dev-only startup inspection flags (never exposed in production UI menus).
+/// Optional dev-only startup inspection flags.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StartupInspectOptions {
     pub initial_sheet: Option<usize>,
@@ -159,17 +156,14 @@ impl SheetState {
 }
 
 impl FlowchartEditor {
-    /// Active sheet's undo/redo history.
     pub(super) fn history(&self) -> &History<Flow> {
         &self.sheets[self.active_sheet].history
     }
 
-    /// Mutable reference to the active sheet's undo/redo history.
     pub(super) fn history_mut(&mut self) -> &mut History<Flow> {
         &mut self.sheets[self.active_sheet].history
     }
 
-    /// Build a complete multi-sheet [`Workbook`] snapshot from all live tabs.
     pub(super) fn workbook(&self) -> Workbook {
         Workbook {
             sheets: self.sheets.iter().map(SheetState::to_sheet).collect(),
@@ -177,25 +171,15 @@ impl FlowchartEditor {
         }
     }
 
-    /// Commit any active inline edit and reset transient per-sheet selection, hover, and chrome
-    /// state before switching or mutating the sheet list.
-    fn reset_view_for_sheet_change(
-        &mut self,
-        commit_inline: bool,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        if commit_inline
-            && self.mode.is_editing()
-            && let Some(win) = window
-        {
-            let value = self.inline_editor.read(cx).value().to_string();
-            self.commit_inline_edit(Some(value), win, cx);
+    fn reset_view_for_sheet_change(&mut self, commit_inline: bool, tx: Option<&mut Tx>) {
+        if commit_inline && self.mode.is_editing() {
+            let value = self.inline_editor.text.clone();
+            self.commit_inline_edit(Some(value), tx);
         }
         self.selection.clear();
         self.selected_lane = None;
         self.mode = EditorMode::Idle;
-        self.dispatch_hover(HoverEvent::Clear, cx);
+        self.dispatch_hover(HoverEvent::Clear, None);
         self.update_chrome(|chrome| {
             chrome.page_view = PageViewMode::All;
             chrome.toolbar_menu = ToolbarMenu::Closed;
@@ -211,13 +195,11 @@ impl FlowchartEditor {
         });
     }
 
-    /// Replace all sheets with `workbook` (used on Open, New, and startup restore).
     pub(super) fn replace_workbook(
         &mut self,
         workbook: Workbook,
         current_file: Option<PathBuf>,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
+        mut tx: Option<&mut Tx>,
     ) {
         self.clean_workbook = workbook.clone();
         self.active_sheet = workbook
@@ -229,31 +211,27 @@ impl FlowchartEditor {
             .map(SheetState::from_sheet)
             .collect();
         self.current_file = current_file;
-        self.reset_view_for_sheet_change(false, None, cx);
-        self.reconcile_after_flow_change(window, cx);
+        self.reset_view_for_sheet_change(false, None);
+        self.reconcile_after_flow_change(tx.as_deref_mut());
         self.fit_view();
+        if let Some(t) = tx {
+            self.sync_window_title(t);
+        }
     }
 
-    /// Switch the active sheet tab to `index`.
-    pub(super) fn switch_sheet(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn switch_sheet(&mut self, index: usize, tx: &mut Tx) {
         if index >= self.sheets.len() || index == self.active_sheet {
             return;
         }
-        self.reset_view_for_sheet_change(true, Some(window), cx);
+        self.reset_view_for_sheet_change(true, Some(tx));
         self.active_sheet = index;
-        self.sync_inspector_inputs(window, cx);
+        self.sync_inspector_inputs();
         self.fit_view();
-        cx.notify();
+        tx.scroll_into_view(format!("sheet-tab-{index}"));
     }
 
-    /// Append a fresh blank SOP sheet and activate it (Visio `+` sheet button).
-    pub(super) fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset_view_for_sheet_change(true, Some(window), cx);
+    pub(super) fn add_sheet(&mut self, tx: &mut Tx) {
+        self.reset_view_for_sheet_change(true, Some(tx));
         let wb = self.workbook();
         let id = wb.next_sheet_id();
         let name = wb.next_sheet_name();
@@ -265,23 +243,18 @@ impl FlowchartEditor {
             history: History::new(flow),
         });
         self.active_sheet = self.sheets.len() - 1;
-        self.reconcile_after_flow_change(Some(window), cx);
-        self.sync_inspector_inputs(window, cx);
+        self.reconcile_after_flow_change(Some(tx));
+        self.sync_inspector_inputs();
         self.fit_view();
-        self.set_status(format!("Added sheet \"{name}\"."), false, cx);
+        tx.scroll_into_view(format!("sheet-tab-{}", self.active_sheet));
+        self.set_status(format!("Added sheet \"{name}\"."), false);
     }
 
-    /// Duplicate sheet `index` right next to it and activate the copy.
-    pub(super) fn duplicate_sheet(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn duplicate_sheet(&mut self, index: usize, tx: &mut Tx) {
         if index >= self.sheets.len() {
             return;
         }
-        self.reset_view_for_sheet_change(true, Some(window), cx);
+        self.reset_view_for_sheet_change(true, Some(tx));
         let next_wb = self.workbook().with_duplicated_sheet(index);
         let new_idx = next_wb.active_sheet;
         let new_sheet = next_wb.sheets[new_idx].clone();
@@ -289,24 +262,19 @@ impl FlowchartEditor {
         self.sheets
             .insert(new_idx, SheetState::from_sheet(new_sheet));
         self.active_sheet = new_idx;
-        self.reconcile_after_flow_change(Some(window), cx);
-        self.sync_inspector_inputs(window, cx);
+        self.reconcile_after_flow_change(Some(tx));
+        self.sync_inspector_inputs();
         self.fit_view();
-        self.set_status(format!("Duplicated sheet as \"{new_name}\"."), false, cx);
+        tx.scroll_into_view(format!("sheet-tab-{new_idx}"));
+        self.set_status(format!("Duplicated sheet as \"{new_name}\"."), false);
     }
 
-    /// Delete sheet `index` (refuses when only 1 sheet remains).
-    pub(super) fn delete_sheet(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn delete_sheet(&mut self, index: usize, tx: &mut Tx) {
         if self.sheets.len() <= 1 || index >= self.sheets.len() {
-            self.set_status("A workbook must have at least one sheet.", false, cx);
+            self.set_status("A workbook must have at least one sheet.", false);
             return;
         }
-        self.reset_view_for_sheet_change(true, Some(window), cx);
+        self.reset_view_for_sheet_change(true, Some(tx));
         let removed_name = self.sheets[index].name.clone();
         self.sheets.remove(index);
         if self.active_sheet >= self.sheets.len() {
@@ -314,23 +282,20 @@ impl FlowchartEditor {
         } else if index < self.active_sheet {
             self.active_sheet = self.active_sheet.saturating_sub(1);
         }
-        self.reconcile_after_flow_change(Some(window), cx);
-        self.sync_inspector_inputs(window, cx);
+        self.reconcile_after_flow_change(Some(tx));
+        self.sync_inspector_inputs();
         self.fit_view();
-        self.set_status(format!("Deleted sheet \"{removed_name}\"."), false, cx);
+        self.set_status(format!("Deleted sheet \"{removed_name}\"."), false);
     }
 
-    /// Move sheet `index` left (`delta = -1`) or right (`delta = 1`).
-    pub(super) fn move_sheet(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+    pub(super) fn move_sheet(&mut self, index: usize, delta: isize, tx: &mut Tx) {
         let Some(target) = index.checked_add_signed(delta) else {
             return;
         };
-        self.move_sheet_to(index, target, cx);
+        self.move_sheet_to(index, target, Some(tx));
     }
 
-    /// Move sheet at `from` to `to` while preserving which sheet is active (matches
-    /// [`Workbook::with_moved_sheet`]).
-    pub(super) fn move_sheet_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+    pub(super) fn move_sheet_to(&mut self, from: usize, to: usize, tx: Option<&mut Tx>) {
         if from >= self.sheets.len() || to >= self.sheets.len() || from == to {
             return;
         }
@@ -350,38 +315,29 @@ impl FlowchartEditor {
         if let Some(pos) = self.sheets.iter().position(|s| s.id == active_id) {
             self.active_sheet = pos;
         }
-        if let Some(scroll) = self.slots.get(&SHEET_TAB_SCROLL_SLOT) {
+        if let Some(scroll) = self.slots.get_mut(&SHEET_TAB_SCROLL_SLOT) {
             scroll.reset_shown();
         }
         self.doc_gen = self.doc_gen.wrapping_add(1);
-        self.schedule_draft_autosave(cx);
-        cx.notify();
+        self.schedule_draft_autosave(tx);
     }
 
-    /// Open inline editing to rename sheet `index`.
-    pub(super) fn begin_inline_sheet_rename(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn begin_inline_sheet_rename(&mut self, index: usize, tx: &mut Tx) {
         let Some(current_name) = self.sheets.get(index).map(|s| s.name.clone()) else {
             return;
         };
         self.mode = EditorMode::InlineEditing {
             target: InlineEditTarget::SheetTab(index),
         };
-        self.dispatch_hover(HoverEvent::Clear, cx);
-        // Shared focus path: also refocuses after the tab's own double-click event.
-        self.focus_inline_editor(current_name, window, cx);
+        self.dispatch_hover(HoverEvent::Clear, Some(tx));
+        self.focus_inline_editor(current_name, tx);
     }
 
-    /// Apply a committed sheet rename for `index`.
     pub(super) fn apply_sheet_rename(
         &mut self,
         index: usize,
         raw_name: String,
-        cx: &mut Context<Self>,
+        tx: Option<&mut Tx>,
     ) {
         let trimmed = raw_name.trim();
         if trimmed.is_empty() || index >= self.sheets.len() {
@@ -390,17 +346,12 @@ impl FlowchartEditor {
         if self.sheets[index].name != trimmed {
             trimmed.clone_into(&mut self.sheets[index].name);
             self.doc_gen = self.doc_gen.wrapping_add(1);
-            self.schedule_draft_autosave(cx);
-            self.set_status(format!("Renamed sheet to \"{trimmed}\"."), false, cx);
+            self.schedule_draft_autosave(tx);
+            self.set_status(format!("Renamed sheet to \"{trimmed}\"."), false);
         }
     }
 
-    pub(super) fn apply_startup_inspect_options(
-        &mut self,
-        opts: &StartupInspectOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn apply_startup_inspect_options(&mut self, opts: &StartupInspectOptions) {
         if let Some(idx) = opts.initial_sheet
             && idx < self.sheets.len()
         {
@@ -418,32 +369,26 @@ impl FlowchartEditor {
         {
             self.selection.insert(step.id.clone());
         }
-        self.sync_inspector_inputs(window, cx);
+        self.sync_inspector_inputs();
         if let Some(overlay) = opts.open_overlay {
             match overlay {
                 StartupOverlay::Export => {
-                    if let Some(chrome) = self.slots.get_mut(&CHROME_SLOT) {
-                        chrome.toolbar_menu = ToolbarMenu::Export;
-                    }
+                    self.update_chrome(|c| c.toolbar_menu = ToolbarMenu::Export);
                 }
                 StartupOverlay::FontFamily => {
                     if self.selection.is_empty()
                         && let Some(step) = self.flow().steps.first()
                     {
                         self.selection.insert(step.id.clone());
-                        self.sync_inspector_inputs(window, cx);
+                        self.sync_inspector_inputs();
                     }
-                    self.toggle_font_family_menu(window, cx);
+                    self.toggle_font_family_menu();
                 }
                 StartupOverlay::CommandPalette => {
-                    self.action_toggle_command_palette(
-                        &super::actions::OpenCommandPalette,
-                        window,
-                        cx,
-                    );
+                    self.open_command_palette(None);
                 }
                 StartupOverlay::Outline => {
-                    self.open_outline_sidebar(cx);
+                    self.open_outline_sidebar();
                 }
             }
         }

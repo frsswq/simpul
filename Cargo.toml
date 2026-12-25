@@ -21,13 +21,43 @@ simpul-kernel = { path = "crates/simpul-kernel" }
 # Shared external crates.
 base64 = "0.22"
 flate2 = "1"
-gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15" }
-gpui-component = "0.12.0"
-gpui-kit-assets = "0.12.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 quick-xml = "0.41"
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "a11y-tree",
+    "accessibility",
+    "autohint",
+    "cpu-boot",
+    "css-grid",
+    "dbus",
+    "desktop-shell",
+    "devtools",
+    "embedded-sans",
+    "full-runtime",
+    "headless",
+    "json",
+    "layer-effects",
+    "macos-standard-menus",
+    "metal-backend",
+    "metal-wgsl-compiler",
+    "native-file-dialog",
+    "partial-damage",
+    "png",
+    "retained-paint",
+    "svg",
+    "svg-raster",
+    "text-edit",
+    "text-full",
+    "text-selection",
+    "tt-hinting",
+    "uber-shaders",
+    "virtual-list",
+    "wayland-csd-frame",
+    "wayland-csd-title",
+    "wgsl-compiler",
+    "x11",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

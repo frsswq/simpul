@@ -6,34 +6,32 @@ use flow_core::{
     document_stack_back_rect, end_point_step_at, number_box_rect, shows_number,
     step_connection_ports,
 };
-use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels, TextAlign,
-    Window, point, px, quad, rgb, size,
-};
+use rune::{Align, Color, Path};
 
 use super::{
-    color_accent, color_danger, color_ink, color_muted_border, color_paper, paint_wrapped_text,
-    rect_to_screen, to_screen,
+    CanvasOut, LocalRect, color_accent, color_danger, color_ink, color_muted_border, color_paper,
+    rect_to_screen, rounded_rect_path, to_screen,
 };
 use crate::camera::Camera;
 use crate::canvas_geom::{
     AutoConnectGeometry, autoconnect_geometry, autoconnect_menu_items, has_adjacent_lane,
     is_side_occupied, step_span_handle_rects,
 };
-use crate::theme::{MUTED_FOREGROUND, UI_FONT_FAMILY};
+use crate::theme::{
+    MUTED_FOREGROUND, UI_FONT_FAMILY, WEIGHT_BOLD, WEIGHT_MEDIUM, WEIGHT_NORMAL, rgb,
+};
 
 /// Which connection points of a step are visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PortDisplay {
-    /// No glue points (the default outside connector drags).
     Hidden,
-    /// Every glue point, while a connector is being drawn and the step is a possible target,
-    /// with an optional actively snapped static glue point highlighted in red.
     All {
         snapped: Option<(Side, Option<u16>)>,
     },
-    /// Only the glue point under the idle pointer.
-    One { side: Side, anchor: Option<u16> },
+    One {
+        side: Side,
+        anchor: Option<u16>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,16 +45,15 @@ pub(super) struct StepPaintFlags {
     pub show_span_handles: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_step(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
     layout: &ComputedLayout,
     step: &Step,
     rect: Rect,
     flags: StepPaintFlags,
-    window: &mut Window,
-    cx: &mut App,
+    out: &mut CanvasOut,
 ) {
     let StepPaintFlags {
         selected,
@@ -74,17 +71,15 @@ pub(super) fn paint_step(
         color_ink()
     };
     paint_shape_outline(
-        viewport,
         camera,
         rect,
         step.kind,
         color_paper(),
         border_color,
         stroke_w,
-        window,
+        out,
     );
 
-    // Red AutoConnect / Connect target highlight box
     if is_target {
         let pad = 5.0;
         let highlight = Rect::new(
@@ -93,18 +88,11 @@ pub(super) fn paint_step(
             rect.width + pad * 2.0,
             rect.height + pad * 2.0,
         );
-        let bounds = rect_to_screen(viewport, camera, highlight);
-        window.paint_quad(quad(
-            bounds,
-            Corners::all(px(2.0)),
-            gpui::transparent_black(),
-            Edges::all(px((2.0 * camera.zoom).max(1.5) as f32)),
-            color_danger(),
-            BorderStyle::Solid,
-        ));
+        let r = rect_to_screen(camera, highlight);
+        let sw = ((2.0 * camera.zoom).max(1.5)) as f32;
+        out.stroke_path(&rounded_rect_path(r, 2.0), sw, color_danger());
     }
 
-    // Step text (hidden while inline Textarea editor is open)
     if !editing && !step.text.is_empty() {
         let inset_rect = match step.kind {
             StepKind::Decision => Rect::new(
@@ -126,53 +114,45 @@ pub(super) fn paint_step(
                 rect.height - 6.0,
             ),
         };
-        let text_bounds = rect_to_screen(viewport, camera, inset_rect);
+        let text_bounds = rect_to_screen(camera, inset_rect);
         let weight = if step.effective_bold() {
-            FontWeight::BOLD
+            WEIGHT_BOLD
         } else {
-            FontWeight::NORMAL
+            WEIGHT_NORMAL
         };
-        paint_wrapped_text(
+        out.push_text(
             text_bounds,
             &step.text,
             step.effective_font(),
             (step.effective_font_size() * camera.zoom) as f32,
             weight,
             color_ink(),
-            TextAlign::Center,
-            window,
-            cx,
+            Align::Center,
         );
     }
 
-    // Top-left number box
     if shows_number(step) {
         let nb = number_box_rect(rect);
-        let nb_bounds = rect_to_screen(viewport, camera, nb);
-        window.paint_quad(quad(
+        let nb_bounds = rect_to_screen(camera, nb);
+        out.fill_stroke_rect(
             nb_bounds,
-            Corners::all(px(0.0)),
             color_paper(),
-            Edges::all(px((STROKE * camera.zoom).max(1.0) as f32)),
+            ((STROKE * camera.zoom).max(1.0)) as f32,
             color_ink(),
-            BorderStyle::Solid,
-        ));
+        );
         if !step.number.is_empty() {
-            paint_wrapped_text(
+            out.push_text(
                 nb_bounds,
                 &step.number,
                 FONT,
                 (NUMBER_FONT_SIZE * camera.zoom) as f32,
-                FontWeight::BOLD,
+                WEIGHT_BOLD,
                 color_ink(),
-                TextAlign::Center,
-                window,
-                cx,
+                Align::Center,
             );
         }
     }
 
-    // Document overlay (auto-sized wavy-bottom sheet at bottom-right; single or stacked multiple)
     if step.kind.allows_document()
         && let Some(ref doc_text) = step.document
     {
@@ -189,10 +169,10 @@ pub(super) fn paint_step(
         let back_rect = (step.document_style == DocumentStyle::Multiple)
             .then(|| document_stack_back_rect(rect, Some(doc_text)));
         if let Some(back) = back_rect {
-            paint_document_shape(viewport, camera, back, doc_border, doc_stroke, window);
+            paint_document_shape(camera, back, doc_border, doc_stroke, out);
         }
         let doc = document_box_rect(rect, Some(doc_text));
-        paint_document_shape(viewport, camera, doc, doc_border, doc_stroke, window);
+        paint_document_shape(camera, doc, doc_border, doc_stroke, out);
         if !editing_document {
             let text_rect = Rect::new(
                 doc.x + TEXT_SPACING,
@@ -201,20 +181,18 @@ pub(super) fn paint_step(
                 (doc.height * 0.84 - 4.0).max(12.0),
             );
             let align = if doc_text.contains('\n') {
-                TextAlign::Left
+                Align::Start
             } else {
-                TextAlign::Center
+                Align::Center
             };
-            paint_wrapped_text(
-                rect_to_screen(viewport, camera, text_rect),
+            out.push_text(
+                rect_to_screen(camera, text_rect),
                 doc_text,
                 FONT,
                 (DOCUMENT_FONT_SIZE * camera.zoom) as f32,
-                FontWeight::NORMAL,
+                WEIGHT_NORMAL,
                 color_ink(),
                 align,
-                window,
-                cx,
             );
         }
         if document_selected && !editing_document {
@@ -228,279 +206,174 @@ pub(super) fn paint_step(
                 }
                 None => doc,
             };
-            paint_document_selection_box(viewport, camera, sel_rect, window);
+            paint_document_selection_box(camera, sel_rect, out);
         }
     }
 
-    // Connection points: every point during a connector drag, otherwise only the hovered one.
     if !editing {
         match ports {
             PortDisplay::Hidden => {}
             PortDisplay::All { snapped } => {
                 for port in step_connection_ports(flow, layout, step) {
-                    let sp = to_screen(viewport, camera, port.point);
-                    let r = px(3.5);
-                    window.paint_quad(quad(
-                        Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
-                        Corners::all(r),
-                        color_paper(),
-                        Edges::all(px(1.5)),
-                        color_accent(),
-                        BorderStyle::Solid,
-                    ));
+                    let sp = to_screen(camera, port.point);
+                    out.fill_stroke_circle(sp[0], sp[1], 3.5, color_paper(), 1.5, color_accent());
                 }
                 if let Some((side, anchor)) = snapped {
                     let world =
                         end_point_step_at(step.kind, rect, side, anchor_permille_to_frac(anchor));
-                    let sp = to_screen(viewport, camera, world);
-                    let outer = px(7.5);
-                    window.paint_quad(quad(
-                        Bounds::new(
-                            point(sp.x - outer, sp.y - outer),
-                            size(outer * 2.0, outer * 2.0),
-                        ),
-                        Corners::all(outer),
-                        gpui::transparent_black(),
-                        Edges::all(px(1.5)),
+                    let sp = to_screen(camera, world);
+                    out.fill_stroke_circle(
+                        sp[0],
+                        sp[1],
+                        7.5,
+                        Color::default(),
+                        1.5,
                         color_danger(),
-                        BorderStyle::Solid,
-                    ));
-                    let r = px(4.5);
-                    window.paint_quad(quad(
-                        Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
-                        Corners::all(r),
-                        color_danger(),
-                        Edges::all(px(1.5)),
-                        color_paper(),
-                        BorderStyle::Solid,
-                    ));
+                    );
+                    out.fill_stroke_circle(sp[0], sp[1], 4.5, color_danger(), 1.5, color_paper());
                 }
             }
             PortDisplay::One { side, anchor } => {
                 let world =
                     end_point_step_at(step.kind, rect, side, anchor_permille_to_frac(anchor));
-                let sp = to_screen(viewport, camera, world);
-                let r = px(4.5);
-                window.paint_quad(quad(
-                    Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
-                    Corners::all(r),
-                    color_accent(),
-                    Edges::all(px(1.5)),
-                    color_paper(),
-                    BorderStyle::Solid,
-                ));
+                let sp = to_screen(camera, world);
+                out.fill_stroke_circle(sp[0], sp[1], 4.5, color_accent(), 1.5, color_paper());
             }
         }
     }
 
-    // Square row-span handles on the four corners of a single selected spannable step.
     if show_span_handles && !editing {
         for bottom in [false, true] {
             for grip in step_span_handle_rects(rect, bottom, camera.zoom) {
-                window.paint_quad(quad(
-                    rect_to_screen(viewport, camera, grip),
-                    Corners::all(px(1.0)),
+                out.fill_stroke_rounded_rect(
+                    rect_to_screen(camera, grip),
+                    1.0,
                     color_paper(),
-                    Edges::all(px(1.0)),
+                    1.0,
                     color_accent(),
-                    BorderStyle::Solid,
-                ));
+                );
             }
         }
     }
 }
 
 pub(super) fn paint_shape_outline(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     rect: Rect,
     kind: StepKind,
-    fill_color: Hsla,
-    stroke_color: Hsla,
+    fill_color: Color,
+    stroke_color: Color,
     stroke_world: f64,
-    window: &mut Window,
+    out: &mut CanvasOut,
 ) {
-    let bounds = rect_to_screen(viewport, camera, rect);
-    let x = bounds.origin.x;
-    let y = bounds.origin.y;
-    let w = bounds.size.width;
-    let h = bounds.size.height;
-    let sw = px((stroke_world * camera.zoom).max(1.0) as f32);
+    let bounds = rect_to_screen(camera, rect);
+    let sw = ((stroke_world * camera.zoom).max(1.0)) as f32;
 
     match kind {
         StepKind::Process => {
-            window.paint_quad(quad(
-                bounds,
-                Corners::all(px(0.0)),
-                fill_color,
-                Edges::all(sw),
-                stroke_color,
-                BorderStyle::Solid,
-            ));
+            out.fill_stroke_rect(bounds, fill_color, sw, stroke_color);
         }
         StepKind::Subprocess => {
-            window.paint_quad(quad(
-                bounds,
-                Corners::all(px(0.0)),
-                fill_color,
-                Edges::all(sw),
+            out.fill_stroke_rect(bounds, fill_color, sw, stroke_color);
+            let bar = (rect.width * SUBPROCESS_BAR * camera.zoom) as f32;
+            let x_l = bounds.x + bar;
+            let x_r = bounds.x + bounds.w - bar;
+            out.line(
+                [x_l, bounds.y],
+                [x_l, bounds.y + bounds.h],
+                sw,
                 stroke_color,
-                BorderStyle::Solid,
-            ));
-            let bar = px(f32::from(w) * SUBPROCESS_BAR as f32);
-            let mut pb = PathBuilder::stroke(sw);
-            pb.move_to(point(x + bar, y));
-            pb.line_to(point(x + bar, y + h));
-            pb.move_to(point(x + w - bar, y));
-            pb.line_to(point(x + w - bar, y + h));
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, stroke_color);
-            }
+            );
+            out.line(
+                [x_r, bounds.y],
+                [x_r, bounds.y + bounds.h],
+                sw,
+                stroke_color,
+            );
         }
         StepKind::Decision => {
-            let pts = [
-                point(x + w * 0.5, y),
-                point(x + w, y + h * 0.5),
-                point(x + w * 0.5, y + h),
-                point(x, y + h * 0.5),
-            ];
-            let mut fill_pb = PathBuilder::fill();
-            fill_pb.add_polygon(&pts, true);
-            if let Ok(path) = fill_pb.build() {
-                window.paint_path(path, fill_color);
-            }
-            let mut stroke_pb = PathBuilder::stroke(sw);
-            stroke_pb.add_polygon(&pts, true);
-            if let Ok(path) = stroke_pb.build() {
-                window.paint_path(path, stroke_color);
-            }
+            let cx = bounds.x + bounds.w * 0.5;
+            let cy = bounds.y + bounds.h * 0.5;
+            let path = Path::new()
+                .move_to([cx, bounds.y])
+                .line_to([bounds.x + bounds.w, cy])
+                .line_to([cx, bounds.y + bounds.h])
+                .line_to([bounds.x, cy])
+                .close();
+            out.fill_path(&path, fill_color);
+            out.stroke_path(&path, sw, stroke_color);
         }
         StepKind::Start | StepKind::End => {
-            let radius = (h * 0.5).min(w * 0.5);
-            let build_pill = |mut pb: PathBuilder| -> Option<gpui::Path> {
-                pb.move_to(point(x + radius, y));
-                pb.line_to(point(x + w - radius, y));
-                pb.arc_to(
-                    point(radius, radius),
-                    px(0.0),
-                    false,
-                    true,
-                    point(x + w - radius, y + h),
-                );
-                pb.line_to(point(x + radius, y + h));
-                pb.arc_to(
-                    point(radius, radius),
-                    px(0.0),
-                    false,
-                    true,
-                    point(x + radius, y),
-                );
-                pb.close();
-                pb.build().ok()
-            };
-            if let Some(path) = build_pill(PathBuilder::fill()) {
-                window.paint_path(path, fill_color);
-            }
-            if let Some(path) = build_pill(PathBuilder::stroke(sw)) {
-                window.paint_path(path, stroke_color);
-            }
+            let r = (bounds.h * 0.5).min(bounds.w * 0.5);
+            out.fill_stroke_rounded_rect(bounds, r, fill_color, sw, stroke_color);
         }
     }
 }
 
 fn paint_document_shape(
-    viewport: Bounds<Pixels>,
     camera: Camera,
-    doc: Rect,
-    stroke_color: Hsla,
+    rect: Rect,
+    stroke_color: Color,
     stroke_world: f64,
-    window: &mut Window,
+    out: &mut CanvasOut,
 ) {
-    let bounds = rect_to_screen(viewport, camera, doc);
-    let x = bounds.origin.x;
-    let y = bounds.origin.y;
-    let w = bounds.size.width;
-    let h = bounds.size.height;
-    let base = y + h * 0.85;
-    let bulge = h * 0.12;
-    let sw = px((stroke_world * camera.zoom).max(1.0) as f32);
-
-    let build_doc = |mut pb: PathBuilder| -> Option<gpui::Path> {
-        pb.move_to(point(x, y));
-        pb.line_to(point(x + w, y));
-        pb.line_to(point(x + w, base));
-        pb.curve_to(
-            point(x + w * 0.5, base),
-            point(x + w * 0.75, base - bulge * 2.0),
-        );
-        pb.curve_to(point(x, base), point(x + w * 0.25, base + bulge * 2.0));
-        pb.close();
-        pb.build().ok()
-    };
-
-    if let Some(path) = build_doc(PathBuilder::fill()) {
-        window.paint_path(path, color_paper());
-    }
-    if let Some(path) = build_doc(PathBuilder::stroke(sw)) {
-        window.paint_path(path, stroke_color);
-    }
+    let bounds = rect_to_screen(camera, rect);
+    let sw = ((stroke_world * camera.zoom).max(1.0)) as f32;
+    let x0 = bounds.x;
+    let y0 = bounds.y;
+    let width = bounds.w;
+    let height = bounds.h;
+    let wave_y = y0 + height * 0.85;
+    let amp = height * 0.14;
+    let path = Path::new()
+        .move_to([x0, y0])
+        .line_to([x0 + width, y0])
+        .line_to([x0 + width, wave_y])
+        .quad_to(
+            [x0 + width * 0.75, wave_y - amp],
+            [x0 + width * 0.5, wave_y],
+        )
+        .quad_to([x0 + width * 0.25, wave_y + amp], [x0, wave_y])
+        .close();
+    out.fill_path(&path, color_paper());
+    out.stroke_path(&path, sw, stroke_color);
 }
 
-fn paint_document_selection_box(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    doc: Rect,
-    window: &mut Window,
-) {
-    let raw = rect_to_screen(viewport, camera, doc);
-    let pad = px(3.0);
-    let bounds = Bounds::new(
-        point(raw.origin.x - pad, raw.origin.y - pad),
-        size(raw.size.width + pad * 2.0, raw.size.height + pad * 2.0),
+fn paint_document_selection_box(camera: Camera, doc_rect: Rect, out: &mut CanvasOut) {
+    let pad = 3.0 / camera.zoom.max(0.25);
+    let sel = Rect::new(
+        doc_rect.x - pad,
+        doc_rect.y - pad,
+        doc_rect.width + pad * 2.0,
+        doc_rect.height + pad * 2.0,
     );
-    window.paint_quad(quad(
-        bounds,
-        Corners::all(px(1.5)),
-        gpui::transparent_black(),
-        Edges::all(px(1.25)),
-        color_accent(),
-        BorderStyle::Solid,
-    ));
-    let half = px(2.5);
-    let handle_size = size(half * 2.0, half * 2.0);
-    let corners = [
-        point(bounds.origin.x, bounds.origin.y),
-        point(bounds.origin.x + bounds.size.width, bounds.origin.y),
-        point(bounds.origin.x, bounds.origin.y + bounds.size.height),
-        point(
-            bounds.origin.x + bounds.size.width,
-            bounds.origin.y + bounds.size.height,
-        ),
-    ];
-    for c in corners {
-        window.paint_quad(quad(
-            Bounds::new(point(c.x - half, c.y - half), handle_size),
-            Corners::all(px(1.0)),
+    let b = rect_to_screen(camera, sel);
+    out.stroke_path(&rounded_rect_path(b, 1.5), 1.25, color_accent());
+    let half = 2.5_f32;
+    for [cx, cy] in [
+        [b.x, b.y],
+        [b.x + b.w, b.y],
+        [b.x, b.y + b.h],
+        [b.x + b.w, b.y + b.h],
+    ] {
+        out.fill_stroke_rounded_rect(
+            LocalRect::new(cx - half, cy - half, half * 2.0, half * 2.0),
+            1.0,
             color_paper(),
-            Edges::all(px(1.25)),
+            1.25,
             color_accent(),
-            BorderStyle::Solid,
-        ));
+        );
     }
 }
 
-/// Paint Visio `AutoConnect` hover arrows around `step` on available sides, plus the floating
-/// shape mini menu on `active_side` (including a `Same lane` row on Top/Bottom when an adjacent lane exists).
 pub(super) fn paint_autoconnect(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     flow: &Flow,
     layout: &ComputedLayout,
     step: &Step,
     step_rect: Rect,
     active_side: Option<Side>,
-    window: &mut Window,
-    cx: &mut App,
+    out: &mut CanvasOut,
 ) {
     for side in Side::ALL {
         if is_side_occupied(flow, layout, &step.id, side) {
@@ -508,68 +381,47 @@ pub(super) fn paint_autoconnect(
         }
         let two_rows = has_adjacent_lane(flow, &step.id, side);
         let geom = autoconnect_geometry(step_rect, side, two_rows, camera.zoom);
-        let arrow_bounds = rect_to_screen(viewport, camera, geom.arrow_rect);
-        let x = arrow_bounds.origin.x;
-        let y = arrow_bounds.origin.y;
-        let w = arrow_bounds.size.width;
-        let h = arrow_bounds.size.height;
-
+        let bounds = rect_to_screen(camera, geom.arrow_rect);
+        let (x0, y0, width, height) = (bounds.x, bounds.y, bounds.w, bounds.h);
         let tri = match side {
             Side::Right => [
-                point(x + w * 0.2, y + h * 0.15),
-                point(x + w * 0.85, y + h * 0.5),
-                point(x + w * 0.2, y + h * 0.85),
+                [x0 + width * 0.2, y0 + height * 0.15],
+                [x0 + width * 0.85, y0 + height * 0.5],
+                [x0 + width * 0.2, y0 + height * 0.85],
             ],
             Side::Left => [
-                point(x + w * 0.8, y + h * 0.15),
-                point(x + w * 0.15, y + h * 0.5),
-                point(x + w * 0.8, y + h * 0.85),
+                [x0 + width * 0.8, y0 + height * 0.15],
+                [x0 + width * 0.15, y0 + height * 0.5],
+                [x0 + width * 0.8, y0 + height * 0.85],
             ],
             Side::Bottom => [
-                point(x + w * 0.15, y + h * 0.2),
-                point(x + w * 0.85, y + h * 0.2),
-                point(x + w * 0.5, y + h * 0.85),
+                [x0 + width * 0.15, y0 + height * 0.2],
+                [x0 + width * 0.85, y0 + height * 0.2],
+                [x0 + width * 0.5, y0 + height * 0.85],
             ],
             Side::Top => [
-                point(x + w * 0.15, y + h * 0.8),
-                point(x + w * 0.85, y + h * 0.8),
-                point(x + w * 0.5, y + h * 0.15),
+                [x0 + width * 0.15, y0 + height * 0.8],
+                [x0 + width * 0.85, y0 + height * 0.8],
+                [x0 + width * 0.5, y0 + height * 0.15],
             ],
         };
-
-        let mut pb = PathBuilder::fill();
-        pb.add_polygon(&tri, true);
-        if let Ok(path) = pb.build() {
-            let color = if active_side == Some(side) {
-                rgb(0x1D4ED8).into()
-            } else {
-                color_accent()
-            };
-            window.paint_path(path, color);
-        }
+        let path = Path::new().polygon(tri.to_vec()).close();
+        let color = if active_side == Some(side) {
+            rgb(0x1D4ED8)
+        } else {
+            color_accent()
+        };
+        out.fill_path(&path, color);
 
         if active_side == Some(side) {
-            paint_autoconnect_menu(viewport, camera, geom, window, cx);
+            paint_autoconnect_menu(camera, geom, out);
         }
     }
 }
 
-fn paint_autoconnect_menu(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    geom: AutoConnectGeometry,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let menu_bounds = rect_to_screen(viewport, camera, geom.menu_rect);
-    window.paint_quad(quad(
-        menu_bounds,
-        Corners::all(px(6.0)),
-        color_paper(),
-        Edges::all(px(1.0)),
-        color_muted_border(),
-        BorderStyle::Solid,
-    ));
+fn paint_autoconnect_menu(camera: Camera, geom: AutoConnectGeometry, out: &mut CanvasOut) {
+    let menu_bounds = rect_to_screen(camera, geom.menu_rect);
+    out.fill_stroke_rounded_rect(menu_bounds, 6.0, color_paper(), 1.0, color_muted_border());
 
     if geom.has_same_lane_row {
         let inv = (1.0 / camera.zoom).clamp(0.4, 2.5);
@@ -582,135 +434,94 @@ fn paint_autoconnect_menu(
         } else {
             "Next lane"
         };
-        let label_font = (9.5_f64).clamp(8.0, 11.0) as f32;
-        let top_label_rect = Rect::new(
+        let top_label = Rect::new(
             geom.menu_rect.x + pad,
             geom.menu_rect.y + pad,
             geom.menu_rect.width - pad * 2.0,
             label_h,
         );
-        paint_wrapped_text(
-            rect_to_screen(viewport, camera, top_label_rect),
+        out.push_text(
+            rect_to_screen(camera, top_label),
             adj_label,
             UI_FONT_FAMILY,
-            label_font,
-            FontWeight::MEDIUM,
-            rgb(MUTED_FOREGROUND).into(),
-            TextAlign::Left,
-            window,
-            cx,
+            9.5,
+            WEIGHT_MEDIUM,
+            rgb(MUTED_FOREGROUND),
+            Align::Start,
         );
-        let bot_label_rect = Rect::new(
+        let bot_label = Rect::new(
             geom.menu_rect.x + pad,
             geom.menu_rect.y + pad + label_h + item_size + row_gap,
             geom.menu_rect.width - pad * 2.0,
             label_h,
         );
-        paint_wrapped_text(
-            rect_to_screen(viewport, camera, bot_label_rect),
+        out.push_text(
+            rect_to_screen(camera, bot_label),
             "Same lane",
             UI_FONT_FAMILY,
-            label_font,
-            FontWeight::MEDIUM,
-            rgb(MUTED_FOREGROUND).into(),
-            TextAlign::Left,
-            window,
-            cx,
+            9.5,
+            WEIGHT_MEDIUM,
+            rgb(MUTED_FOREGROUND),
+            Align::Start,
         );
     }
 
     for item in autoconnect_menu_items(geom, camera.zoom) {
-        let item_bounds = rect_to_screen(viewport, camera, item.rect);
-        let pad = px(4.0);
-        let icon_rect = Bounds::new(
-            point(item_bounds.origin.x + pad, item_bounds.origin.y + pad),
-            size(
-                (item_bounds.size.width - pad * 2.0).max(px(4.0)),
-                (item_bounds.size.height - pad * 2.0).max(px(4.0)),
-            ),
+        let ib = rect_to_screen(camera, item.rect);
+        let pad = 4.0_f32;
+        let icon = LocalRect::new(
+            ib.x + pad,
+            ib.y + pad,
+            (ib.w - pad * 2.0).max(4.0),
+            (ib.h - pad * 2.0).max(4.0),
         );
-        paint_mini_shape_icon(icon_rect, item.kind, window);
+        paint_mini_shape_icon(icon, item.kind, out);
     }
 }
 
-fn paint_mini_shape_icon(bounds: Bounds<Pixels>, kind: StepKind, window: &mut Window) {
-    let x = bounds.origin.x;
-    let y = bounds.origin.y;
-    let w = bounds.size.width;
-    let h = bounds.size.height;
-    let sw = px(1.4);
-
+fn paint_mini_shape_icon(bounds: LocalRect, kind: StepKind, out: &mut CanvasOut) {
+    let (x0, y0, width, height) = (bounds.x, bounds.y, bounds.w, bounds.h);
+    let sw = 1.4_f32;
     match kind {
         StepKind::Process => {
-            let box_rect = Bounds::new(point(x, y + h * 0.18), size(w, h * 0.64));
-            window.paint_quad(quad(
-                box_rect,
-                Corners::all(px(0.0)),
+            out.fill_stroke_rect(
+                LocalRect::new(x0, y0 + height * 0.18, width, height * 0.64),
                 color_paper(),
-                Edges::all(sw),
+                sw,
                 color_ink(),
-                BorderStyle::Solid,
-            ));
+            );
         }
         StepKind::Decision => {
-            let pts = [
-                point(x + w * 0.5, y),
-                point(x + w, y + h * 0.5),
-                point(x + w * 0.5, y + h),
-                point(x, y + h * 0.5),
-            ];
-            let mut pb = PathBuilder::stroke(sw);
-            pb.add_polygon(&pts, true);
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, color_ink());
-            }
+            let path = Path::new()
+                .move_to([x0 + width * 0.5, y0])
+                .line_to([x0 + width, y0 + height * 0.5])
+                .line_to([x0 + width * 0.5, y0 + height])
+                .line_to([x0, y0 + height * 0.5])
+                .close();
+            out.stroke_path(&path, sw, color_ink());
         }
         StepKind::Subprocess => {
-            let box_rect = Bounds::new(point(x, y + h * 0.18), size(w, h * 0.64));
-            window.paint_quad(quad(
-                box_rect,
-                Corners::all(px(0.0)),
-                color_paper(),
-                Edges::all(sw),
+            let rect = LocalRect::new(x0, y0 + height * 0.18, width, height * 0.64);
+            out.fill_stroke_rect(rect, color_paper(), sw, color_ink());
+            let bar = width * 0.18;
+            out.line(
+                [x0 + bar, rect.y],
+                [x0 + bar, rect.y + rect.h],
+                sw,
                 color_ink(),
-                BorderStyle::Solid,
-            ));
-            let bar = w * 0.18;
-            let mut pb = PathBuilder::stroke(sw);
-            pb.move_to(point(x + bar, box_rect.origin.y));
-            pb.line_to(point(x + bar, box_rect.origin.y + box_rect.size.height));
-            pb.move_to(point(x + w - bar, box_rect.origin.y));
-            pb.line_to(point(x + w - bar, box_rect.origin.y + box_rect.size.height));
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, color_ink());
-            }
+            );
+            out.line(
+                [x0 + width - bar, rect.y],
+                [x0 + width - bar, rect.y + rect.h],
+                sw,
+                color_ink(),
+            );
         }
         StepKind::Start | StepKind::End => {
-            let pill_h = h * 0.55;
-            let pill_y = y + (h - pill_h) * 0.5;
-            let radius = pill_h * 0.5;
-            let mut pb = PathBuilder::stroke(sw);
-            pb.move_to(point(x + radius, pill_y));
-            pb.line_to(point(x + w - radius, pill_y));
-            pb.arc_to(
-                point(radius, radius),
-                px(0.0),
-                false,
-                true,
-                point(x + w - radius, pill_y + pill_h),
-            );
-            pb.line_to(point(x + radius, pill_y + pill_h));
-            pb.arc_to(
-                point(radius, radius),
-                px(0.0),
-                false,
-                true,
-                point(x + radius, pill_y),
-            );
-            pb.close();
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, color_ink());
-            }
+            let pill_h = height * 0.55;
+            let pill_y = y0 + (height - pill_h) * 0.5;
+            let rect = LocalRect::new(x0, pill_y, width, pill_h);
+            out.stroke_path(&rounded_rect_path(rect, pill_h * 0.5), sw, color_ink());
         }
     }
 }

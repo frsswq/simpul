@@ -1,5 +1,5 @@
-//! Custom GPUI `canvas()` painting routines for the strict-grid swimlane flowchart viewport
-//! and minimap.
+//! Custom Rune `canvas()` + text/image overlay painting routines for the strict-grid
+//! swimlane flowchart viewport and Pan & Zoom minimap.
 
 mod connectors;
 mod frame;
@@ -7,17 +7,12 @@ mod pagination;
 mod rulers;
 mod shapes;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use flow_core::{
     ComputedLayout, Flow, Frame, Hop, OffPageConnector, Point, Rect, SOP_TEMPLATE, Side, StepKind,
-    step_by_id,
 };
-use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, PathBuilder, Pixels, Point as GpuiPoint, SharedString, TextAlign, TextRun,
-    Window, fill, point, px, quad, rgb, rgba, size,
-};
+use rune::{Align, Color, El, LineCap, Path, Shape, StrokeStyle, el, text};
 
 use self::connectors::{paint_connector, paint_connector_label, paint_preview_line};
 pub(crate) use self::frame::LogoImageCache;
@@ -25,7 +20,7 @@ pub(crate) use self::frame::{
     BoundedLru, MAX_LOGO_CACHE_ENTRIES, lane_header_svg_spec, quantize_lane_header_extent,
 };
 use self::frame::{paint_frame, paint_swimlane_overlays};
-use self::pagination::{opc_gutters, paint_off_page_connectors, paint_page_breaks};
+use self::pagination::{opc_gutters, paint_minimap, paint_off_page_connectors, paint_page_breaks};
 pub(crate) use self::rulers::GapIndicator;
 use self::rulers::{
     paint_alignment_guides, paint_connect_source_ring, paint_drop_target_preview,
@@ -34,35 +29,241 @@ use self::rulers::{
 use self::shapes::{PortDisplay, StepPaintFlags, paint_autoconnect, paint_step};
 use crate::camera::{Camera, snap_px};
 use crate::canvas_geom::GridDropTarget;
-use crate::theme;
+use crate::theme::{self, diagram_text_style, rgb, rgba};
 
 /// Palette of colors matching `flow-core::style` and shared semantic tokens in `crate::theme`.
-pub(crate) fn color_ink() -> Hsla {
-    rgb(0x000000).into()
+pub(crate) fn color_ink() -> Color {
+    rgb(0x000000)
 }
-pub(crate) fn color_paper() -> Hsla {
-    rgb(theme::CARD).into()
+pub(crate) fn color_paper() -> Color {
+    rgb(theme::CARD)
 }
-pub(crate) fn color_canvas_bg() -> Hsla {
-    rgb(theme::PASTEBOARD).into()
+pub(crate) fn color_frame_line() -> Color {
+    rgb(0xD9D9D9)
 }
-pub(crate) fn color_frame_line() -> Hsla {
-    rgb(0xD9D9D9).into()
+pub(crate) fn color_lane_divider() -> Color {
+    rgb(0x808080)
 }
-pub(crate) fn color_lane_divider() -> Hsla {
-    rgb(0x808080).into()
+pub(crate) fn color_accent() -> Color {
+    rgb(theme::PRIMARY)
 }
-pub(crate) fn color_accent() -> Hsla {
-    rgb(theme::PRIMARY).into()
+pub(crate) fn color_accent_soft() -> Color {
+    rgba((theme::PRIMARY << 8) | 0x22)
 }
-pub(crate) fn color_accent_soft() -> Hsla {
-    rgba((theme::PRIMARY << 8) | 0x22).into()
+pub(crate) fn color_danger() -> Color {
+    rgb(theme::DESTRUCTIVE)
 }
-pub(crate) fn color_danger() -> Hsla {
-    rgb(theme::DESTRUCTIVE).into()
+pub(crate) fn color_muted_border() -> Color {
+    rgb(theme::PAGE_BORDER)
 }
-pub(crate) fn color_muted_border() -> Hsla {
-    rgb(theme::PAGE_BORDER).into()
+
+/// Viewport-local rectangle `[x, y, w, h]` in logical points.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LocalRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl LocalRect {
+    pub(crate) const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub(crate) const fn as_array(self) -> [f32; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
+}
+
+/// Accumulated vector `Shape` + pointer-transparent text/image overlay elements for one frame.
+pub(crate) struct CanvasOut {
+    pub shape: Shape,
+    pub overlays: Vec<El>,
+}
+
+impl CanvasOut {
+    pub(crate) fn new() -> Self {
+        Self {
+            shape: Shape::with_capacity(256),
+            overlays: Vec::with_capacity(64),
+        }
+    }
+
+    pub(crate) fn fill_rect(&mut self, r: LocalRect, fill: Color) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let s = std::mem::take(&mut self.shape);
+        self.shape = s.rect(r.as_array(), fill);
+    }
+
+    pub(crate) fn fill_rounded_rect(&mut self, r: LocalRect, radius: f32, fill: Color) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let s = std::mem::take(&mut self.shape);
+        self.shape = s.rounded_rect(r.as_array(), radius, fill);
+    }
+
+    pub(crate) fn stroke_rect(&mut self, r: LocalRect, stroke_w: f32, stroke: Color) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let path = Path::new()
+            .move_to([r.x, r.y])
+            .line_to([r.x + r.w, r.y])
+            .line_to([r.x + r.w, r.y + r.h])
+            .line_to([r.x, r.y + r.h])
+            .close();
+        self.stroke_path(&path, stroke_w, stroke);
+    }
+
+    pub(crate) fn fill_stroke_rect(
+        &mut self,
+        r: LocalRect,
+        fill: Color,
+        stroke_w: f32,
+        stroke: Color,
+    ) {
+        self.fill_rect(r, fill);
+        if stroke_w > 0.0 {
+            self.stroke_rect(r, stroke_w, stroke);
+        }
+    }
+
+    pub(crate) fn fill_stroke_rounded_rect(
+        &mut self,
+        r: LocalRect,
+        radius: f32,
+        fill: Color,
+        stroke_w: f32,
+        stroke: Color,
+    ) {
+        self.fill_rounded_rect(r, radius, fill);
+        if stroke_w > 0.0 {
+            let path = rounded_rect_path(r, radius);
+            self.stroke_path(&path, stroke_w, stroke);
+        }
+    }
+
+    pub(crate) fn fill_stroke_circle(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        fill: Color,
+        stroke_w: f32,
+        stroke: Color,
+    ) {
+        let rect = LocalRect::new(cx - r, cy - r, r * 2.0, r * 2.0);
+        if fill.a > 0.0 {
+            self.fill_rounded_rect(rect, r, fill);
+        }
+        if stroke_w > 0.0 {
+            let path = circle_path(cx, cy, r);
+            self.stroke_path(&path, stroke_w, stroke);
+        }
+    }
+
+    pub(crate) fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, color: Color) {
+        let s = std::mem::take(&mut self.shape);
+        self.shape = s.line(a, b, width, LineCap::Butt, color);
+    }
+
+    pub(crate) fn fill_path(&mut self, path: &Path, color: Color) {
+        let s = std::mem::take(&mut self.shape);
+        self.shape = s.fill_path(path, color);
+    }
+
+    pub(crate) fn stroke_path(&mut self, path: &Path, width: f32, color: Color) {
+        let s = std::mem::take(&mut self.shape);
+        self.shape = s.stroke_path(path, width, LineCap::Butt, color);
+    }
+
+    pub(crate) fn stroke_path_dashed(
+        &mut self,
+        path: &Path,
+        width: f32,
+        dashes: &[f32],
+        color: Color,
+    ) {
+        let style = StrokeStyle::new()
+            .with_cap(LineCap::Butt)
+            .with_dash_array(dashes);
+        let s = std::mem::take(&mut self.shape);
+        self.shape = s.stroke_path_styled(path, width, &style, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_text(
+        &mut self,
+        r: LocalRect,
+        content: &str,
+        family: &str,
+        size_px: f32,
+        weight: f32,
+        color: Color,
+        align: Align,
+    ) {
+        if content.is_empty() || r.w <= 1.0 || r.h <= 1.0 {
+            return;
+        }
+        let clamped_size = size_px.max(5.5);
+        let style = diagram_text_style(family, clamped_size, weight, clamped_size * 1.18);
+        let node = el().absolute(r.x, r.y).size(r.w, r.h).clip_soft(0.0).child(
+            text(content.to_owned())
+                .font(style)
+                .color(color)
+                .wrap()
+                .align(align)
+                .align_y(Align::Center)
+                .w_full()
+                .h_full(),
+        );
+        self.overlays.push(node);
+    }
+}
+
+/// Build an approximate circle [`Path`] using 4 cubic Bezier quadrants.
+pub(crate) fn circle_path(cx: f32, cy: f32, r: f32) -> Path {
+    let k = r * 0.552_284_8;
+    Path::new()
+        .move_to([cx + r, cy])
+        .cubic_to([cx + r, cy + k], [cx + k, cy + r], [cx, cy + r])
+        .cubic_to([cx - k, cy + r], [cx - r, cy + k], [cx - r, cy])
+        .cubic_to([cx - r, cy - k], [cx - k, cy - r], [cx, cy - r])
+        .cubic_to([cx + k, cy - r], [cx + r, cy - k], [cx + r, cy])
+        .close()
+}
+
+/// Build a closed rounded-rectangle [`Path`].
+pub(crate) fn rounded_rect_path(r: LocalRect, radius: f32) -> Path {
+    let rad = radius.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
+    if rad <= 0.25 {
+        return Path::new()
+            .move_to([r.x, r.y])
+            .line_to([r.x + r.w, r.y])
+            .line_to([r.x + r.w, r.y + r.h])
+            .line_to([r.x, r.y + r.h])
+            .close();
+    }
+    let k = rad * 0.552_284_8;
+    let x0 = r.x;
+    let y0 = r.y;
+    let x1 = r.x + r.w;
+    let y1 = r.y + r.h;
+    Path::new()
+        .move_to([x0 + rad, y0])
+        .line_to([x1 - rad, y0])
+        .cubic_to([x1 - rad + k, y0], [x1, y0 + rad - k], [x1, y0 + rad])
+        .line_to([x1, y1 - rad])
+        .cubic_to([x1, y1 - rad + k], [x1 - rad + k, y1], [x1 - rad, y1])
+        .line_to([x0 + rad, y1])
+        .cubic_to([x0 + rad - k, y1], [x0, y1 - rad + k], [x0, y1 - rad])
+        .line_to([x0, y0 + rad])
+        .cubic_to([x0, y0 + rad - k], [x0 + rad - k, y0], [x0 + rad, y0])
+        .close()
 }
 
 /// Preview of a spatial grid drop target (existing cell, new column, or new row in same lane).
@@ -113,90 +314,95 @@ pub(crate) struct CanvasPaintState<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct ConnectionPreview {
     pub path: Vec<Point>,
-    /// Whole-shape dynamic-glue target highlighted with a red outline when dropping in the center.
     pub dynamic_target_step: Option<String>,
-    /// Active static glue port `(step_id, side, anchor)` highlighted distinctly from body glue.
     pub snapped_port: Option<(String, Side, Option<u16>)>,
 }
 
-/// Minimap rectangle in viewport-local coordinates, used for both painting and pointer hit-testing.
-pub(crate) fn minimap_bounds(viewport: Bounds<Pixels>) -> Bounds<Pixels> {
-    let w = px(210.0);
-    let h = px(136.0);
-    let pad = px(14.0);
-    Bounds::new(
-        point(
-            viewport.origin.x + viewport.size.width - w - pad,
-            viewport.origin.y + viewport.size.height - h - pad,
-        ),
-        size(w, h),
+pub(super) fn to_screen(camera: Camera, pt: Point) -> [f32; 2] {
+    let local = camera.world_to_local(pt);
+    [snap_px(local.x), snap_px(local.y)]
+}
+
+pub(super) fn rect_to_screen(camera: Camera, rect: Rect) -> LocalRect {
+    let local = camera.world_rect_to_local(rect);
+    let x0 = snap_px(local.x);
+    let y0 = snap_px(local.y);
+    let x1 = snap_px(local.x + local.width);
+    let y1 = snap_px(local.y + local.height);
+    LocalRect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+}
+
+/// Layout rectangle of the overview minimap in canvas-local coordinates.
+pub(crate) fn minimap_bounds(viewport_w: f32, viewport_h: f32) -> LocalRect {
+    let w = 216.0_f32;
+    let h = 136.0_f32;
+    let pad = 14.0_f32;
+    LocalRect::new(
+        (viewport_w - w - pad).max(pad),
+        (viewport_h - h - pad).max(pad),
+        w,
+        h,
     )
 }
 
-/// World-to-minimap transform parameters for hit-testing and rendering.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct MinimapTransform {
-    pub bounds: Bounds<Pixels>,
-    pub world_min: Point,
-    pub scale: f64,
-    pub pad: f64,
-}
-
-pub(crate) fn minimap_transform(viewport: Bounds<Pixels>, frame: &Frame) -> MinimapTransform {
-    let bounds = minimap_bounds(viewport);
-    let pad = 8.0;
-    let avail_w = (f64::from(bounds.size.width) - pad * 2.0).max(10.0);
-    let avail_h = (f64::from(bounds.size.height) - pad * 2.0).max(10.0);
-    let world_w = frame.width.max(400.0);
-    let world_h = frame.height.max(300.0);
-    let scale = (avail_w / world_w).min(avail_h / world_h);
-    MinimapTransform {
-        bounds,
-        world_min: Point::ZERO,
-        scale,
-        pad,
-    }
+#[derive(Clone, Copy)]
+struct MinimapTransform {
+    bounds: LocalRect,
+    inner_x: f32,
+    inner_y: f32,
+    scale: f32,
 }
 
 impl MinimapTransform {
-    pub(crate) fn world_to_screen(self, pt: Point) -> GpuiPoint<Pixels> {
-        let ox = f64::from(self.bounds.origin.x) + self.pad;
-        let oy = f64::from(self.bounds.origin.y) + self.pad;
-        point(
-            px((ox + (pt.x - self.world_min.x) * self.scale) as f32),
-            px((oy + (pt.y - self.world_min.y) * self.scale) as f32),
-        )
-    }
-
-    pub(crate) fn screen_to_world(self, screen: GpuiPoint<Pixels>) -> Point {
-        let ox = f64::from(self.bounds.origin.x) + self.pad;
-        let oy = f64::from(self.bounds.origin.y) + self.pad;
-        Point::new(
-            (f64::from(screen.x) - ox) / self.scale + self.world_min.x,
-            (f64::from(screen.y) - oy) / self.scale + self.world_min.y,
-        )
+    fn world_to_screen(self, pt: Point) -> [f32; 2] {
+        [
+            self.inner_x + pt.x as f32 * self.scale,
+            self.inner_y + pt.y as f32 * self.scale,
+        ]
     }
 }
 
-/// Convert a world coordinate into window coordinates for painting inside `viewport`.
-fn to_screen(viewport: Bounds<Pixels>, camera: Camera, pt: Point) -> GpuiPoint<Pixels> {
-    let local = camera.world_to_local(pt);
-    point(
-        px(f32::from(viewport.origin.x) + snap_px(local.x)),
-        px(f32::from(viewport.origin.y) + snap_px(local.y)),
-    )
+fn minimap_transform(viewport_w: f32, viewport_h: f32, frame: &Frame) -> MinimapTransform {
+    let bounds = minimap_bounds(viewport_w, viewport_h);
+    let pad = 10.0_f32;
+    let avail_w = (bounds.w - pad * 2.0).max(1.0);
+    let avail_h = (bounds.h - pad * 2.0).max(1.0);
+    let scale = (avail_w / frame.width.max(1.0) as f32).min(avail_h / frame.height.max(1.0) as f32);
+    let drawn_w = frame.width as f32 * scale;
+    let drawn_h = frame.height as f32 * scale;
+    let inner_x = bounds.x + (bounds.w - drawn_w) * 0.5;
+    let inner_y = bounds.y + (bounds.h - drawn_h) * 0.5;
+    MinimapTransform {
+        bounds,
+        inner_x,
+        inner_y,
+        scale,
+    }
 }
 
-pub(super) fn rect_to_screen(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    rect: Rect,
-) -> Bounds<Pixels> {
-    let tl = to_screen(viewport, camera, Point::new(rect.x, rect.y));
-    let br = to_screen(viewport, camera, Point::new(rect.right(), rect.bottom()));
-    Bounds::new(
-        tl,
-        size((br.x - tl.x).max(px(1.0)), (br.y - tl.y).max(px(1.0))),
+/// Map a canvas-local pointer position inside the minimap to world coordinates.
+pub(crate) fn minimap_screen_to_world(
+    viewport_w: f32,
+    viewport_h: f32,
+    frame: &Frame,
+    local_x: f32,
+    local_y: f32,
+) -> Point {
+    let tf = minimap_transform(viewport_w, viewport_h, frame);
+    let wx = f64::from((local_x - tf.inner_x) / tf.scale.max(1e-6));
+    let wy = f64::from((local_y - tf.inner_y) / tf.scale.max(1e-6));
+    Point::new(wx.clamp(0.0, frame.width), wy.clamp(0.0, frame.height))
+}
+
+fn visible_world_rect(viewport_w: f32, viewport_h: f32, camera: Camera) -> Rect {
+    let tl = camera.local_to_world(Point::ZERO);
+    let br = camera.local_to_world(Point::new(f64::from(viewport_w), f64::from(viewport_h)));
+    let pad = 160.0 / camera.zoom.max(0.25);
+    Rect::new(
+        tl.x - pad,
+        tl.y - pad,
+        (br.x - tl.x) + pad * 2.0,
+        (br.y - tl.y) + pad * 2.0,
     )
 }
 
@@ -204,156 +410,162 @@ fn rect_intersects(a: Rect, b: Rect) -> bool {
     a.x <= b.right() && a.right() >= b.x && a.y <= b.bottom() && a.bottom() >= b.y
 }
 
-fn polyline_intersects(points: &[Point], bounds: Rect) -> bool {
-    let Some(&first) = points.first() else {
+fn path_intersects(points: &[Point], view: Rect) -> bool {
+    if points.is_empty() {
         return false;
-    };
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
-    for &p in &points[1..] {
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
     }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for pt in points {
+        min_x = min_x.min(pt.x);
+        min_y = min_y.min(pt.y);
+        max_x = max_x.max(pt.x);
+        max_y = max_y.max(pt.y);
+    }
+    let margin = 48.0;
     rect_intersects(
-        Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
-        bounds,
+        Rect::new(
+            min_x - margin,
+            min_y - margin,
+            (max_x - min_x) + margin * 2.0,
+            (max_y - min_y) + margin * 2.0,
+        ),
+        view,
     )
 }
 
-/// Paint the entire strict-grid flowchart canvas, including elevated page sheet, template frame,
-/// cell slot outlines, column headers, swimlane highlights, connectors, shapes, overlays, and minimap.
+/// Build the vector [`Shape`] and pointer-transparent overlay elements for the flowchart canvas.
 pub(crate) fn paint_canvas(
-    viewport: Bounds<Pixels>,
+    viewport_w: f32,
+    viewport_h: f32,
     state: &CanvasPaintState<'_>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+) -> CanvasOut {
+    let mut out = CanvasOut::new();
     let layout = state.layout;
     let (left_gutter, right_gutter) = opc_gutters(state.off_page_connectors);
-    let mut expanded_frame = layout.frame.clone();
-    if left_gutter > 0.0 || right_gutter > 0.0 {
-        expanded_frame.width += left_gutter + right_gutter;
-        expanded_frame.title.width = expanded_frame.width;
-        expanded_frame.code.x = expanded_frame.width - expanded_frame.code.width;
-        for lane in &mut expanded_frame.lanes {
-            lane.rect.width = expanded_frame.width;
-        }
-    }
-    let frame = &expanded_frame;
-    let template = &SOP_TEMPLATE;
-    let mut content_camera = state.camera;
-    content_camera.offset.x += left_gutter * content_camera.zoom;
+    let extra_w = left_gutter + right_gutter;
+    let frame = Frame {
+        width: layout.frame.width + extra_w,
+        height: layout.frame.height,
+        title: Rect::new(
+            layout.frame.title.x,
+            layout.frame.title.y,
+            layout.frame.title.width + extra_w,
+            layout.frame.title.height,
+        ),
+        logo: layout.frame.logo,
+        code: Rect::new(
+            layout.frame.code.x + extra_w,
+            layout.frame.code.y,
+            layout.frame.code.width,
+            layout.frame.code.height,
+        ),
+        lanes: layout
+            .frame
+            .lanes
+            .iter()
+            .map(|l| flow_core::LaneBox {
+                id: l.id.clone(),
+                name: l.name.clone(),
+                header: l.header,
+                rect: Rect::new(l.rect.x, l.rect.y, l.rect.width + extra_w, l.rect.height),
+            })
+            .collect(),
+    };
+    let content_camera = Camera {
+        offset: Point::new(
+            state.camera.offset.x + left_gutter * state.camera.zoom,
+            state.camera.offset.y,
+        ),
+        zoom: state.camera.zoom,
+    };
+    let visible_world = visible_world_rect(viewport_w, viewport_h, content_camera);
+    let steps_map: HashMap<&str, &flow_core::Step> = state
+        .flow
+        .steps
+        .iter()
+        .map(|s| (s.id.as_str(), s))
+        .collect();
 
-    // 1. Neutral pasteboard and elevated white page sheet
-    window.paint_quad(fill(viewport, color_canvas_bg()));
-    paint_page_sheet(viewport, state.camera, frame, window);
+    // 1. Elevated white page sheet with soft drop shadow
+    paint_page_sheet(state.camera, &frame, &mut out);
 
-    // 2. Template frame (title bar, optional custom logo box, code, swimlanes, vertical headers)
+    // 2. Optional faint column/row alignment hairlines
+    paint_alignment_guides(content_camera, layout, state.show_grid, &mut out);
+
+    // 3. Template frame, header, and swimlanes
     paint_frame(
-        viewport,
         state.camera,
         state.flow,
-        frame,
-        template,
+        &frame,
+        &SOP_TEMPLATE,
         state.logo_cache,
         state.editing_lane,
         state.editing_field,
         state.selected_header_field,
         state.hovered_logo,
-        window,
-        cx,
+        &mut out,
     );
 
-    // 3. Optional faint alignment guides clipped inside swimlanes (off by default)
-    paint_alignment_guides(viewport, content_camera, layout, state.show_grid, window);
-
-    // 3a. Live column/row spacing corridor highlight when hovering or dragging a gap
-    if let Some(ref indicator) = state.gap_indicator {
-        paint_gap_indicator(viewport, content_camera, layout, indicator, window, cx);
-    }
-
-    // 3b. Print page-break guides when the flowchart spans multiple export pages
-    paint_page_breaks(
-        viewport,
-        content_camera,
-        layout,
-        state.page_break_cols,
-        window,
-        cx,
-    );
-
-    // 4. Swimlane highlights (owning/target green border, selected grey border, insertion bar)
+    // 4. Visio-style swimlane ownership, selection, and insertion feedback
     paint_swimlane_overlays(
-        viewport,
         state.camera,
-        frame,
+        &frame,
         state.selected_lane,
         state.active_container_lanes,
         state.dragging_over_lane,
         state.lane_insert_index,
-        window,
+        &mut out,
     );
 
-    // 5. Connectors with obstacle avoidance, crossing jump arcs, arrowheads, and labels
-    // Cull off-screen connectors and steps using the visible world rectangle (+ margin for
-    // document callouts, arrowheads, badges, and line labels).
-    let cull_margin = 160.0;
-    let vis_tl = content_camera.local_to_world(Point::ZERO);
-    let vis_br = content_camera.local_to_world(Point::new(
-        f64::from(viewport.size.width),
-        f64::from(viewport.size.height),
-    ));
-    let visible_world = Rect::new(
-        vis_tl.x - cull_margin,
-        vis_tl.y - cull_margin,
-        (vis_br.x - vis_tl.x).max(0.0) + cull_margin * 2.0,
-        (vis_br.y - vis_tl.y).max(0.0) + cull_margin * 2.0,
-    );
+    // 4b. Multi-page dashed column break lines
+    paint_page_breaks(content_camera, layout, state.page_break_cols, &mut out);
 
-    let steps_map = step_by_id(state.flow);
-    let paths = &layout.line_paths;
-    let hops = state.hops;
+    // 5. Hovered or actively dragged column/row spacing corridor highlight
+    if let Some(ref gap) = state.gap_indicator {
+        paint_gap_indicator(content_camera, layout, gap, &mut out);
+    }
 
-    for (index, line) in state.flow.lines.iter().enumerate() {
-        if !polyline_intersects(&paths[index], visible_world) {
+    // 6. Connectors (orthogonal routed paths + crossing jump arcs + arrowheads)
+    for (idx, line) in state.flow.lines.iter().enumerate() {
+        let Some(points) = layout.line_paths.get(idx) else {
+            continue;
+        };
+        if !path_intersects(points, visible_world) {
             continue;
         }
         let selected = state.selection.contains(&line.id);
-        paint_connector(
-            viewport,
-            content_camera,
-            &paths[index],
-            &hops[index],
-            selected,
-            window,
-        );
+        let hops = state.hops.get(idx).map_or(&[][..], Vec::as_slice);
+        paint_connector(content_camera, points, hops, selected, &mut out);
     }
 
-    // 6. Connector label pills in a second pass above all connector strokes
-    for (index, line) in state.flow.lines.iter().enumerate() {
+    // 6b. Connector labels in a second pass
+    for (idx, line) in state.flow.lines.iter().enumerate() {
+        let Some(points) = layout.line_paths.get(idx) else {
+            continue;
+        };
+        if !path_intersects(points, visible_world) {
+            continue;
+        }
         let Some(label) = line.label.as_deref() else {
             continue;
         };
-        if label.is_empty() || !polyline_intersects(&paths[index], visible_world) {
-            continue;
-        }
         paint_connector_label(
-            viewport,
             content_camera,
-            &paths[index],
+            points,
             label,
             line.label_offset,
             line.effective_font(),
             line.effective_font_size(),
             line.effective_bold(),
             state.dragging_line_label == Some(line.id.as_str()),
-            window,
-            cx,
+            &mut out,
         );
     }
 
-    // 7. Steps (canonical shapes, text, number boxes, single/stacked documents, connection ports)
+    // 7. Steps
     for step in &state.flow.steps {
         let Some(rect) = layout.step_rect(&step.id) else {
             continue;
@@ -387,7 +599,6 @@ pub(crate) fn paint_canvas(
                 _ => PortDisplay::Hidden,
             }
         };
-
         let total_rows: usize = layout.lanes.iter().map(|l| l.track_ys.len()).sum();
         let show_span_handles = state.show_span_handles
             && selected
@@ -396,7 +607,6 @@ pub(crate) fn paint_canvas(
             && total_rows >= 2;
 
         paint_step(
-            viewport,
             content_camera,
             state.flow,
             layout,
@@ -411,29 +621,26 @@ pub(crate) fn paint_canvas(
                 ports,
                 show_span_handles,
             },
-            window,
-            cx,
+            &mut out,
         );
 
         if state.connect_source_step == Some(step.id.as_str()) {
-            paint_connect_source_ring(viewport, content_camera, rect, window);
+            paint_connect_source_ring(content_camera, rect, &mut out);
         }
     }
 
-    // 7b. Off-Page Connector badges when viewing an individual split print page
+    // 7b. Off-Page Connector badges
     paint_off_page_connectors(
-        viewport,
         state.camera,
         state.flow,
         frame.width,
         left_gutter,
         layout,
         state.off_page_connectors,
-        window,
-        cx,
+        &mut out,
     );
 
-    // 8. AutoConnect hover arrows (available sides only) and 4-shape mini menu
+    // 8. AutoConnect hover arrows & mini-menu
     if state.connect_source_step.is_none()
         && let Some(hovered_id) = state.hovered_step
         && state.editing_step != Some(hovered_id)
@@ -444,227 +651,51 @@ pub(crate) fn paint_canvas(
             .hovered_arrow
             .and_then(|(id, side)| (id == hovered_id).then_some(side));
         paint_autoconnect(
-            viewport,
             state.camera,
             state.flow,
             layout,
             step,
             step_rect,
             active_side,
-            window,
-            cx,
+            &mut out,
         );
     }
 
     // 9. Live connection drag preview
     if let Some(ref preview) = state.connection_preview {
-        paint_preview_line(viewport, state.camera, &preview.path, window);
+        paint_preview_line(state.camera, &preview.path, &mut out);
     }
 
-    // 10. Spatial grid drop target preview (cell snap/swap, insert column, or insert row in lane)
+    // 10. Spatial grid drop target preview
     if let Some(ref drop_preview) = state.slot_drop_preview {
         paint_drop_target_preview(
-            viewport,
             state.camera,
             state.flow,
             layout,
             &drop_preview.target,
             drop_preview.shape_kind,
             drop_preview.is_swap,
-            window,
-            cx,
+            &mut out,
         );
     }
 
     // 11. Marquee selection box
     if let Some(marquee) = state.marquee_world {
-        let bounds = rect_to_screen(viewport, state.camera, marquee);
-        window.paint_quad(quad(
-            bounds,
-            Corners::all(px(2.0)),
-            color_accent_soft(),
-            Edges::all(px(1.5)),
-            color_accent(),
-            BorderStyle::Solid,
-        ));
+        let r = rect_to_screen(state.camera, marquee);
+        out.fill_stroke_rounded_rect(r, 2.0, color_accent_soft(), 1.5, color_accent());
     }
 
-    // 12. Overview minimap overlay (hidden by default)
+    // 12. Overview minimap overlay
     if state.show_minimap {
-        paint_minimap(viewport, state.camera, state.flow, layout, window);
-    }
-}
-
-fn paint_minimap(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    flow: &Flow,
-    layout: &ComputedLayout,
-    window: &mut Window,
-) {
-    let frame = &layout.frame;
-    let tf = minimap_transform(viewport, frame);
-    window.paint_quad(quad(
-        tf.bounds,
-        Corners::all(px(8.0)),
-        rgba(0xFFFFFFEE),
-        Edges::all(px(1.0)),
-        color_muted_border(),
-        BorderStyle::Solid,
-    ));
-
-    // Frame outline
-    let f_tl = tf.world_to_screen(Point::ZERO);
-    let f_br = tf.world_to_screen(Point::new(frame.width, frame.height));
-    window.paint_quad(quad(
-        Bounds::new(f_tl, size(f_br.x - f_tl.x, f_br.y - f_tl.y)),
-        Corners::all(px(0.0)),
-        color_canvas_bg(),
-        Edges::all(px(1.0)),
-        color_frame_line(),
-        BorderStyle::Solid,
-    ));
-
-    // Lines
-    for path in &layout.line_paths {
-        if path.len() < 2 {
-            continue;
-        }
-        let mut pb = PathBuilder::stroke(px(1.0));
-        for (idx, &pt) in path.iter().enumerate() {
-            let sp = tf.world_to_screen(pt);
-            if idx == 0 {
-                pb.move_to(sp);
-            } else {
-                pb.line_to(sp);
-            }
-        }
-        if let Ok(built) = pb.build() {
-            window.paint_path(built, rgb(0x94A3B8));
-        }
+        paint_minimap(
+            viewport_w,
+            viewport_h,
+            state.camera,
+            state.flow,
+            layout,
+            &mut out,
+        );
     }
 
-    // Steps
-    for step in &flow.steps {
-        let Some(rect) = layout.step_rect(&step.id) else {
-            continue;
-        };
-        let tl = tf.world_to_screen(Point::new(rect.x, rect.y));
-        let br = tf.world_to_screen(Point::new(rect.right(), rect.bottom()));
-        window.paint_quad(fill(
-            Bounds::new(
-                tl,
-                size((br.x - tl.x).max(px(2.0)), (br.y - tl.y).max(px(2.0))),
-            ),
-            rgb(0x475569),
-        ));
-    }
-
-    // Current viewport indicator clamped inside minimap
-    let v_tl_world = camera.local_to_world(Point::ZERO);
-    let v_br_world = camera.local_to_world(Point::new(
-        f64::from(viewport.size.width),
-        f64::from(viewport.size.height),
-    ));
-    let v_tl = tf.world_to_screen(v_tl_world);
-    let v_br = tf.world_to_screen(v_br_world);
-    let min_x = tf.bounds.origin.x + px(2.0);
-    let min_y = tf.bounds.origin.y + px(2.0);
-    let max_x = tf.bounds.origin.x + tf.bounds.size.width - px(2.0);
-    let max_y = tf.bounds.origin.y + tf.bounds.size.height - px(2.0);
-    let cx0 = v_tl.x.clamp(min_x, max_x);
-    let cy0 = v_tl.y.clamp(min_y, max_y);
-    let cx1 = v_br.x.clamp(min_x, max_x);
-    let cy1 = v_br.y.clamp(min_y, max_y);
-    if cx1 > cx0 && cy1 > cy0 {
-        window.paint_quad(quad(
-            Bounds::new(point(cx0, cy0), size(cx1 - cx0, cy1 - cy0)),
-            Corners::all(px(2.0)),
-            rgba(0x2563EB20),
-            Edges::all(px(1.5)),
-            color_accent(),
-            BorderStyle::Solid,
-        ));
-    }
-}
-
-pub(super) fn paint_wrapped_text(
-    bounds: Bounds<Pixels>,
-    text: &str,
-    family: &str,
-    font_size_px: f32,
-    weight: FontWeight,
-    color: Hsla,
-    align: TextAlign,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if text.is_empty() || font_size_px < 4.0 {
-        return;
-    }
-    let font_size = px(font_size_px);
-    let line_height = px(font_size_px * 1.18);
-    let font = Font {
-        family: SharedString::from(family.to_owned()),
-        features: FontFeatures::default(),
-        fallbacks: None,
-        weight,
-        style: FontStyle::Normal,
-    };
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let wrap_width = bounds.size.width.max(px(12.0));
-    let Ok(lines) = window.text_system().shape_text(
-        SharedString::from(text.to_owned()),
-        font_size,
-        &[run],
-        Some(wrap_width),
-        None,
-    ) else {
-        return;
-    };
-
-    let total_height: Pixels = lines
-        .iter()
-        .map(|l| l.size(line_height).height)
-        .fold(px(0.0), |acc, h| acc + h);
-
-    // Vertically center when text fits; pin to top and clip strictly to `bounds` when overflowing
-    // so extreme font sizes or long descriptions never bleed across adjacent shapes or swimlanes.
-    let y_offset = ((bounds.size.height - total_height) * 0.5).max(px(0.0));
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let mut y = bounds.origin.y + y_offset;
-        for line in &lines {
-            let _ = line.paint(
-                point(bounds.origin.x, y),
-                line_height,
-                align,
-                Some(bounds),
-                window,
-                cx,
-            );
-            y += line.size(line_height).height;
-        }
-    });
-}
-
-pub(super) fn xml_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
     out
 }

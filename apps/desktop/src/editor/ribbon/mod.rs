@@ -14,28 +14,21 @@ use flow_core::{
     apply_text_style_to_items, apply_text_style_to_lane, apply_text_style_to_title,
     page_break_columns,
 };
-use gpui::{
-    Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, img, px, rgb,
-};
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex};
+use rune::{Cursor, El, SurfaceFit, Tx, col, el, row};
 
+use super::FlowchartEditor;
 use super::icons::{
     ICON_CHEVRON_DOWN, ICON_COMPACT, ICON_EXPORT, ICON_GRID, ICON_NEW, ICON_NUMBER, ICON_OPEN,
-    ICON_OUTLINE, ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_UNDO, app_icon_image,
+    ICON_OUTLINE, ICON_PAGE_BREAK, ICON_REDO, ICON_SAVE, ICON_SEARCH, ICON_UNDO, app_icon_pixels,
     svg_icon,
 };
 use super::state::{HeaderSelection, ToolbarMenu};
-use super::{
-    CompactGrid, FlowchartEditor, NewFlow, OpenCommandPalette, OpenFlow, Redo, RenumberSteps,
-    SaveFlow, ToggleOutline, Undo,
-};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD,
     DISABLED_FOREGROUND, FOREGROUND, HOVER, ICON_APP, ICON_MD, ICON_SM, PRIMARY,
     PRIMARY_FOREGROUND, PRIMARY_HOVER, RADIUS_SM, SPACE_1, SPACE_1_5, SPACE_2, SPACE_2_5, SPACE_3,
-    TOOLBAR_BTN_SIZE, TOOLBAR_HEIGHT, TYPE_CONTROL, TYPE_RIBBON_ITEM, toolbar_divider,
+    TOOLBAR_BTN_SIZE, TOOLBAR_HEIGHT, TYPE_CONTROL, TYPE_RIBBON_ITEM, WEIGHT_MEDIUM, WEIGHT_NORMAL,
+    rgb, toolbar_divider, typeset_with,
 };
 
 pub(super) const RIBBON_CTRL_H: f32 = 26.0;
@@ -56,6 +49,7 @@ pub(super) struct TextFormatSummary {
     pub font: Option<String>,
     pub size: Option<u16>,
     pub bold: Option<bool>,
+    #[allow(dead_code)]
     pub has_override: bool,
 }
 
@@ -132,426 +126,44 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
     }
 }
 
-impl FlowchartEditor {
-    pub(super) fn current_text_target(&self) -> Option<TextFormatTarget> {
-        if !self.selection.is_empty() {
-            return Some(TextFormatTarget::Items(self.selection.clone()));
-        }
-        if let Some(id) = self.selected_lane.as_ref() {
-            return Some(TextFormatTarget::Lane(id.clone()));
-        }
-        self.selected_header().map(|hdr| match hdr {
-            HeaderSelection::Title => TextFormatTarget::HeaderTitle,
-            HeaderSelection::Code => TextFormatTarget::HeaderCode,
-        })
-    }
-
-    pub(super) fn current_text_summary(&self) -> Option<TextFormatSummary> {
-        let target = self.current_text_target()?;
-        Some(summarize_text_format(self.flow(), &target))
-    }
-
-    pub(super) fn apply_text_patch(
-        &mut self,
-        target: &TextFormatTarget,
-        patch: TextStylePatch,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match target {
-            TextFormatTarget::Items(ids) => {
-                let ids = ids.clone();
-                self.apply_edit_and_sync(
-                    |f| apply_text_style_to_items(f, &ids, &patch),
-                    window,
-                    cx,
-                );
-            }
-            TextFormatTarget::Lane(lane_id) => {
-                let lane_id = lane_id.clone();
-                self.apply_edit_and_sync(
-                    |f| apply_text_style_to_lane(f, &lane_id, &patch),
-                    window,
-                    cx,
-                );
-            }
-            TextFormatTarget::HeaderTitle => {
-                self.apply_edit_and_sync(|f| apply_text_style_to_title(f, &patch), window, cx);
-            }
-            TextFormatTarget::HeaderCode => {
-                self.apply_edit_and_sync(|f| apply_text_style_to_code(f, &patch), window, cx);
-            }
-        }
-    }
-
-    /// Selected column index for per-column horizontal spacing editing, if a single step is selected.
-    pub(super) fn selected_spacing_column(&self) -> Option<u16> {
-        let step_id = self.single_selected_step_id()?;
-        self.flow()
-            .steps
-            .iter()
-            .find(|s| s.id == step_id)
-            .map(|s| s.col)
-    }
-
-    /// Selected `(lane_id, track)` for per-row vertical spacing editing, if a step or swimlane is selected.
-    pub(super) fn selected_spacing_row(&self) -> Option<(String, u16)> {
-        if let Some(step_id) = self.single_selected_step_id() {
-            return self
-                .flow()
-                .steps
-                .iter()
-                .find(|s| s.id == step_id)
-                .map(|s| (s.lane.clone(), s.track));
-        }
-        if let Some(lane_id) = self.selected_lane.as_ref() {
-            let last_track = self
-                .flow()
-                .steps
-                .iter()
-                .filter(|s| s.lane == *lane_id)
-                .map(|s| s.track)
-                .max()
-                .unwrap_or(0);
-            return Some((lane_id.clone(), last_track));
-        }
-        None
-    }
-
-    pub(super) fn sync_inspector_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.syncing_inputs = true;
-
-        let flow = self.flow().clone();
-
-        // Sync Figma-style Font Size input (empty -> "Mixed" placeholder when mixed or unselected).
-        let size_text = self
-            .current_text_summary()
-            .and_then(|s| s.size)
-            .map_or_else(String::new, |sz| sz.to_string());
-        self.font_size_input.update(cx, |s, cx| {
-            if s.value().as_ref() != size_text {
-                s.set_value(size_text, window, cx);
-            }
-        });
-
-        // Sync Horizontal & Vertical Margin Spacing inputs (per-column/row when selected, else global).
-        let h_val = match self.selected_spacing_column() {
-            Some(col) => flow.spacing.effective_col_gap_px(col),
-            None => flow.spacing.effective_horizontal(),
-        };
-        let v_val = match self.selected_spacing_row() {
-            Some((lane_id, track)) => flow.spacing.effective_row_gap_px(&lane_id, track),
-            None => flow.spacing.effective_vertical(),
-        };
-        let h_text = h_val.to_string();
-        let v_text = v_val.to_string();
-        self.spacing_h_input.update(cx, |s, cx| {
-            if s.value().as_ref() != h_text {
-                s.set_value(h_text, window, cx);
-            }
-        });
-        self.spacing_v_input.update(cx, |s, cx| {
-            if s.value().as_ref() != v_text {
-                s.set_value(v_text, window, cx);
-            }
-        });
-
-        if let Some(step_id) = self.single_selected_step_id()
-            && let Some(step) = flow.steps.iter().find(|s| s.id == step_id)
-        {
-            let num = step.number.clone();
-            self.step_number_input.update(cx, |s, cx| {
-                if s.value().as_ref() != num {
-                    s.set_value(num, window, cx);
-                }
-            });
-        }
-
-        // Close contextual ribbon popovers when their selection target is no longer active.
-        let active_menu = self.toolbar_menu();
-        let menu_invalid = match active_menu {
-            ToolbarMenu::FontFamily | ToolbarMenu::FontSize => self.current_text_target().is_none(),
-            ToolbarMenu::ConnectorPorts => self.single_selected_line_id().is_none(),
-            ToolbarMenu::Closed | ToolbarMenu::Export => false,
-        };
-        if menu_invalid {
-            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        }
-
-        self.syncing_inputs = false;
-    }
-
-    /// Render the two-row top ribbon (Row 1 primary toolbar + Row 2 format & spacing bar).
-    pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .child(self.render_primary_toolbar_row(cx))
-            .child(self.render_format_ribbon_row(cx))
-    }
-
-    fn render_primary_toolbar_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_undo = self.history().can_undo();
-        let can_redo = self.history().can_redo();
-        let export_open = self.toolbar_menu() == ToolbarMenu::Export;
-        let palette_open = self.is_command_palette_open();
-        let split_pages_on = !page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE).is_empty();
-        let split_tooltip = if split_pages_on {
-            "Page Splitting: On (Click to Disable)"
-        } else {
-            "Page Splitting: Off (Click to Split Pages)"
-        };
-
-        h_flex()
-            .w_full()
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(SPACE_3))
-            .items_center()
-            .justify_between()
-            .bg(rgb(BACKGROUND))
-            .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_1))
-                    .child(
-                        div()
-                            .id("toolbar-app-icon")
-                            .h(px(TOOLBAR_BTN_SIZE))
-                            .pr(px(SPACE_1_5))
-                            .flex()
-                            .items_center()
-                            .tooltip(|window, cx| {
-                                Tooltip::new(concat!("Simpul v", env!("CARGO_PKG_VERSION")))
-                                    .build(window, cx)
-                            })
-                            .child(img(app_icon_image()).size(px(ICON_APP)).flex_shrink_0()),
-                    )
-                    .child(toolbar_divider())
-                    .child(toolbar_icon_btn(
-                        "tb-new",
-                        ICON_NEW,
-                        if cfg!(target_os = "macos") {
-                            "New Flowchart (Cmd+N)"
-                        } else {
-                            "New Flowchart (Ctrl+N)"
-                        },
-                        true,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_new(&NewFlow, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-open",
-                        ICON_OPEN,
-                        if cfg!(target_os = "macos") {
-                            "Open Flowchart (Cmd+O)"
-                        } else {
-                            "Open Flowchart (Ctrl+O)"
-                        },
-                        true,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_open(&OpenFlow, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-save",
-                        ICON_SAVE,
-                        if cfg!(target_os = "macos") {
-                            "Save (Cmd+S)"
-                        } else {
-                            "Save (Ctrl+S)"
-                        },
-                        true,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_save(&SaveFlow, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_divider())
-                    .child(toolbar_icon_btn(
-                        "tb-undo",
-                        ICON_UNDO,
-                        if cfg!(target_os = "macos") {
-                            "Undo (Cmd+Z)"
-                        } else {
-                            "Undo (Ctrl+Z)"
-                        },
-                        can_undo,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_undo(&Undo, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-redo",
-                        ICON_REDO,
-                        if cfg!(target_os = "macos") {
-                            "Redo (Cmd+Shift+Z)"
-                        } else {
-                            "Redo (Ctrl+Y)"
-                        },
-                        can_redo,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_redo(&Redo, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_divider())
-                    .child(toolbar_icon_btn(
-                        "tb-renumber",
-                        ICON_NUMBER,
-                        "Number Shapes",
-                        true,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_renumber(&RenumberSteps, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_divider())
-                    .child(toolbar_icon_btn(
-                        "tb-grid",
-                        ICON_GRID,
-                        "Toggle Alignment Guides",
-                        true,
-                        self.show_grid(),
-                        cx.listener(|this, _, _, cx| {
-                            this.update_chrome(|chrome| {
-                                chrome.show_grid = !chrome.show_grid;
-                            });
-                            cx.notify();
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-compact",
-                        ICON_COMPACT,
-                        "Compact Grid (Remove Empty Columns & Rows)",
-                        true,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_compact_grid(&CompactGrid, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-page-breaks",
-                        ICON_PAGE_BREAK,
-                        split_tooltip,
-                        true,
-                        split_pages_on,
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_page_splitting(window, cx);
-                        }),
-                    )),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_1_5))
-                    .child(toolbar_icon_btn(
-                        "tb-outline",
-                        ICON_OUTLINE,
-                        if cfg!(target_os = "macos") {
-                            "Toggle Outline Sidebar (Cmd+Shift+O)"
-                        } else {
-                            "Toggle Outline Sidebar (Ctrl+Shift+O)"
-                        },
-                        true,
-                        self.is_outline_open(),
-                        cx.listener(|this, _, window, cx| {
-                            this.action_toggle_outline(&ToggleOutline, window, cx);
-                        }),
-                    ))
-                    .child(toolbar_icon_btn(
-                        "tb-command-palette",
-                        ICON_SEARCH,
-                        if cfg!(target_os = "macos") {
-                            "Command Palette (Cmd+K)"
-                        } else {
-                            "Command Palette (Ctrl+K)"
-                        },
-                        true,
-                        palette_open,
-                        cx.listener(|this, _, window, cx| {
-                            this.action_toggle_command_palette(&OpenCommandPalette, window, cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .id("tb-export-menu")
-                            .h(px(TOOLBAR_BTN_SIZE))
-                            .px(px(SPACE_2_5))
-                            .rounded(px(RADIUS_SM))
-                            .bg(rgb(if export_open { PRIMARY_HOVER } else { PRIMARY }))
-                            .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_1_5))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Export to Visio, draw.io, PDF, SVG, or PNG")
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.update_chrome(|chrome| chrome.toolbar_menu.toggle_export());
-                                cx.notify();
-                            }))
-                            .child(svg_icon(ICON_EXPORT, ICON_SM, PRIMARY_FOREGROUND))
-                            .child(
-                                div()
-                                    .text_size(px(TYPE_CONTROL.size))
-                                    .line_height(px(TYPE_CONTROL.line_height))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(PRIMARY_FOREGROUND))
-                                    .child("Export"),
-                            )
-                            .child(svg_icon(ICON_CHEVRON_DOWN, ICON_SM, PRIMARY_FOREGROUND)),
-                    ),
-            )
-    }
-}
-
 pub(super) fn ribbon_chip_btn(
-    id: impl Into<ElementId>,
-    label: &'static str,
+    key: &'static str,
+    label: &str,
     active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(RIBBON_CTRL_H))
-        .px(px(SPACE_2))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(rgb(if active { ACCENT_BORDER } else { BORDER }))
-        .bg(rgb(if active { ACCENT } else { CARD }))
-        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(TYPE_RIBBON_ITEM.size))
-                .text_color(rgb(if active {
-                    ACCENT_FOREGROUND
-                } else {
-                    FOREGROUND
-                }))
-                .child(label),
-        )
+    tooltip: &str,
+    on_press: impl Fn(&mut FlowchartEditor, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .h(RIBBON_CTRL_H)
+        .px(SPACE_2)
+        .center()
+        .radius(RADIUS_SM)
+        .fill(rgb(if active { ACCENT } else { CARD }))
+        .border(1.0, rgb(if active { ACCENT_BORDER } else { BORDER }))
+        .hover(rgb(if active { ACCENT } else { HOVER }))
+        .cursor(Cursor::Pointer)
+        .help(tooltip)
+        .on_press(on_press)
+        .child(typeset_with(
+            TYPE_RIBBON_ITEM,
+            if active { WEIGHT_MEDIUM } else { WEIGHT_NORMAL },
+            if active {
+                ACCENT_FOREGROUND
+            } else {
+                FOREGROUND
+            },
+            label,
+        ))
 }
 
 fn toolbar_icon_btn(
-    id: &'static str,
-    icon_data: &'static str,
-    tooltip: &'static str,
+    key: &'static str,
+    icon_svg: &'static str,
+    tooltip: &str,
     enabled: bool,
     active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
+    on_press: impl Fn(&mut FlowchartEditor, &mut Tx) + 'static,
+) -> El {
     let fg = if !enabled {
         DISABLED_FOREGROUND
     } else if active {
@@ -559,25 +171,273 @@ fn toolbar_icon_btn(
     } else {
         FOREGROUND
     };
-    let mut base = div()
-        .id(id)
-        .w(px(TOOLBAR_BTN_SIZE))
-        .h(px(TOOLBAR_BTN_SIZE))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(rgb(if active { ACCENT_BORDER } else { BACKGROUND }))
-        .bg(rgb(if active { ACCENT } else { BACKGROUND }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-        .child(svg_icon(icon_data, ICON_MD, fg));
-
+    let bg = if active { ACCENT } else { BACKGROUND };
+    let border_col = if active { ACCENT_BORDER } else { BACKGROUND };
+    let mut btn = el()
+        .key(key)
+        .size(TOOLBAR_BTN_SIZE, TOOLBAR_BTN_SIZE)
+        .center()
+        .radius(RADIUS_SM)
+        .fill(rgb(bg))
+        .border(1.0, rgb(border_col))
+        .help(tooltip)
+        .child(svg_icon(icon_svg, ICON_MD, fg));
     if enabled {
-        base = base
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-            .on_click(on_click);
+        btn = btn
+            .hover(rgb(if active { ACCENT } else { HOVER }))
+            .cursor(Cursor::Pointer)
+            .on_press(on_press);
     }
-    base
+    btn
+}
+
+impl FlowchartEditor {
+    pub(super) fn current_text_target(&self) -> Option<TextFormatTarget> {
+        if !self.selection.is_empty() {
+            Some(TextFormatTarget::Items(self.selection.clone()))
+        } else if let Some(ref lane_id) = self.selected_lane {
+            Some(TextFormatTarget::Lane(lane_id.clone()))
+        } else {
+            self.selected_header().map(|hdr| match hdr {
+                HeaderSelection::Title => TextFormatTarget::HeaderTitle,
+                HeaderSelection::Code => TextFormatTarget::HeaderCode,
+            })
+        }
+    }
+
+    pub(super) fn apply_text_patch(
+        &mut self,
+        target: &TextFormatTarget,
+        patch: TextStylePatch,
+        tx: Option<&mut Tx>,
+    ) {
+        match target {
+            TextFormatTarget::Items(ids) => {
+                let ids = ids.clone();
+                self.apply_edit_and_sync(|f| apply_text_style_to_items(f, &ids, &patch), tx);
+            }
+            TextFormatTarget::Lane(lane_id) => {
+                let lid = lane_id.clone();
+                self.apply_edit_and_sync(|f| apply_text_style_to_lane(f, &lid, &patch), tx);
+            }
+            TextFormatTarget::HeaderTitle => {
+                self.apply_edit_and_sync(|f| apply_text_style_to_title(f, &patch), tx);
+            }
+            TextFormatTarget::HeaderCode => {
+                self.apply_edit_and_sync(|f| apply_text_style_to_code(f, &patch), tx);
+            }
+        }
+    }
+
+    /// Render the two-row top ribbon (Row 1 primary toolbar + Row 2 format/spacing ribbon).
+    pub(in crate::editor) fn render_top_ribbon(&self) -> El {
+        col()
+            .key("top-ribbon")
+            .w_full()
+            .child(self.render_primary_toolbar())
+            .child(self.render_format_bar())
+    }
+
+    fn render_primary_toolbar(&self) -> El {
+        let can_undo = self.history().can_undo();
+        let can_redo = self.history().can_redo();
+        let show_grid = self.show_grid();
+        let page_splitting = self.flow().page_breaks.is_some();
+        let break_count = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE).len();
+        let outline_open = self.is_outline_open();
+        let export_open = self.toolbar_menu() == ToolbarMenu::Export;
+        let version_tip = format!("Simpul v{}", env!("CARGO_PKG_VERSION"));
+        let app_px = app_icon_pixels();
+
+        let page_split_tip = if page_splitting {
+            if break_count > 0 {
+                format!("Turn Off Page Splitting ({break_count} breaks)")
+            } else {
+                "Turn Off Page Splitting".to_owned()
+            }
+        } else {
+            "Enable Multi-Page Print Splitting".to_owned()
+        };
+
+        let left_group = row()
+            .items_center()
+            .gap(SPACE_1)
+            .child(
+                el().key("tb-app-icon")
+                    .size(ICON_APP, ICON_APP)
+                    .mr(SPACE_1_5)
+                    .help(version_tip)
+                    .pixels_fit(&app_px, SurfaceFit::Fit),
+            )
+            .child(toolbar_icon_btn(
+                "tb-new",
+                ICON_NEW,
+                "New Flowchart (Ctrl+N)",
+                true,
+                false,
+                Self::action_new,
+            ))
+            .child(toolbar_icon_btn(
+                "tb-open",
+                ICON_OPEN,
+                "Open Flowchart (Ctrl+O)",
+                true,
+                false,
+                Self::action_open,
+            ))
+            .child(toolbar_icon_btn(
+                "tb-save",
+                ICON_SAVE,
+                "Save Flowchart (Ctrl+S)",
+                true,
+                false,
+                Self::action_save,
+            ))
+            .child(toolbar_divider())
+            .child(toolbar_icon_btn(
+                "tb-undo",
+                ICON_UNDO,
+                "Undo (Ctrl+Z)",
+                can_undo,
+                false,
+                Self::action_undo,
+            ))
+            .child(toolbar_icon_btn(
+                "tb-redo",
+                ICON_REDO,
+                "Redo (Ctrl+Y)",
+                can_redo,
+                false,
+                Self::action_redo,
+            ))
+            .child(toolbar_divider())
+            .child(toolbar_icon_btn(
+                "tb-renumber",
+                ICON_NUMBER,
+                "Number Shapes in Flow Order",
+                true,
+                false,
+                Self::action_renumber,
+            ))
+            .child(toolbar_icon_btn(
+                "tb-grid",
+                ICON_GRID,
+                "Toggle Alignment Guides",
+                true,
+                show_grid,
+                |s, _| s.update_chrome(|c| c.show_grid = !c.show_grid),
+            ))
+            .child(toolbar_icon_btn(
+                "tb-compact",
+                ICON_COMPACT,
+                "Compact Empty Grid Columns & Rows",
+                true,
+                false,
+                Self::action_compact_grid,
+            ))
+            .child(toolbar_icon_btn(
+                "tb-page-split",
+                ICON_PAGE_BREAK,
+                &page_split_tip,
+                true,
+                page_splitting,
+                Self::toggle_page_splitting,
+            ));
+
+        let outline_btn = row()
+            .key("tb-outline")
+            .h(TOOLBAR_BTN_SIZE)
+            .px(SPACE_2)
+            .gap(SPACE_1_5)
+            .items_center()
+            .radius(RADIUS_SM)
+            .fill(rgb(if outline_open { ACCENT } else { CARD }))
+            .border(1.0, rgb(if outline_open { ACCENT_BORDER } else { BORDER }))
+            .hover(rgb(if outline_open { ACCENT } else { HOVER }))
+            .cursor(Cursor::Pointer)
+            .help("Toggle Outline Sidebar (Ctrl+Shift+O)")
+            .on_press(|s: &mut FlowchartEditor| s.toggle_outline_sidebar())
+            .child(svg_icon(
+                ICON_OUTLINE,
+                ICON_SM,
+                if outline_open {
+                    ACCENT_FOREGROUND
+                } else {
+                    FOREGROUND
+                },
+            ))
+            .child(typeset_with(
+                TYPE_RIBBON_ITEM,
+                WEIGHT_MEDIUM,
+                if outline_open {
+                    ACCENT_FOREGROUND
+                } else {
+                    FOREGROUND
+                },
+                "Outline",
+            ));
+
+        let cmd_btn = row()
+            .key("tb-palette")
+            .h(TOOLBAR_BTN_SIZE)
+            .px(SPACE_2)
+            .gap(SPACE_1_5)
+            .items_center()
+            .radius(RADIUS_SM)
+            .fill(rgb(CARD))
+            .border(1.0, rgb(BORDER))
+            .hover(rgb(HOVER))
+            .cursor(Cursor::Pointer)
+            .help("Command Palette (Ctrl+K)")
+            .on_press(|s: &mut FlowchartEditor, tx: &mut Tx| s.toggle_command_palette(tx))
+            .child(svg_icon(ICON_SEARCH, ICON_SM, FOREGROUND))
+            .child(typeset_with(
+                TYPE_RIBBON_ITEM,
+                WEIGHT_NORMAL,
+                FOREGROUND,
+                "Commands",
+            ));
+
+        let export_btn = row()
+            .key("tb-export")
+            .h(TOOLBAR_BTN_SIZE)
+            .px(SPACE_2_5)
+            .gap(SPACE_1_5)
+            .items_center()
+            .radius(RADIUS_SM)
+            .fill(rgb(if export_open { PRIMARY_HOVER } else { PRIMARY }))
+            .hover(rgb(PRIMARY_HOVER))
+            .cursor(Cursor::Pointer)
+            .help("Export Visio, draw.io, PDF, SVG, or PNG")
+            .on_press(|s: &mut FlowchartEditor| {
+                s.update_chrome(|c| c.toolbar_menu.toggle_export());
+            })
+            .child(svg_icon(ICON_EXPORT, ICON_SM, PRIMARY_FOREGROUND))
+            .child(typeset_with(
+                TYPE_CONTROL,
+                WEIGHT_MEDIUM,
+                PRIMARY_FOREGROUND,
+                "Export",
+            ))
+            .child(svg_icon(ICON_CHEVRON_DOWN, 11.0, PRIMARY_FOREGROUND));
+
+        row()
+            .key("primary-toolbar")
+            .w_full()
+            .h(TOOLBAR_HEIGHT)
+            .px(SPACE_3)
+            .items_center()
+            .justify_between()
+            .fill(rgb(BACKGROUND))
+            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(BORDER_SUBTLE))
+            .child(left_group)
+            .child(
+                row()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .child(outline_btn)
+                    .child(cmd_btn)
+                    .child(export_btn),
+            )
+    }
 }

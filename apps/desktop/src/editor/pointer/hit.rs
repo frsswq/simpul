@@ -1,13 +1,10 @@
-//! Canvas hit classification and mouse cursor indicator for the strict grid editor.
-//!
-//! One classifier ([`FlowchartEditor::hit_canvas`]) decides what a press at a screen point
-//! does, so the cursor shown on hover always matches the action a click starts.
+//! Canvas hit classification and Rune mouse cursor indicator for the strict grid editor.
 
 use flow_core::{
-    CELL_HEIGHT, ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, End, Side, StepKind,
-    document_box_rect, document_stack_back_rect, page_break_columns,
+    CELL_HEIGHT, ComputedLayout, DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, End, Point, Side,
+    StepKind, document_box_rect, document_stack_back_rect, page_break_columns,
 };
-use gpui::{CursorStyle, Pixels, Point as GpuiPoint};
+use rune::Cursor;
 use simpul_kernel::Slot;
 
 use super::super::FlowchartEditor;
@@ -22,11 +19,10 @@ use crate::paint::minimap_bounds;
 /// Slot for the cursor of the canvas target under the pointer while no drag is active.
 pub(in crate::editor) static HOVER_CURSOR_SLOT: Slot<HoverCursor> = Slot::new();
 
-/// Derived cursor for the last idle pointer position over the canvas.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::editor) struct HoverCursor(pub CursorStyle);
+pub(in crate::editor) struct HoverCursor(pub Cursor);
 
-/// Topmost interactive canvas target at a point, in mouse-down priority order.
+/// Topmost interactive canvas target at a canvas-local point, in mouse-down priority order.
 #[derive(Debug, Clone)]
 pub(in crate::editor) enum CanvasHit {
     Minimap,
@@ -81,41 +77,38 @@ pub(in crate::editor) enum CanvasHit {
 }
 
 impl CanvasHit {
-    /// Cursor that tells the user what a press on this target does.
-    pub(super) fn cursor(&self, connecting_keyboard: bool) -> CursorStyle {
+    pub(super) fn cursor(&self, connecting_keyboard: bool) -> Cursor {
         if connecting_keyboard {
             return match self {
-                Self::Step(_) | Self::StepDocument(_) => CursorStyle::Crosshair,
-                _ => CursorStyle::Arrow,
+                Self::Step(_) | Self::StepDocument(_) => Cursor::Crosshair,
+                _ => Cursor::Default,
             };
         }
         match self {
-            Self::Minimap | Self::Empty => CursorStyle::Arrow,
+            Self::Minimap | Self::Empty => Cursor::Default,
             Self::AutoConnectMenuItem { .. }
             | Self::AutoConnectArrow { .. }
             | Self::Line(_)
             | Self::StepDocument(_)
-            | Self::HeaderLogo => CursorStyle::PointingHand,
-            Self::HeaderTitle | Self::HeaderCode => CursorStyle::IBeam,
-            Self::PageBreak(_) | Self::HorizontalGap(_) => CursorStyle::ResizeLeftRight,
-            Self::RowGap { .. } | Self::StepSpanHandle { .. } => CursorStyle::ResizeUpDown,
+            | Self::HeaderLogo => Cursor::Pointer,
+            Self::HeaderTitle | Self::HeaderCode => Cursor::Text,
+            Self::PageBreak(_) | Self::HorizontalGap(_) => Cursor::ResizeEw,
+            Self::RowGap { .. } | Self::StepSpanHandle { .. } => Cursor::ResizeNs,
             Self::LineSegmentHandle { horizontal, .. } => {
                 if *horizontal {
-                    CursorStyle::ResizeUpDown
+                    Cursor::ResizeNs
                 } else {
-                    CursorStyle::ResizeLeftRight
+                    Cursor::ResizeEw
                 }
             }
-            Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => CursorStyle::Crosshair,
-            Self::Step(_) | Self::LaneHeader { .. } | Self::LineLabel(_) => CursorStyle::OpenHand,
+            Self::LineEndpoint { .. } | Self::ConnectionPoint { .. } => Cursor::Crosshair,
+            Self::Step(_) | Self::LaneHeader { .. } | Self::LineLabel(_) => Cursor::Grab,
         }
     }
 }
 
-/// Window-wide cursor for an active pointer interaction, kept even outside the canvas.
-///
-/// Returns `None` when no drag is active, so the hover cursor and child widgets decide.
-pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
+/// Window-wide cursor for an active pointer interaction.
+pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<Cursor> {
     match mode {
         EditorMode::Idle
         | EditorMode::InlineEditing { .. }
@@ -124,38 +117,38 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
         | EditorMode::MovingSteps { .. }
         | EditorMode::ReorderingLane { .. }
         | EditorMode::DraggingLineLabel { .. }
-        | EditorMode::DraggingMinimap => Some(CursorStyle::ClosedHand),
+        | EditorMode::DraggingMinimap => Some(Cursor::Grabbing),
         EditorMode::ConnectingLine { .. } | EditorMode::ReconnectingLine { .. } => {
-            Some(CursorStyle::Crosshair)
+            Some(Cursor::Crosshair)
         }
-        EditorMode::MarqueeSelect { .. } => Some(CursorStyle::Arrow),
+        EditorMode::MarqueeSelect { .. } => Some(Cursor::Default),
         EditorMode::DraggingPageBreak { .. }
         | EditorMode::DraggingZoomSlider { .. }
         | EditorMode::ResizingOutlineSidebar { .. }
-        | EditorMode::ResizingColumnGap { .. } => Some(CursorStyle::ResizeLeftRight),
+        | EditorMode::ResizingColumnGap { .. } => Some(Cursor::ResizeEw),
         EditorMode::DraggingSheetTab {
             moved,
             insert_index,
             ..
         } => match (moved, insert_index) {
             (false, _) => None,
-            (true, Some(_)) => Some(CursorStyle::ClosedHand),
-            (true, None) => Some(CursorStyle::OperationNotAllowed),
+            (true, Some(_)) => Some(Cursor::Grabbing),
+            (true, None) => Some(Cursor::NotAllowed),
         },
         EditorMode::DraggingOutlineRow {
             moved, target_step, ..
         } => match (moved, target_step) {
             (false, _) => None,
-            (true, Some(_)) => Some(CursorStyle::ClosedHand),
-            (true, None) => Some(CursorStyle::OperationNotAllowed),
+            (true, Some(_)) => Some(Cursor::Grabbing),
+            (true, None) => Some(Cursor::NotAllowed),
         },
         EditorMode::ResizingRowGap { .. } | EditorMode::ResizingStepSpan { .. } => {
-            Some(CursorStyle::ResizeUpDown)
+            Some(Cursor::ResizeNs)
         }
         EditorMode::DraggingLineSegment { horizontal, .. } => Some(if *horizontal {
-            CursorStyle::ResizeUpDown
+            Cursor::ResizeNs
         } else {
-            CursorStyle::ResizeLeftRight
+            Cursor::ResizeEw
         }),
         EditorMode::DraggingPaletteShape {
             cursor_world,
@@ -168,8 +161,8 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             ..
         } => match (dragged, cursor_world) {
             (false, _) => None,
-            (true, Some(_)) => Some(CursorStyle::DragCopy),
-            (true, None) => Some(CursorStyle::OperationNotAllowed),
+            (true, Some(_)) => Some(Cursor::Copy),
+            (true, None) => Some(Cursor::NotAllowed),
         },
         EditorMode::DraggingPaletteDocument {
             target_step,
@@ -177,26 +170,37 @@ pub(in crate::editor) fn mode_cursor(mode: &EditorMode) -> Option<CursorStyle> {
             ..
         } => match (dragged, target_step) {
             (false, _) => None,
-            (true, Some(_)) => Some(CursorStyle::DragCopy),
-            (true, None) => Some(CursorStyle::OperationNotAllowed),
+            (true, Some(_)) => Some(Cursor::Copy),
+            (true, None) => Some(Cursor::NotAllowed),
         },
     }
 }
 
 impl FlowchartEditor {
-    /// Classify the topmost interactive canvas target under `screen`.
-    pub(in crate::editor) fn hit_canvas(&self, screen: GpuiPoint<Pixels>) -> CanvasHit {
-        if self.show_minimap() && minimap_bounds(self.canvas_bounds).contains(&screen) {
+    /// True if canvas-local `(lx, ly)` lies inside the overview minimap box.
+    pub(super) fn point_in_minimap(&self, local: Point) -> bool {
+        if !self.show_minimap() {
+            return false;
+        }
+        let m = minimap_bounds(self.canvas_rect[2], self.canvas_rect[3]);
+        local.x >= f64::from(m.x)
+            && local.x <= f64::from(m.x + m.w)
+            && local.y >= f64::from(m.y)
+            && local.y <= f64::from(m.y + m.h)
+    }
+
+    /// Classify the topmost interactive canvas target under canvas-local `local`.
+    pub(in crate::editor) fn hit_canvas(&self, local: Point) -> CanvasHit {
+        if self.point_in_minimap(local) {
             return CanvasHit::Minimap;
         }
 
-        let world_pt = self.screen_to_world(screen);
+        let world_pt = self.camera.local_to_world(local);
         let flow = self.flow();
         let cached = self.cached_full_layout();
         let layout = &*cached.layout;
         let zoom = self.camera.zoom;
 
-        // In keyboard connect mode (`C`), only target steps matter.
         if matches!(self.mode, EditorMode::ConnectingFromStep { .. }) {
             if let Some(line_id) = hit_line_label(flow, layout, world_pt, zoom) {
                 return CanvasHit::LineLabel(line_id);
@@ -207,7 +211,7 @@ impl FlowchartEditor {
             return CanvasHit::Empty;
         }
 
-        // 1. AutoConnect mini menu and available-side arrows of the hovered step.
+        // 1. AutoConnect mini menu and available-side arrows.
         if let Some(hovered_id) = self.hover.step_id()
             && let Some(step_rect) = layout.step_rect(hovered_id)
         {
@@ -238,7 +242,7 @@ impl FlowchartEditor {
             }
         }
 
-        // 3. Endpoint & segment handles of the single selected line (reconnect or drag bends).
+        // 2. Selected line endpoint & segment handles.
         if let Some(line_id) = self.single_selected_line_id()
             && let Some((line_idx, line)) =
                 flow.lines.iter().enumerate().find(|(_, l)| l.id == line_id)
@@ -265,7 +269,7 @@ impl FlowchartEditor {
             }
         }
 
-        // 3b. Top/bottom vertical row-span resize handles on a single selected non-terminal step.
+        // 3. Step span resize corner handles.
         if total_layout_rows(layout) >= 2
             && self.selection.len() == 1
             && let Some(sel_id) = self.selection.iter().next()
@@ -280,7 +284,7 @@ impl FlowchartEditor {
             };
         }
 
-        // 4. Visible connection points (and multi-row edges) start a new connector.
+        // 4. Connection points.
         for step in flow.steps.iter().rev() {
             let show_ports =
                 self.selection.contains(&step.id) || self.hover.step_id() == Some(step.id.as_str());
@@ -296,7 +300,7 @@ impl FlowchartEditor {
             }
         }
 
-        // 4-6. Attached document callouts, shapes, connectors, and swimlane headers.
+        // 5. Document callouts, line labels, shapes, lines, lane headers, header fields.
         for step in flow.steps.iter().rev() {
             if step.kind.allows_document()
                 && step.document.is_some()
@@ -331,6 +335,8 @@ impl FlowchartEditor {
         if layout.frame.title.contains(world_pt) {
             return CanvasHit::HeaderTitle;
         }
+
+        // 6. Page breaks and spacing corridors.
         if self.page_view_mode() == PageViewMode::All
             && let Some(first_lane) = layout.lanes.first()
             && let Some(last_lane) = layout.lanes.last()
@@ -359,12 +365,10 @@ impl FlowchartEditor {
                 }
             }
 
-            // Direct drag-to-resize gap handles in empty swimlane body corridors & outer margins.
             let body_left = first_lane.header.right();
             let body_right = first_lane.rect.right();
             let border_tol = (6.0 / zoom).clamp(4.0, 10.0);
             if world_pt.x >= body_left && world_pt.x <= body_right + border_tol {
-                // Right frame border handle (drag anywhere along the right edge of the lanes).
                 if world_pt.y >= top_y
                     && world_pt.y <= bot_y
                     && (world_pt.x - body_right).abs() <= border_tol
@@ -400,7 +404,6 @@ impl FlowchartEditor {
                     }
                 }
                 if world_pt.y >= top_y && world_pt.y <= bot_y {
-                    // Leftmost margin corridor (between swimlane header and column 0; works with 1+ cols).
                     if let Some(first_col) = layout.columns.first() {
                         let left_w = first_col.x - body_left;
                         let inset_r = (left_w - 8.0).clamp(2.0, 6.0);
@@ -412,7 +415,6 @@ impl FlowchartEditor {
                             return CanvasHit::HorizontalGap(HorizontalGap::LeftMargin);
                         }
                     }
-                    // Interior column gap corridors (between column c and column c + 1).
                     for c in 0..layout.columns.len().saturating_sub(1) {
                         let gap_left = layout.columns[c].right() + 6.0;
                         let gap_right = layout.columns[c + 1].x - 6.0;
@@ -421,7 +423,6 @@ impl FlowchartEditor {
                             return CanvasHit::HorizontalGap(HorizontalGap::Column(c as u16));
                         }
                     }
-                    // Rightmost margin corridor (between content right edge and right frame border).
                     let margin_r = flow.spacing.margin_right();
                     let band_left = body_right - margin_r;
                     let inset_l = (margin_r - 8.0).clamp(0.0, 6.0);
@@ -435,15 +436,11 @@ impl FlowchartEditor {
         CanvasHit::Empty
     }
 
-    /// Recompute the hover cursor (and hovered spacing corridor) for `screen` and redraw on change.
-    pub(super) fn refresh_hover_cursor(
-        &mut self,
-        screen: GpuiPoint<Pixels>,
-        cx: &mut gpui::Context<Self>,
-    ) {
+    /// Recompute hover cursor, hovered port, and hovered spacing corridor for canvas-local `local`.
+    pub(super) fn refresh_hover_cursor(&mut self, local: Point) {
         let connecting_kb = matches!(self.mode, EditorMode::ConnectingFromStep { .. });
-        let pointer_world = self.screen_to_world(screen);
-        let hit = self.hit_canvas(screen);
+        let pointer_world = self.camera.local_to_world(local);
+        let hit = self.hit_canvas(local);
         let next = HoverCursor(hit.cursor(connecting_kb));
         let next_logo_hover = matches!(hit, CanvasHit::HeaderLogo);
         let next_port = match &hit {
@@ -471,34 +468,22 @@ impl FlowchartEditor {
             }),
             _ => None,
         };
-        let cursor_changed = self.slots.update(&HOVER_CURSOR_SLOT, |current| {
-            let changed = *current != next;
-            *current = next;
-            changed
-        });
-        let chrome_changed = self.update_chrome(|chrome| {
-            let changed = chrome.hovered_gap != next_gap
-                || chrome.hovered_logo != next_logo_hover
-                || chrome.hovered_port != next_port;
+        self.slots.insert(&HOVER_CURSOR_SLOT, next);
+        self.update_chrome(|chrome| {
             chrome.hovered_gap = next_gap;
             chrome.hovered_logo = next_logo_hover;
             chrome.hovered_port = next_port;
             chrome.pointer_world = Some(pointer_world);
-            changed
         });
-        if cursor_changed || chrome_changed {
-            cx.notify();
-        }
     }
 
-    /// Cursor for the canvas viewport element while no drag is active.
-    pub(in crate::editor) fn hover_cursor(&self) -> CursorStyle {
+    pub(in crate::editor) fn hover_cursor(&self) -> Cursor {
         if self.space_pan_held {
-            return CursorStyle::OpenHand;
+            return Cursor::Grab;
         }
         self.slots
             .get(&HOVER_CURSOR_SLOT)
-            .map_or(CursorStyle::Arrow, |cursor| cursor.0)
+            .map_or(Cursor::Default, |cursor| cursor.0)
     }
 }
 

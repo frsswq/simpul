@@ -559,7 +559,7 @@ fn prop_paint_atlas_and_logo_cache() -> Result<(), String> {
             44.0,
             f64::from(h),
         );
-        keys.insert(spec.cache_key.to_string());
+        keys.insert(spec.cache_key.clone());
     }
     check(
         keys.len() <= 12,

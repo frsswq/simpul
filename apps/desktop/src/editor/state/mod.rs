@@ -30,8 +30,8 @@ pub(super) use self::outline_machine::{
 };
 pub(super) use self::ui_layout::{
     ContextMenuVertical, SHEET_TAB_DRAG_THRESHOLD_PX, compute_context_menu_placement,
-    compute_inline_editor_dimensions, compute_inline_editor_font_size, sheet_tab_drop_target_index,
-    sheet_tab_edge_scroll_delta, sheet_tab_insert_index_at, should_show_sheet_tab_tooltips,
+    compute_inline_editor_font_size, sheet_tab_drop_target_index, sheet_tab_edge_scroll_delta,
+    sheet_tab_insert_index_at, should_show_sheet_tab_tooltips,
 };
 pub use self::verify::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::canvas_geom::GridDropTarget;
@@ -189,6 +189,7 @@ pub(super) enum EditorMode {
         initial_width: f32,
     },
     /// Dragging a row vertically in the right outline sidebar to swap with another step.
+    #[allow(dead_code)]
     DraggingOutlineRow {
         step_id: String,
         start_screen_y: f64,

@@ -1,5 +1,5 @@
-//! Floating anchored popovers for the top ribbon: Export, Font Family & Size
-//! pickers, and Connector Port Sides.
+//! Floating anchored popovers for the top ribbon: Export, Font Family & Size pickers,
+//! and Connector Port Sides.
 
 use std::sync::OnceLock;
 
@@ -7,45 +7,29 @@ use flow_core::{
     FONT_PRESETS, FONT_SIZE_PRESETS, Side, TextStylePatch, has_manual_routing, reset_line_routing,
     set_line_anchors, set_line_sides,
 };
-use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, rgb,
-};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{Sizable as _, h_flex, v_flex};
-use simpul_kernel::Slot;
+use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text_input};
 
-use super::{BOLD_BTN_W, FONT_TRIGGER_W, SIZE_BOX_W, SPACING_BOX_W, ribbon_chip_btn};
+use super::{BOLD_BTN_W, FONT_TRIGGER_W, SIZE_BOX_W, ribbon_chip_btn, summarize_text_format};
+use crate::editor::FlowchartEditor;
 use crate::editor::icons::{
     ICON_CHECK, ICON_DRAWIO, ICON_EXPORT, ICON_IMAGE, ICON_PDF, ICON_ROTATE_CCW, ICON_SEARCH,
     svg_icon,
 };
 use crate::editor::state::ToolbarMenu;
-use crate::editor::{ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, FlowchartEditor};
 use crate::theme::{
     ACCENT, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, FOREGROUND, FORMAT_BAR_HEIGHT, HOVER,
     ICON_MD, ICON_SM, MUTED_FOREGROUND, RADIUS_MD, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, SPACE_3,
-    TOOLBAR_HEIGHT, TYPE_CONTROL, TYPE_LABEL, field_label, font_features_tabular, shadow_popover,
+    TOOLBAR_HEIGHT, TYPE_CONTROL, TYPE_LABEL, TYPE_NUMERIC, WEIGHT_MEDIUM, WEIGHT_NORMAL,
+    field_label, rgb, shadow_popover, typeset_with,
 };
 
 const RIBBON_POPOVER_TOP: f32 = TOOLBAR_HEIGHT + FORMAT_BAR_HEIGHT + 2.0;
 
-/// Process-wide cache of deduplicated, alphabetically sorted installed system font family names.
-static INSTALLED_FONTS: OnceLock<Vec<SharedString>> = OnceLock::new();
-
-/// Per-window decoupled font picker search state stored in `FlowchartEditor::slots`.
-static FONT_PICKER_SLOT: Slot<FontPickerState> = Slot::new();
-
-struct FontPickerState {
-    search_input: Entity<InputState>,
-    query: String,
-    _subscription: Subscription,
-}
+static INSTALLED_FONTS: OnceLock<Vec<String>> = OnceLock::new();
 
 /// Filter internal dot-prefixed macOS system names, deduplicate case-insensitively, and sort
 /// alphabetically (falling back to `FONT_PRESETS` if no system fonts are reported).
-pub(in crate::editor) fn normalize_installed_fonts(raw: Vec<String>) -> Vec<SharedString> {
+pub(in crate::editor) fn normalize_installed_fonts(raw: Vec<String>) -> Vec<String> {
     let mut cleaned: Vec<String> = raw
         .into_iter()
         .map(|name| {
@@ -66,16 +50,39 @@ pub(in crate::editor) fn normalize_installed_fonts(raw: Vec<String>) -> Vec<Shar
             .then_with(|| a.cmp(b))
     });
     cleaned.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    cleaned.into_iter().map(SharedString::from).collect()
+    cleaned
 }
 
-fn cached_installed_fonts(cx: &Context<FlowchartEditor>) -> &'static [SharedString] {
+fn cached_installed_fonts() -> &'static [String] {
     INSTALLED_FONTS
-        .get_or_init(|| normalize_installed_fonts(cx.text_system().all_font_names()))
+        .get_or_init(|| {
+            let mut list: Vec<String> = FONT_PRESETS.iter().map(|&s| s.to_owned()).collect();
+            for extra in [
+                "Inter",
+                "Arial",
+                "Arial Narrow",
+                "Calibri",
+                "Cambria",
+                "Consolas",
+                "Courier New",
+                "Georgia",
+                "Helvetica",
+                "Helvetica Neue",
+                "Liberation Sans",
+                "Liberation Serif",
+                "Noto Sans",
+                "Segoe UI",
+                "Times New Roman",
+                "Verdana",
+            ] {
+                list.push(extra.to_owned());
+            }
+            normalize_installed_fonts(list)
+        })
         .as_slice()
 }
 
-fn filter_fonts<'a>(fonts: &'a [SharedString], query: &str) -> Vec<&'a SharedString> {
+fn filter_fonts<'a>(fonts: &'a [String], query: &str) -> Vec<&'a String> {
     let needle = query.trim().to_ascii_lowercase();
     if needle.is_empty() {
         return fonts.iter().collect();
@@ -87,617 +94,412 @@ fn filter_fonts<'a>(fonts: &'a [SharedString], query: &str) -> Vec<&'a SharedStr
 }
 
 impl FlowchartEditor {
-    /// Initialize per-window font picker search input and state slot without growing `FlowchartEditor`.
-    pub(in crate::editor) fn init_font_picker(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts..."));
-        let sub = cx.subscribe_in(
-            &search_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if this.toolbar_menu() != ToolbarMenu::FontFamily {
-                    return;
-                }
-                match event {
-                    InputEvent::Change => {
-                        let next_query = state.read(cx).value().to_string();
-                        if let Some(picker) = this.slots.get_mut(&FONT_PICKER_SLOT) {
-                            picker.query = next_query;
-                        }
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        if let Some(target) = this.current_text_target() {
-                            let query = this
-                                .slots
-                                .get(&FONT_PICKER_SLOT)
-                                .map_or_else(String::new, |p| p.query.clone());
-                            let fonts = cached_installed_fonts(cx);
-                            if let Some(first) = filter_fonts(fonts, &query).first() {
-                                let chosen = first.to_string();
-                                this.close_ribbon_menu(window, cx);
-                                this.apply_text_patch(
-                                    &target,
-                                    TextStylePatch::Font(Some(chosen)),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            },
-        );
-        self.slots.insert(
-            &FONT_PICKER_SLOT,
-            FontPickerState {
-                search_input,
-                query: String::new(),
-                _subscription: sub,
-            },
-        );
-    }
-
-    pub(in crate::editor) fn toggle_font_family_menu(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::editor) fn toggle_font_family_menu(&mut self) {
         let opening = self.toolbar_menu() != ToolbarMenu::FontFamily;
+        self.update_chrome(|c| c.toolbar_menu.toggle(ToolbarMenu::FontFamily));
         if opening {
-            let _ = cached_installed_fonts(cx);
-            self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::FontFamily);
-            let input = self.slots.get_mut(&FONT_PICKER_SLOT).map(|picker| {
-                picker.query.clear();
-                picker.search_input.clone()
-            });
-            if let Some(search_input) = input {
-                search_input.update(cx, |state, cx| {
-                    state.set_value("", window, cx);
-                    state.focus(window, cx);
-                });
-            }
-            cx.notify();
-        } else {
-            self.close_ribbon_menu(window, cx);
+            self.font_search_input.text.clear();
+            self.font_search_input.set_caret(0);
         }
     }
 
-    pub(super) fn close_ribbon_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-        if let Some(picker) = self.slots.get_mut(&FONT_PICKER_SLOT) {
-            picker.query.clear();
+    pub(super) fn toggle_font_family_menu_focus(&mut self, tx: &mut Tx) {
+        self.toggle_font_family_menu();
+        if self.toolbar_menu() == ToolbarMenu::FontFamily {
+            tx.focus("font-picker-search", false);
         }
-        self.focus_handle.focus(window, cx);
-        cx.notify();
     }
 
-    /// Render whichever floating top-ribbon dropdown popover is currently open.
-    pub(in crate::editor) fn render_ribbon_menus(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let menu = match self.toolbar_menu() {
+    /// Render whichever ribbon popover is currently open (Export, Font Family, Font Size, or Ports).
+    pub(in crate::editor) fn render_ribbon_popover(&self) -> Option<El> {
+        let menu = self.toolbar_menu();
+        if menu == ToolbarMenu::Closed {
+            return None;
+        }
+        let panel = match menu {
             ToolbarMenu::Closed => return None,
-            ToolbarMenu::Export => Self::build_export_popover(cx),
-            ToolbarMenu::FontFamily => self.build_font_family_popover(cx)?,
-            ToolbarMenu::FontSize => self.build_font_size_popover(cx)?,
-            ToolbarMenu::ConnectorPorts => self.build_connector_ports_popover(cx)?,
+            ToolbarMenu::Export => self.render_export_popover(),
+            ToolbarMenu::FontFamily => self.render_font_family_popover()?,
+            ToolbarMenu::FontSize => self.render_font_size_popover()?,
+            ToolbarMenu::ConnectorPorts => self.render_ports_popover()?,
         };
-
         Some(
-            div()
-                .id("ribbon-menu-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.close_ribbon_menu(window, cx);
-                    }),
-                )
-                .child(menu)
-                .into_any_element(),
+            el().key("ribbon-popover-backdrop")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .hit()
+                .on_background_press(|s: &mut FlowchartEditor| {
+                    s.update_chrome(|c| c.toolbar_menu = ToolbarMenu::Closed);
+                })
+                .child(panel),
         )
     }
 
-    fn build_export_popover(cx: &mut Context<Self>) -> AnyElement {
-        popover_shell("export-menu-popover", 210.0)
-            .top(px(TOOLBAR_HEIGHT + 2.0))
-            .right(px(SPACE_3))
-            .child(export_menu_item(
+    fn render_export_popover(&self) -> El {
+        let item = |key: &'static str,
+                    icon: &'static str,
+                    title: &'static str,
+                    subtitle: &'static str,
+                    action: fn(&mut FlowchartEditor, &mut Tx)| {
+            row()
+                .key(key)
+                .w_full()
+                .px(SPACE_2)
+                .py(6.0)
+                .gap(SPACE_2)
+                .items_center()
+                .radius(RADIUS_SM)
+                .hover(rgb(HOVER))
+                .cursor(Cursor::Pointer)
+                .on_press(action)
+                .child(svg_icon(icon, ICON_MD, FOREGROUND))
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(typeset_with(TYPE_CONTROL, WEIGHT_MEDIUM, FOREGROUND, title))
+                        .child(typeset_with(
+                            TYPE_LABEL,
+                            WEIGHT_NORMAL,
+                            MUTED_FOREGROUND,
+                            subtitle,
+                        )),
+                )
+        };
+
+        let left = (self.window_size.0 - 252.0).max(12.0);
+        col()
+            .key("export-popover")
+            .absolute(left, TOOLBAR_HEIGHT + 2.0)
+            .w(240.0)
+            .padding(SPACE_1)
+            .gap(SPACE_0_5)
+            .radius(RADIUS_MD)
+            .fill(rgb(CARD))
+            .border(1.0, rgb(BORDER))
+            .box_shadow(shadow_popover())
+            .child(item(
                 "exp-vsdx",
                 ICON_EXPORT,
-                "Visio",
-                ".vsdx",
-                cx.listener(|this, _, window, cx| {
-                    this.action_export_vsdx(&ExportVsdx, window, cx);
-                }),
+                "Visio (.vsdx)",
+                "Editable multi-sheet workbook",
+                Self::action_export_vsdx,
             ))
-            .child(export_menu_item(
+            .child(item(
                 "exp-drawio",
                 ICON_DRAWIO,
-                "draw.io",
-                ".drawio",
-                cx.listener(|this, _, window, cx| {
-                    this.action_export_drawio(&ExportDrawio, window, cx);
-                }),
+                "draw.io (.drawio)",
+                "Editable multi-sheet diagram",
+                Self::action_export_drawio,
             ))
-            .child(popover_divider())
-            .child(export_menu_item(
+            .child(el().w_full().h(1.0).my(SPACE_0_5).fill(rgb(BORDER_SUBTLE)))
+            .child(item(
                 "exp-pdf",
                 ICON_PDF,
-                "PDF Document",
-                ".pdf",
-                cx.listener(|this, _, window, cx| {
-                    this.action_export_pdf(&ExportPdf, window, cx);
-                }),
+                "PDF Document (.pdf)",
+                "All sheets ready for review",
+                Self::action_export_pdf,
             ))
-            .child(export_menu_item(
+            .child(item(
                 "exp-svg",
                 ICON_IMAGE,
-                "SVG Vector",
-                ".svg",
-                cx.listener(|this, _, window, cx| {
-                    this.action_export_svg(&ExportSvg, window, cx);
-                }),
+                "SVG Vector (.svg)",
+                "Active sheet vector graphic",
+                Self::action_export_svg,
             ))
-            .child(export_menu_item(
+            .child(item(
                 "exp-png",
                 ICON_IMAGE,
-                "PNG Image",
-                ".png",
-                cx.listener(|this, _, window, cx| {
-                    this.action_export_png(&ExportPng, window, cx);
-                }),
+                "PNG Image (.png)",
+                "Active sheet high-DPI image",
+                Self::action_export_png,
             ))
-            .into_any_element()
     }
 
-    fn build_font_family_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_font_family_popover(&self) -> Option<El> {
         let target = self.current_text_target()?;
-        let summary = self.current_text_summary()?;
-        let picker = self.slots.get(&FONT_PICKER_SLOT)?;
-        let search_input = picker.search_input.clone();
-        let fonts = cached_installed_fonts(cx);
-        let filtered = filter_fonts(fonts, &picker.query);
+        let summary = summarize_text_format(self.flow(), &target);
+        let fonts = filter_fonts(cached_installed_fonts(), &self.font_search_input.text);
+        let first_choice = fonts.first().map(|s| (*s).clone());
+        let submit_target = target.clone();
 
-        let mut list = v_flex()
-            .id("font-family-list")
-            .w_full()
-            .max_h(px(280.0))
-            .overflow_y_scroll();
-
-        if filtered.is_empty() {
-            list = list.child(
-                div()
-                    .w_full()
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_2))
-                    .text_size(px(TYPE_CONTROL.size))
-                    .text_color(rgb(MUTED_FOREGROUND))
-                    .child("No matching fonts"),
-            );
-        } else {
-            for (idx, font) in filtered.into_iter().enumerate() {
-                let t = target.clone();
-                let font_label = font.clone();
-                let font_value = font.to_string();
-                let active = summary
-                    .font
-                    .as_deref()
-                    .is_some_and(|cur| cur.eq_ignore_ascii_case(font.as_ref()));
-                list = list.child(
-                    h_flex()
-                        .id(("pop-font", idx))
-                        .w_full()
-                        .h(px(26.0))
-                        .flex_shrink_0()
-                        .px(px(SPACE_2))
-                        .rounded(px(RADIUS_SM))
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .bg(rgb(if active { ACCENT } else { CARD }))
-                        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_ribbon_menu(window, cx);
-                            this.apply_text_patch(
-                                &t,
-                                TextStylePatch::Font(Some(font_value.clone())),
-                                window,
-                                cx,
-                            );
-                        }))
-                        .child(
-                            div()
-                                .w(px(ICON_SM))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .children(
-                                    active
-                                        .then(|| svg_icon(ICON_CHECK, ICON_SM, ACCENT_FOREGROUND)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(TYPE_CONTROL.size))
-                                .text_color(rgb(if active {
-                                    ACCENT_FOREGROUND
-                                } else {
-                                    FOREGROUND
-                                }))
-                                .child(font_label),
-                        ),
-                );
-            }
-        }
-
-        let search_row = h_flex()
-            .w_full()
-            .px(px(SPACE_2))
-            .py(px(SPACE_1))
-            .gap(px(SPACE_1))
-            .items_center()
-            .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .child(svg_icon(ICON_SEARCH, ICON_SM, MUTED_FOREGROUND))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(Input::new(&search_input).appearance(false).xsmall()),
-            );
-
-        let mut panel = popover_shell("font-family-popover", 240.0)
-            .top(px(RIBBON_POPOVER_TOP))
-            .left(px(SPACE_3))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_ribbon_menu(window, cx);
-                    cx.stop_propagation();
+        let search = text_input(&self.font_search_input, TYPE_CONTROL.to_rune())
+            .key("font-picker-search")
+            .label("Search fonts")
+            .single_line()
+            .grow(1.0)
+            .min_w(0.0)
+            .color(rgb(FOREGROUND))
+            .placeholder("Search fonts...", rgb(MUTED_FOREGROUND))
+            .on_edit(|s: &mut FlowchartEditor| &mut s.font_search_input)
+            .on_submit(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                if let Some(ref chosen) = first_choice {
+                    s.apply_text_patch(
+                        &submit_target,
+                        TextStylePatch::Font(Some(chosen.clone())),
+                        Some(tx),
+                    );
+                    s.update_chrome(|c| c.toolbar_menu = ToolbarMenu::Closed);
                 }
-            }))
-            .child(search_row)
-            .child(list);
+            });
 
-        if summary.has_override {
-            let t_reset = target;
-            panel = panel.child(popover_divider()).child(
-                h_flex()
-                    .id("pop-font-reset")
+        let mut list = col().w_full().gap(1.0);
+        for font_name in fonts {
+            let active = summary
+                .font
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(font_name));
+            let chosen = font_name.clone();
+            let item_target = target.clone();
+            list = list.child(
+                row()
+                    .key(format!("font-opt-{font_name}"))
                     .w_full()
-                    .h(px(28.0))
-                    .px(px(SPACE_2))
-                    .rounded(px(RADIUS_SM))
+                    .h(28.0)
+                    .px(SPACE_2)
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_ribbon_menu(window, cx);
-                        this.apply_text_patch(&t_reset, TextStylePatch::Reset, window, cx);
-                    }))
-                    .child(svg_icon(ICON_ROTATE_CCW, ICON_SM, MUTED_FOREGROUND))
-                    .child(
-                        div()
-                            .text_size(px(TYPE_CONTROL.size))
-                            .text_color(rgb(MUTED_FOREGROUND))
-                            .child("Reset Font & Size"),
-                    ),
+                    .justify_between()
+                    .radius(RADIUS_SM)
+                    .fill(rgb(if active { ACCENT } else { CARD }))
+                    .hover(rgb(if active { ACCENT } else { HOVER }))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                        s.apply_text_patch(
+                            &item_target,
+                            TextStylePatch::Font(Some(chosen.clone())),
+                            Some(tx),
+                        );
+                        s.update_chrome(|c| c.toolbar_menu = ToolbarMenu::Closed);
+                    })
+                    .child(typeset_with(
+                        TYPE_CONTROL,
+                        if active { WEIGHT_MEDIUM } else { WEIGHT_NORMAL },
+                        if active {
+                            ACCENT_FOREGROUND
+                        } else {
+                            FOREGROUND
+                        },
+                        font_name.as_str(),
+                    ))
+                    .child(if active {
+                        svg_icon(ICON_CHECK, ICON_SM, ACCENT_FOREGROUND)
+                    } else {
+                        el().size(ICON_SM, ICON_SM)
+                    }),
             );
         }
 
-        Some(panel.into_any_element())
-    }
-
-    fn build_font_size_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let target = self.current_text_target()?;
-        let summary = self.current_text_summary()?;
-        let left_x = SPACE_3 + FONT_TRIGGER_W + SPACE_1 + BOLD_BTN_W + SPACE_1;
-
-        let mut panel = popover_shell("font-size-popover", 70.0)
-            .top(px(RIBBON_POPOVER_TOP))
-            .left(px(left_x));
-
-        for &sz in &FONT_SIZE_PRESETS {
-            let t = target.clone();
-            let active = summary.size == Some(sz);
-            let label: SharedString = sz.to_string().into();
-            panel =
-                panel.child(
-                    h_flex()
-                        .id(SharedString::from(format!("pop-sz-{sz}")))
+        Some(
+            col()
+                .key("font-family-popover")
+                .absolute(SPACE_3, RIBBON_POPOVER_TOP)
+                .w(232.0)
+                .max_h(320.0)
+                .padding(SPACE_1)
+                .gap(SPACE_1)
+                .radius(RADIUS_MD)
+                .fill(rgb(CARD))
+                .border(1.0, rgb(BORDER))
+                .box_shadow(shadow_popover())
+                .child(
+                    row()
                         .w_full()
-                        .h(px(24.0))
-                        .px(px(SPACE_2))
-                        .rounded(px(RADIUS_SM))
+                        .h(28.0)
+                        .px(SPACE_2)
+                        .gap(SPACE_1)
                         .items_center()
-                        .gap(px(SPACE_2))
-                        .bg(rgb(if active { ACCENT } else { CARD }))
-                        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                            this.apply_text_patch(&t, TextStylePatch::Size(Some(sz)), window, cx);
-                        }))
-                        .child(div().w(px(ICON_SM)).flex().items_center().children(
-                            active.then(|| svg_icon(ICON_CHECK, ICON_SM, ACCENT_FOREGROUND)),
-                        ))
-                        .child(
-                            div()
-                                .font_features(font_features_tabular())
-                                .text_size(px(TYPE_CONTROL.size))
-                                .text_color(rgb(if active {
-                                    ACCENT_FOREGROUND
-                                } else {
-                                    FOREGROUND
-                                }))
-                                .child(label),
-                        ),
-                );
-        }
-
-        Some(panel.into_any_element())
+                        .radius(RADIUS_SM)
+                        .border(1.0, rgb(BORDER_SUBTLE))
+                        .child(svg_icon(ICON_SEARCH, ICON_SM, MUTED_FOREGROUND))
+                        .child(search),
+                )
+                .child(
+                    col()
+                        .key("font-family-list")
+                        .w_full()
+                        .max_h(260.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec::default())
+                        .child(list),
+                ),
+        )
     }
 
-    fn build_connector_ports_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_font_size_popover(&self) -> Option<El> {
+        let target = self.current_text_target()?;
+        let summary = summarize_text_format(self.flow(), &target);
+        let left = SPACE_3 + FONT_TRIGGER_W + 6.0 + BOLD_BTN_W + 6.0;
+        let mut list = col()
+            .key("font-size-popover")
+            .absolute(left, RIBBON_POPOVER_TOP)
+            .w(SIZE_BOX_W + 16.0)
+            .padding(SPACE_1)
+            .gap(1.0)
+            .radius(RADIUS_MD)
+            .fill(rgb(CARD))
+            .border(1.0, rgb(BORDER))
+            .box_shadow(shadow_popover());
+        for sz in FONT_SIZE_PRESETS {
+            let active = summary.size == Some(sz);
+            let item_target = target.clone();
+            list = list.child(
+                row()
+                    .key(format!("font-sz-{sz}"))
+                    .w_full()
+                    .h(24.0)
+                    .px(SPACE_2)
+                    .items_center()
+                    .justify_between()
+                    .radius(RADIUS_SM)
+                    .fill(rgb(if active { ACCENT } else { CARD }))
+                    .hover(rgb(if active { ACCENT } else { HOVER }))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                        s.apply_text_patch(&item_target, TextStylePatch::Size(Some(sz)), Some(tx));
+                        s.update_chrome(|c| c.toolbar_menu = ToolbarMenu::Closed);
+                    })
+                    .child(typeset_with(
+                        TYPE_NUMERIC,
+                        if active { WEIGHT_MEDIUM } else { WEIGHT_NORMAL },
+                        if active {
+                            ACCENT_FOREGROUND
+                        } else {
+                            FOREGROUND
+                        },
+                        sz.to_string(),
+                    )),
+            );
+        }
+        Some(list)
+    }
+
+    fn render_ports_popover(&self) -> Option<El> {
         let line_id = self.single_selected_line_id()?;
-        let flow = self.flow();
-        let line = flow.lines.iter().find(|l| l.id == line_id)?.clone();
+        let line = self.flow().lines.iter().find(|l| l.id == line_id)?;
         let from_side = line.from.side;
         let to_side = line.to.side;
         let from_anchor = line.from.anchor;
         let to_anchor = line.to.anchor;
-        let from_multi = flow
-            .steps
-            .iter()
-            .find(|s| s.id == line.from.step)
-            .is_some_and(flow_core::Step::is_multi_row);
-        let to_multi = flow
-            .steps
-            .iter()
-            .find(|s| s.id == line.to.step)
-            .is_some_and(flow_core::Step::is_multi_row);
-        let side_choices: [(Option<Side>, &'static str); 5] = [
-            (None, "Auto"),
-            (Some(Side::Top), "T"),
-            (Some(Side::Right), "R"),
-            (Some(Side::Bottom), "B"),
-            (Some(Side::Left), "L"),
-        ];
-        let anchor_choices: [(Option<u16>, &'static str); 4] = [
-            (None, "Auto"),
-            (Some(250), "Top"),
-            (Some(500), "Mid"),
-            (Some(750), "Bot"),
-        ];
-        let spacing_reset_w = self.spacing_reset_btn_width();
-        let popover_w = 228.0_f32;
-        let raw_left_x = SPACE_3
-            + FONT_TRIGGER_W
-            + SPACE_1
-            + BOLD_BTN_W
-            + SPACE_1
-            + SIZE_BOX_W
-            + 18.0
-            + SPACING_BOX_W * 2.0
-            + SPACE_1
-            + spacing_reset_w
-            + 18.0
-            + 138.0;
-        let left_x = self.clamp_ribbon_popover_left(raw_left_x, popover_w);
+        let manual = has_manual_routing(line);
 
-        let mut panel = popover_shell("connector-ports-popover", popover_w)
-            .top(px(RIBBON_POPOVER_TOP))
-            .left(px(left_x))
-            .p(px(SPACE_2))
-            .gap(px(SPACE_2))
-            .child(field_label("Start Side"))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(SPACE_1))
-                    .children(side_choices.into_iter().map(|(choice, text)| {
-                        let lid = line_id.clone();
-                        div().flex_1().child(ribbon_chip_btn(
-                            SharedString::from(format!("pop-from-{text}")),
-                            text,
-                            from_side == choice,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_edit_and_sync(
-                                    |f| set_line_sides(f, &lid, choice, to_side),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))
-                    })),
-            )
-            .child(field_label("End Side"))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(SPACE_1))
-                    .children(side_choices.into_iter().map(|(choice, text)| {
-                        let lid = line_id.clone();
-                        div().flex_1().child(ribbon_chip_btn(
-                            SharedString::from(format!("pop-to-{text}")),
-                            text,
-                            to_side == choice,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_edit_and_sync(
-                                    |f| set_line_sides(f, &lid, from_side, choice),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))
-                    })),
-            );
-
-        if from_multi {
-            panel = panel.child(field_label("Start Glue Position")).child(
-                h_flex()
-                    .w_full()
-                    .gap(px(SPACE_1))
-                    .children(anchor_choices.into_iter().map(|(choice, text)| {
-                        let lid = line_id.clone();
-                        div().flex_1().child(ribbon_chip_btn(
-                            SharedString::from(format!("pop-from-anc-{text}")),
-                            text,
-                            from_anchor == choice,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_edit_and_sync(
-                                    |f| set_line_anchors(f, &lid, choice, to_anchor),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))
-                    })),
-            );
-        }
-        if to_multi {
-            panel = panel.child(field_label("End Glue Position")).child(
-                h_flex()
-                    .w_full()
-                    .gap(px(SPACE_1))
-                    .children(anchor_choices.into_iter().map(|(choice, text)| {
-                        let lid = line_id.clone();
-                        div().flex_1().child(ribbon_chip_btn(
-                            SharedString::from(format!("pop-to-anc-{text}")),
-                            text,
-                            to_anchor == choice,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_edit_and_sync(
-                                    |f| set_line_anchors(f, &lid, from_anchor, choice),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))
-                    })),
-            );
-        }
-
-        if has_manual_routing(&line) {
-            let lid_rst = line_id;
-            panel = panel.child(popover_divider()).child(ribbon_chip_btn(
-                "pop-ports-reset",
-                "Reset Routing & Sides",
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
-                    this.apply_edit_and_sync(|f| reset_line_routing(f, &lid_rst), window, cx);
-                }),
+        let side_row = |prefix: &'static str, is_from: bool, current: Option<Side>| {
+            let mut r = row().gap(SPACE_1).items_center();
+            let lid_auto = line_id.clone();
+            r = r.child(ribbon_chip_btn(
+                if is_from {
+                    "port-from-auto"
+                } else {
+                    "port-to-auto"
+                },
+                "Auto",
+                current.is_none(),
+                "Automatic port side",
+                move |s, tx| {
+                    let (f, t) = if is_from {
+                        (None, to_side)
+                    } else {
+                        (from_side, None)
+                    };
+                    s.apply_edit_and_sync(
+                        |flow| {
+                            let step1 = set_line_sides(flow, &lid_auto, f, t);
+                            if is_from {
+                                set_line_anchors(&step1, &lid_auto, None, to_anchor)
+                            } else {
+                                set_line_anchors(&step1, &lid_auto, from_anchor, None)
+                            }
+                        },
+                        Some(tx),
+                    );
+                },
             ));
+            for (side, lbl, key_suffix) in [
+                (Side::Left, "L", "l"),
+                (Side::Right, "R", "r"),
+                (Side::Top, "T", "t"),
+                (Side::Bottom, "B", "b"),
+            ] {
+                let lid = line_id.clone();
+                let key: &'static str = match (prefix, key_suffix) {
+                    ("from", "l") => "port-from-l",
+                    ("from", "r") => "port-from-r",
+                    ("from", "t") => "port-from-t",
+                    ("from", "b") => "port-from-b",
+                    (_, "l") => "port-to-l",
+                    (_, "r") => "port-to-r",
+                    (_, "t") => "port-to-t",
+                    _ => "port-to-b",
+                };
+                r = r.child(ribbon_chip_btn(
+                    key,
+                    lbl,
+                    current == Some(side),
+                    side.as_str(),
+                    move |s, tx| {
+                        let (f, t) = if is_from {
+                            (Some(side), to_side)
+                        } else {
+                            (from_side, Some(side))
+                        };
+                        s.apply_edit_and_sync(|flow| set_line_sides(flow, &lid, f, t), Some(tx));
+                    },
+                ));
+            }
+            r
+        };
+
+        let mut card = col()
+            .key("ports-popover")
+            .absolute(
+                460.0_f32.min((self.window_size.0 - 260.0).max(12.0)),
+                RIBBON_POPOVER_TOP,
+            )
+            .w(248.0)
+            .padding(SPACE_2)
+            .gap(SPACE_2)
+            .radius(RADIUS_MD)
+            .fill(rgb(CARD))
+            .border(1.0, rgb(BORDER))
+            .box_shadow(shadow_popover())
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(field_label("Start Side"))
+                    .child(side_row("from", true, from_side)),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(field_label("End Side"))
+                    .child(side_row("to", false, to_side)),
+            );
+
+        if manual {
+            let lid_reset = line_id;
+            card = card.child(
+                row()
+                    .key("port-reset-all")
+                    .w_full()
+                    .h(28.0)
+                    .px(SPACE_2)
+                    .gap(SPACE_1)
+                    .items_center()
+                    .radius(RADIUS_SM)
+                    .hover(rgb(HOVER))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                        s.apply_edit_and_sync(|f| reset_line_routing(f, &lid_reset), Some(tx));
+                        s.update_chrome(|c| c.toolbar_menu = ToolbarMenu::Closed);
+                    })
+                    .child(svg_icon(ICON_ROTATE_CCW, ICON_SM, FOREGROUND))
+                    .child(typeset_with(
+                        TYPE_CONTROL,
+                        WEIGHT_NORMAL,
+                        FOREGROUND,
+                        "Reset Routing",
+                    )),
+            );
         }
-
-        Some(panel.into_any_element())
+        Some(card)
     }
-
-    fn clamp_ribbon_popover_left(&self, preferred_x: f32, popover_width: f32) -> f32 {
-        let right_edge = f32::from(self.canvas_bounds.right());
-        if right_edge > popover_width + 24.0 {
-            preferred_x.clamp(SPACE_2, (right_edge - popover_width - SPACE_3).max(SPACE_2))
-        } else {
-            preferred_x.max(SPACE_2)
-        }
-    }
-
-    fn spacing_reset_btn_width(&self) -> f32 {
-        let scoped_col = self.selected_spacing_column();
-        let col_override = scoped_col.is_some_and(|c| self.flow().spacing.has_col_gap_override(c));
-        let outer_margin_override =
-            scoped_col.is_none() && self.flow().spacing.has_outer_margin_override();
-        let row_override = self
-            .selected_spacing_row()
-            .is_some_and(|(lid, t)| self.flow().spacing.has_row_gap_override(&lid, t));
-        if col_override || row_override || outer_margin_override {
-            24.0 + SPACE_1
-        } else {
-            0.0
-        }
-    }
-}
-
-fn popover_shell(id: &'static str, width: f32) -> gpui::Stateful<gpui::Div> {
-    v_flex()
-        .id(id)
-        .absolute()
-        .w(px(width))
-        .p(px(SPACE_1))
-        .bg(rgb(CARD))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(RADIUS_MD))
-        .shadow(shadow_popover())
-        .gap(px(SPACE_0_5))
-        .occlude()
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-}
-
-fn popover_divider() -> impl IntoElement {
-    div()
-        .w_full()
-        .h(px(1.0))
-        .my(px(SPACE_1))
-        .bg(rgb(BORDER_SUBTLE))
-}
-
-fn export_menu_item(
-    id: &'static str,
-    icon_data: &'static str,
-    label: &'static str,
-    ext: &'static str,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    h_flex()
-        .id(id)
-        .w_full()
-        .h(px(30.0))
-        .px(px(SPACE_2))
-        .rounded(px(RADIUS_SM))
-        .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
-        .on_click(on_click)
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(SPACE_2))
-                .child(svg_icon(icon_data, ICON_MD, FOREGROUND))
-                .child(
-                    div()
-                        .text_size(px(TYPE_CONTROL.size))
-                        .line_height(px(TYPE_CONTROL.line_height))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(rgb(FOREGROUND))
-                        .child(label),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(TYPE_LABEL.size))
-                .line_height(px(TYPE_LABEL.line_height))
-                .text_color(rgb(MUTED_FOREGROUND))
-                .child(ext),
-        )
 }

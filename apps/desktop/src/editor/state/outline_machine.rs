@@ -27,6 +27,7 @@ pub(in crate::editor) enum OutlineVisibility {
 
 /// Active inline edit or inline picker inside the outline sidebar.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(dead_code)]
 pub(in crate::editor) enum OutlineInteraction {
     #[default]
     None,

@@ -1,4 +1,5 @@
-//! Async file open, drag-and-drop open, save, and `.drawio` / `.vsdx` / `.pdf` / `.svg` / `.png` exports.
+//! Async file open, drag-and-drop open, save, logo picker, and `.drawio` / `.vsdx` / `.pdf` /
+//! `.svg` / `.png` exports using Rune's native file dialogs.
 
 use std::path::{Path, PathBuf};
 
@@ -7,59 +8,39 @@ use flow_core::{
     write_file_atomic, write_png, write_svg, write_workbook_drawio, write_workbook_pdf,
     write_workbook_vsdx,
 };
-use gpui::{Context, PathPromptOptions, SharedString, Window};
+use rune::{FileDialogOptions, Tx};
 use simpul_kernel::Token;
 
+use super::FlowchartEditor;
 use super::state::{
     DRAFT_SLOT, DiscardIntent, OpenEffect, OpenEvent, SaveEffect, SaveEvent, ToolbarMenu,
 };
-use super::{
-    ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, FlowchartEditor, OpenFlow, SaveFlow,
-    SaveFlowAs,
-};
 
 impl FlowchartEditor {
-    pub(super) fn action_open(
-        &mut self,
-        _: &OpenFlow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_discard_or_proceed(DiscardIntent::OpenFlow, window, cx);
+    pub(super) fn action_open(&mut self, tx: &mut Tx) {
+        self.request_discard_or_proceed(DiscardIntent::OpenFlow, tx);
     }
 
     /// Open a flowchart from a file path dropped on the window or launched via OS Open With.
-    pub(crate) fn request_open_path(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_discard_or_proceed(DiscardIntent::OpenPath(path), window, cx);
+    pub(crate) fn request_open_path(&mut self, path: PathBuf, tx: &mut Tx) {
+        self.request_discard_or_proceed(DiscardIntent::OpenPath(path), tx);
     }
 
-    pub(super) fn execute_open_path(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn execute_open_path(&mut self, path: PathBuf, tx: &mut Tx) {
         match std::fs::read(&path) {
             Ok(bytes) => match load_workbook_bytes(&bytes) {
-                Ok(workbook) => {
-                    self.apply_loaded_workbook(path, workbook, Some(window), cx);
-                }
+                Ok(workbook) => self.apply_loaded_workbook(path, workbook, tx),
                 Err(_) => {
-                    self.set_status(open_failure_text(&path, OpenFailure::Unreadable), true, cx);
+                    self.set_status(open_failure_text(&path, OpenFailure::Unreadable), true);
                 }
             },
             Err(_) => {
-                self.set_status(open_failure_text(&path, OpenFailure::Missing), true, cx);
+                self.set_status(open_failure_text(&path, OpenFailure::Missing), true);
             }
         }
     }
 
-    pub(super) fn begin_open_flow(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn begin_open_flow(&mut self, tx: &mut Tx) {
         let effects = self.open_state.step(
             &mut self.open_seq,
             OpenEvent::Begin {
@@ -68,98 +49,62 @@ impl FlowchartEditor {
         );
         for effect in effects {
             if let OpenEffect::PromptForPath(request_id) = effect {
-                Self::spawn_open_prompt(request_id, cx);
+                self.spawn_open_prompt(request_id, tx);
             }
         }
     }
 
-    fn spawn_open_prompt(request_id: Token, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(SharedString::from("Open Flowchart (.vsdx, .drawio)")),
-        });
-        cx.spawn(async move |weak, cx| {
-            let Ok(result) = rx.await else {
-                let _ = weak.update(cx, |this, _cx| {
+    fn spawn_open_prompt(&self, request_id: Token, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Open Flowchart (.vsdx, .drawio)".to_owned(),
+            directory: Some(self.default_dialog_dir()),
+            filters: vec![(
+                "Flowcharts".to_owned(),
+                vec!["vsdx".to_owned(), "drawio".to_owned()],
+            )],
+            ..Default::default()
+        };
+        tx.open_file(
+            options,
+            move |this: &mut FlowchartEditor, result, tx| match result {
+                Ok(Some(path)) => match std::fs::read(&path) {
+                    Ok(bytes) => match load_workbook_bytes(&bytes) {
+                        Ok(workbook) => {
+                            this.complete_open_workbook(request_id, path, workbook, tx);
+                        }
+                        Err(_) => {
+                            this.fail_open_flow(
+                                request_id,
+                                open_failure_text(&path, OpenFailure::Unreadable),
+                            );
+                        }
+                    },
+                    Err(_) => {
+                        this.fail_open_flow(
+                            request_id,
+                            open_failure_text(&path, OpenFailure::Missing),
+                        );
+                    }
+                },
+                Ok(None) => {
                     let _ = this
                         .open_state
                         .step(&mut this.open_seq, OpenEvent::Cancelled { request_id });
-                });
-                return;
-            };
-            match result {
-                Ok(Some(paths)) => {
-                    let Some(path) = paths.into_iter().next() else {
-                        let _ = weak.update(cx, |this, _cx| {
-                            let _ = this
-                                .open_state
-                                .step(&mut this.open_seq, OpenEvent::Cancelled { request_id });
-                        });
-                        return;
-                    };
-                    match std::fs::read(&path) {
-                        Ok(bytes) => match load_workbook_bytes(&bytes) {
-                            Ok(workbook) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.complete_open_workbook(
-                                        request_id,
-                                        path.clone(),
-                                        workbook,
-                                        cx,
-                                    );
-                                });
-                            }
-                            Err(_) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.fail_open_flow(
-                                        request_id,
-                                        open_failure_text(&path, OpenFailure::Unreadable),
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                        Err(_) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.fail_open_flow(
-                                    request_id,
-                                    open_failure_text(&path, OpenFailure::Missing),
-                                    cx,
-                                );
-                            });
-                        }
-                    }
-                }
-                Ok(None) => {
-                    let _ = weak.update(cx, |this, _cx| {
-                        let _ = this
-                            .open_state
-                            .step(&mut this.open_seq, OpenEvent::Cancelled { request_id });
-                    });
                 }
                 Err(err) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.fail_open_flow(
-                            request_id,
-                            format!("File open dialog unavailable: {err}"),
-                            cx,
-                        );
-                    });
+                    this.fail_open_flow(request_id, format!("File open dialog unavailable: {err}"));
                 }
-            }
-        })
-        .detach();
+            },
+        );
     }
 
-    fn fail_open_flow(&mut self, request_id: Token, message: String, cx: &mut Context<Self>) {
+    fn fail_open_flow(&mut self, request_id: Token, message: String) {
         let effects = self
             .open_state
             .step(&mut self.open_seq, OpenEvent::Failed { request_id });
         for effect in effects {
             if matches!(effect, OpenEffect::SurfaceFailure) {
-                self.set_status(message.clone(), true, cx);
+                self.set_status(message.clone(), true);
             }
         }
     }
@@ -169,7 +114,7 @@ impl FlowchartEditor {
         request_id: Token,
         path: PathBuf,
         workbook: Workbook,
-        cx: &mut Context<Self>,
+        tx: &mut Tx,
     ) {
         let effects = self.open_state.step(
             &mut self.open_seq,
@@ -181,16 +126,12 @@ impl FlowchartEditor {
         for effect in effects {
             match effect {
                 OpenEffect::AcceptLoaded => {
-                    self.apply_loaded_workbook(path.clone(), workbook.clone(), None, cx);
+                    self.apply_loaded_workbook(path.clone(), workbook.clone(), tx);
                 }
                 OpenEffect::NotifyStaleDoc => {
                     self.set_status(
-                        format!(
-                            "Ignored {} because the current flowchart changed while the open dialog was active.",
-                            path.display()
-                        ),
+                        "Ignored file open because the current flowchart changed while choosing a file.",
                         false,
-                        cx,
                     );
                 }
                 OpenEffect::PromptForPath(_) | OpenEffect::SurfaceFailure => {}
@@ -198,255 +139,221 @@ impl FlowchartEditor {
         }
     }
 
-    fn apply_loaded_workbook(
-        &mut self,
-        path: PathBuf,
-        workbook: Workbook,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        let count = workbook.sheets.len();
+    fn apply_loaded_workbook(&mut self, path: PathBuf, workbook: Workbook, tx: &mut Tx) {
         self.cancel_draft_autosave();
         self.close_popovers();
+        let sheet_count = workbook.sheets.len();
+        let matched_draft = self
+            .slots
+            .get(&DRAFT_SLOT)
+            .and_then(|st| flow_core::DraftStore::find_draft_id_for_path(&st.drafts, &path));
         self.slots.update(&DRAFT_SLOT, |state| {
-            state.active_draft_id = None;
+            state.active_draft_id = matched_draft;
         });
-        let has_win = window.is_some();
-        self.replace_workbook(workbook, Some(path.clone()), window, cx);
+        let display_name = path.display().to_string();
+        self.replace_workbook(workbook, Some(path), Some(tx));
         self.needs_initial_fit = true;
-        if !has_win {
-            self.needs_inspector_sync = true;
-        }
-        let status_text = if count > 1 {
-            format!("Opened {} ({count} sheets)", path.display())
+        self.sync_inspector_inputs();
+        if sheet_count > 1 {
+            self.set_status(
+                format!("Opened {display_name} ({sheet_count} sheets)"),
+                false,
+            );
         } else {
-            format!("Opened {}", path.display())
-        };
-        self.set_status(status_text, false, cx);
+            self.set_status(format!("Opened {display_name}"), false);
+        }
     }
 
-    pub(super) fn save_to_current_file_sync(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(existing_path) = self.current_file.clone() else {
+    pub(super) fn action_save(&mut self, tx: &mut Tx) {
+        if self.current_file.is_some() {
+            let _ = self.save_to_current_file_sync(tx);
+        } else {
+            self.prompt_save_as_then(None, tx);
+        }
+    }
+
+    pub(super) fn action_save_as(&mut self, tx: &mut Tx) {
+        self.prompt_save_as_then(None, tx);
+    }
+
+    pub(super) fn save_to_current_file_sync(&mut self, tx: &mut Tx) -> bool {
+        let Some(path) = self.current_file.clone() else {
             return false;
         };
         let workbook = self.workbook();
-        match write_workbook_to_path(&workbook, &existing_path) {
+        match write_workbook_to_path(&workbook, &path) {
             Ok(()) => {
                 self.clean_workbook = workbook;
                 self.flush_active_draft_sync();
-                self.set_status(format!("Saved {}", existing_path.display()), false, cx);
+                self.sync_window_title(tx);
+                self.set_status(format!("Saved {}", path.display()), false);
                 true
             }
             Err(err) => {
-                self.set_status(format!("Failed to save flowchart: {err}"), true, cx);
+                self.set_status(format!("Failed to save {}: {err}", path.display()), true);
                 false
             }
         }
     }
 
-    pub(super) fn action_save(
-        &mut self,
-        _: &SaveFlow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.current_file.is_some() {
-            let _ = self.save_to_current_file_sync(cx);
-            return;
-        }
-        self.prompt_save_as_then(None, window, cx);
-    }
-
-    pub(super) fn action_save_as(
-        &mut self,
-        _: &SaveFlowAs,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.prompt_save_as_then(None, window, cx);
-    }
-
-    pub(super) fn prompt_save_as_then(
-        &mut self,
-        after_save: Option<DiscardIntent>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let workbook = self.workbook();
+    pub(super) fn prompt_save_as_then(&mut self, after: Option<DiscardIntent>, tx: &mut Tx) {
+        self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         let effects = self.save_state.step(
             &mut self.save_seq,
             SaveEvent::Begin {
                 doc_gen: self.doc_gen,
-                after_save,
+                after_save: after,
             },
         );
-        let dir = self.default_dialog_dir();
-        let suggested = format!("{}.vsdx", self.suggested_file_stem());
         for effect in effects {
-            let SaveEffect::PromptForPath(request_id) = effect else {
-                continue;
-            };
-            let workbook = workbook.clone();
-            let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-            cx.spawn_in(window, async move |weak, cx| {
-                let Ok(result) = rx.await else {
-                    let _ = weak.update(cx, |this, _cx| {
-                        let _ = this
-                            .save_state
-                            .step(&mut this.save_seq, SaveEvent::Finished { request_id });
-                    });
-                    return;
+            if let SaveEffect::PromptForPath(request_id) = effect {
+                let workbook = self.workbook();
+                let options = FileDialogOptions {
+                    title: "Save Flowchart As".to_owned(),
+                    directory: Some(self.default_dialog_dir()),
+                    file_name: Some(format!("{}.vsdx", self.suggested_file_stem())),
+                    filters: vec![
+                        ("Visio Workbook".to_owned(), vec!["vsdx".to_owned()]),
+                        ("draw.io Diagram".to_owned(), vec!["drawio".to_owned()]),
+                    ],
+                    ..Default::default()
                 };
-                match result {
-                    Ok(Some(mut path)) => {
-                        if path.extension().is_none() {
-                            path.set_extension("vsdx");
-                        }
-                        match write_workbook_to_path(&workbook, &path) {
-                            Ok(()) => {
-                                let _ = weak.update_in(cx, |this, window, cx| {
-                                    let effects = this.save_state.step(
-                                        &mut this.save_seq,
-                                        SaveEvent::Saved {
-                                            request_id,
-                                            current_doc_gen: this.doc_gen,
-                                        },
-                                    );
-                                    for eff in effects {
-                                        if let SaveEffect::AttachCurrentFile { after_save } = eff {
-                                            this.current_file = Some(path.clone());
-                                            this.clean_workbook = workbook.clone();
-                                            this.flush_active_draft_sync();
-                                            this.set_status(
-                                                format!("Saved {}", path.display()),
-                                                false,
-                                                cx,
-                                            );
-                                            if let Some(intent) = after_save {
-                                                if intent == DiscardIntent::CloseWindow {
-                                                    this.discard_state.mark_allow_close();
-                                                }
-                                                this.execute_discard_intent(intent, window, cx);
-                                            }
-                                            return;
-                                        }
-                                    }
-                                    this.set_status(format!("Saved {}", path.display()), false, cx);
-                                });
+                tx.save_file(
+                    options,
+                    move |this: &mut FlowchartEditor, result, tx| match result {
+                        Ok(Some(mut path)) => {
+                            if path.extension().is_none() {
+                                path.set_extension("vsdx");
                             }
-                            Err(err) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    let _ = this.save_state.step(
-                                        &mut this.save_seq,
-                                        SaveEvent::Finished { request_id },
+                            match write_workbook_to_path(&workbook, &path) {
+                                Ok(()) => {
+                                    this.complete_save_as(request_id, path, workbook, tx);
+                                }
+                                Err(err) => {
+                                    this.fail_save_as(
+                                        request_id,
+                                        format!("Failed to save {}: {err}", path.display()),
                                     );
-                                    this.set_status(
-                                        format!("Failed to save flowchart: {err}"),
-                                        true,
-                                        cx,
-                                    );
-                                });
+                                }
                             }
                         }
-                    }
-                    Ok(None) => {
-                        let _ = weak.update(cx, |this, _cx| {
+                        Ok(None) => {
                             let _ = this
                                 .save_state
                                 .step(&mut this.save_seq, SaveEvent::Finished { request_id });
-                        });
-                    }
-                    Err(err) => {
-                        let _ = weak.update(cx, |this, cx| {
-                            let _ = this
-                                .save_state
-                                .step(&mut this.save_seq, SaveEvent::Finished { request_id });
-                            this.set_status(format!("Save dialog unavailable: {err}"), true, cx);
-                        });
-                    }
-                }
-            })
-            .detach();
+                        }
+                        Err(err) => {
+                            this.fail_save_as(
+                                request_id,
+                                format!("Save dialog unavailable: {err}"),
+                            );
+                        }
+                    },
+                );
+            }
         }
     }
 
-    pub(super) fn action_export_drawio(
+    fn complete_save_as(
         &mut self,
-        _: &ExportDrawio,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
+        request_id: Token,
+        path: PathBuf,
+        saved_workbook: Workbook,
+        tx: &mut Tx,
     ) {
-        self.spawn_export_prompt(
-            "drawio",
-            "draw.io file",
-            |wb| Ok(write_workbook_drawio(wb).into_bytes()),
-            cx,
+        let effects = self.save_state.step(
+            &mut self.save_seq,
+            SaveEvent::Saved {
+                request_id,
+                current_doc_gen: self.doc_gen,
+            },
         );
+        let mut attached = false;
+        for effect in effects {
+            if let SaveEffect::AttachCurrentFile { after_save } = effect {
+                attached = true;
+                self.current_file = Some(path.clone());
+                self.clean_workbook = saved_workbook.clone();
+                self.flush_active_draft_sync();
+                self.sync_window_title(tx);
+                self.set_status(format!("Saved {}", path.display()), false);
+                if let Some(intent) = after_save {
+                    if intent == DiscardIntent::CloseWindow {
+                        self.discard_state.mark_allow_close();
+                    }
+                    self.execute_discard_intent(intent, tx);
+                }
+            }
+        }
+        if !attached {
+            self.set_status(
+                format!(
+                    "Saved snapshot to {}, but newer edits are unsaved.",
+                    path.display()
+                ),
+                false,
+            );
+        }
     }
 
-    pub(super) fn action_export_vsdx(
-        &mut self,
-        _: &ExportVsdx,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn fail_save_as(&mut self, request_id: Token, message: String) {
+        let _ = self
+            .save_state
+            .step(&mut self.save_seq, SaveEvent::Finished { request_id });
+        self.set_status(message, true);
+    }
+
+    pub(super) fn action_export_vsdx(&mut self, tx: &mut Tx) {
         self.spawn_export_prompt(
             "vsdx",
-            "Visio file",
-            |wb| write_workbook_vsdx(wb).map_err(|e| format!("Failed to build Visio archive: {e}")),
-            cx,
+            "Visio (.vsdx)",
+            |wb| write_workbook_vsdx(wb).map_err(|e| format!("Visio export failed: {e}")),
+            tx,
         );
     }
 
-    pub(super) fn action_export_pdf(
-        &mut self,
-        _: &ExportPdf,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn action_export_drawio(&mut self, tx: &mut Tx) {
+        self.spawn_export_prompt(
+            "drawio",
+            "draw.io (.drawio)",
+            |wb| Ok(write_workbook_drawio(wb).into_bytes()),
+            tx,
+        );
+    }
+
+    pub(super) fn action_export_pdf(&mut self, tx: &mut Tx) {
         self.spawn_export_prompt(
             "pdf",
-            "PDF",
-            |wb| write_workbook_pdf(wb).map_err(|e| format!("Failed to render PDF: {e}")),
-            cx,
+            "PDF (.pdf)",
+            |wb| write_workbook_pdf(wb).map_err(|e| format!("PDF export failed: {e}")),
+            tx,
         );
     }
 
-    pub(super) fn action_export_svg(
-        &mut self,
-        _: &ExportSvg,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn action_export_svg(&mut self, tx: &mut Tx) {
         self.spawn_export_prompt(
             "svg",
-            "SVG",
+            "SVG (.svg)",
             |wb| {
-                let flow = wb
-                    .active_flow()
-                    .ok_or_else(|| "Workbook has no active sheet".to_owned())?;
-                Ok(write_svg(flow).into_bytes())
+                wb.active_flow()
+                    .ok_or_else(|| "No active sheet to export.".to_owned())
+                    .map(|f| write_svg(f).into_bytes())
             },
-            cx,
+            tx,
         );
     }
 
-    pub(super) fn action_export_png(
-        &mut self,
-        _: &ExportPng,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn action_export_png(&mut self, tx: &mut Tx) {
         self.spawn_export_prompt(
             "png",
-            "PNG",
+            "PNG (.png)",
             |wb| {
                 let flow = wb
                     .active_flow()
-                    .ok_or_else(|| "Workbook has no active sheet".to_owned())?;
-                write_png(flow).map_err(|e| format!("Failed to render PNG: {e}"))
+                    .ok_or_else(|| "No active sheet to export.".to_owned())?;
+                write_png(flow).map_err(|e| format!("PNG export failed: {e}"))
             },
-            cx,
+            tx,
         );
     }
 
@@ -455,18 +362,20 @@ impl FlowchartEditor {
         ext: &'static str,
         label: &'static str,
         encode: fn(&Workbook) -> Result<Vec<u8>, String>,
-        cx: &mut Context<Self>,
+        tx: &mut Tx,
     ) {
         self.update_chrome(|chrome| chrome.toolbar_menu = ToolbarMenu::Closed);
         let workbook = self.workbook();
-        let dir = self.default_dialog_dir();
-        let suggested = format!("{}.{ext}", self.suggested_file_stem());
-        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn(async move |weak, cx| {
-            let Ok(result) = rx.await else {
-                return;
-            };
-            match result {
+        let options = FileDialogOptions {
+            title: format!("Export {label}"),
+            directory: Some(self.default_dialog_dir()),
+            file_name: Some(format!("{}.{ext}", self.suggested_file_stem())),
+            filters: vec![(label.to_owned(), vec![ext.to_owned()])],
+            ..Default::default()
+        };
+        tx.save_file(
+            options,
+            move |this: &mut FlowchartEditor, result, _tx| match result {
                 Ok(Some(mut path)) => {
                     if path.extension().is_none() {
                         path.set_extension(ext);
@@ -474,40 +383,22 @@ impl FlowchartEditor {
                     match encode(&workbook) {
                         Ok(bytes) => match write_file_atomic(&path, &bytes) {
                             Ok(()) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_status(
-                                        format!("Exported {label} to {}", path.display()),
-                                        false,
-                                        cx,
-                                    );
-                                });
+                                this.set_status(
+                                    format!("Exported {label} to {}", path.display()),
+                                    false,
+                                );
                             }
                             Err(err) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.set_status(
-                                        format!("Failed to write {label}: {err}"),
-                                        true,
-                                        cx,
-                                    );
-                                });
+                                this.set_status(format!("Failed to write {label}: {err}"), true);
                             }
                         },
-                        Err(err) => {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.set_status(err, true, cx);
-                            });
-                        }
+                        Err(err) => this.set_status(err, true),
                     }
                 }
                 Ok(None) => {}
-                Err(err) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.set_status(format!("Export dialog unavailable: {err}"), true, cx);
-                    });
-                }
-            }
-        })
-        .detach();
+                Err(err) => this.set_status(format!("Export dialog unavailable: {err}"), true),
+            },
+        );
     }
 
     fn default_dialog_dir(&self) -> PathBuf {
@@ -518,75 +409,66 @@ impl FlowchartEditor {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// Open a native image picker (`.png`, `.jpg`, `.webp`, `.svg`) to replace the top-left logo.
-    pub(super) fn action_replace_logo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn action_replace_logo(&mut self, tx: &mut Tx) {
         self.close_popovers();
         let expected_gen = self.doc_gen;
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(SharedString::from(
-                "Select Flowchart Logo (PNG, JPG, WebP, or SVG)",
-            )),
-        });
-        cx.spawn(async move |weak, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+        let options = FileDialogOptions {
+            title: "Select Flowchart Logo (PNG, JPG, WebP, or SVG)".to_owned(),
+            directory: Some(self.default_dialog_dir()),
+            filters: vec![(
+                "Images".to_owned(),
+                vec![
+                    "png".to_owned(),
+                    "jpg".to_owned(),
+                    "jpeg".to_owned(),
+                    "webp".to_owned(),
+                    "svg".to_owned(),
+                ],
+            )],
+            ..Default::default()
+        };
+        tx.open_file(options, move |this: &mut FlowchartEditor, result, tx| {
+            let Ok(Some(path)) = result else {
                 return;
             };
             match std::fs::read(&path) {
                 Ok(bytes) => match import_logo_bytes(&bytes) {
                     Ok(logo) => {
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.doc_gen != expected_gen {
-                                this.set_status(
-                                    "Ignored logo import because the flowchart changed while picking a file.",
-                                    false,
-                                    cx,
-                                );
-                                return;
-                            }
-                            let next = set_logo(this.flow(), Some(logo));
-                            if this.history_mut().push(next) {
-                                this.reconcile_after_flow_change(None, cx);
-                                this.set_status("Updated flowchart logo.", false, cx);
-                            }
-                        });
+                        if this.doc_gen != expected_gen {
+                            this.set_status(
+                                "Ignored logo import because the flowchart changed while picking a file.",
+                                false,
+                            );
+                            return;
+                        }
+                        let next = set_logo(this.flow(), Some(logo));
+                        if this.history_mut().push(next) {
+                            this.reconcile_after_flow_change(Some(tx));
+                            this.set_status("Updated flowchart logo.", false);
+                        }
                     }
-                    Err(err) => {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.set_status(format!("Could not import logo: {err}"), true, cx);
-                        });
-                    }
+                    Err(err) => this.set_status(format!("Could not import logo: {err}"), true),
                 },
-                Err(_) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.set_status(open_failure_text(&path, OpenFailure::Missing), true, cx);
-                    });
-                }
+                Err(_) => this.set_status(open_failure_text(&path, OpenFailure::Missing), true),
             }
-        })
-        .detach();
+        });
     }
 
-    pub(super) fn action_remove_logo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn action_remove_logo(&mut self, tx: &mut Tx) {
         self.close_popovers();
         let next = set_logo_scale_pct(&set_logo(self.flow(), None), None);
         if self.history_mut().push(next) {
-            self.reconcile_after_flow_change(None, cx);
-            self.set_status("Removed flowchart logo.", false, cx);
+            self.reconcile_after_flow_change(Some(tx));
+            self.set_status("Removed flowchart logo.", false);
         }
     }
 
-    pub(super) fn action_set_logo_scale_pct(&mut self, pct: Option<u16>, cx: &mut Context<Self>) {
+    pub(super) fn action_set_logo_scale_pct(&mut self, pct: Option<u16>, tx: &mut Tx) {
         let next = set_logo_scale_pct(self.flow(), pct);
         if self.history_mut().push(next) {
             let effective = self.flow().effective_logo_scale_pct();
-            self.reconcile_after_flow_change(None, cx);
-            self.set_status(format!("Logo size set to {effective}%."), false, cx);
+            self.reconcile_after_flow_change(Some(tx));
+            self.set_status(format!("Logo size set to {effective}%."), false);
         }
     }
 
@@ -648,17 +530,13 @@ fn write_workbook_to_path(workbook: &Workbook, path: &Path) -> Result<(), String
     }
 }
 
-/// Why a flowchart file could not be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpenFailure {
-    /// The bytes are not a flowchart Simpul can read.
     Unreadable,
-    /// The file could not be read from disk.
     Missing,
 }
 
-/// Plain error text for a failed open: the file name only, no path or parser terms.
-pub(super) fn open_failure_text(path: &std::path::Path, failure: OpenFailure) -> String {
+pub(super) fn open_failure_text(path: &Path, failure: OpenFailure) -> String {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),

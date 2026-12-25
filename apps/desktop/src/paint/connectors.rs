@@ -1,27 +1,43 @@
 //! Orthogonal connector, crossing jump arc, arrowhead, label, and grip painting.
 
 use flow_core::{
-    ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, Waypoint, label_overlaps_path,
-    line_label_center_with_offset, wrap_connector_label,
+    ARROW_SIZE, HOP_RADIUS, Hop, Point, STROKE, Waypoint, estimate_line_label_box,
+    label_overlaps_path, line_label_center_with_offset, wrap_connector_label,
 };
-use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Font, FontFeatures, FontStyle, FontWeight,
-    PathBuilder, Pixels, SharedString, TextAlign, TextRun, Window, fill, point, px, quad, size,
-};
+use rune::{Align, Path};
 
 use super::{
-    color_accent, color_accent_soft, color_ink, color_paper, paint_wrapped_text, to_screen,
+    CanvasOut, LocalRect, color_accent, color_accent_soft, color_ink, color_paper, to_screen,
 };
 use crate::camera::Camera;
 use crate::canvas_geom::line_segment_handles;
+use crate::theme::{WEIGHT_BOLD, WEIGHT_NORMAL};
+
+/// Append a smooth semicircular jump arc from `before` to `after` across a crossing segment.
+fn push_hop_arc(
+    path: Path,
+    before: [f32; 2],
+    after: [f32; 2],
+    radius: f32,
+    horizontal: bool,
+) -> Path {
+    // 4/3 * r cubic Bezier height produces an exact semicircle of radius `r`.
+    let h = radius * 1.333_333_4;
+    if horizontal {
+        // Arch upward (-Y) over the crossed vertical line.
+        path.cubic_to([before[0], before[1] - h], [after[0], after[1] - h], after)
+    } else {
+        // Arch rightward (+X) over the crossed horizontal line.
+        path.cubic_to([before[0] + h, before[1]], [after[0] + h, after[1]], after)
+    }
+}
 
 pub(super) fn paint_connector(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     points: &[Point],
     hops: &[Hop],
     selected: bool,
-    window: &mut Window,
+    out: &mut CanvasOut,
 ) {
     if points.len() < 2 {
         return;
@@ -32,40 +48,34 @@ pub(super) fn paint_connector(
     } else {
         color_ink()
     };
-    let sw = px(((if selected { STROKE + 0.8 } else { STROKE }) * camera.zoom).max(1.2) as f32);
-    let mut pb = PathBuilder::stroke(sw);
+    let sw = (((if selected { STROKE + 0.8 } else { STROKE }) * camera.zoom).max(1.2)) as f32;
+    let mut pb = Path::new();
 
     for (index, &pt) in points.iter().enumerate() {
-        let sp = to_screen(viewport, camera, pt);
+        let sp = to_screen(camera, pt);
         if index == 0 {
-            pb.move_to(sp);
+            pb = pb.move_to(sp);
             continue;
         }
         let prev = points[index - 1];
         let dx = signum_zero(pt.x - prev.x);
         let dy = signum_zero(pt.y - prev.y);
+        let horizontal = dy.abs() < 0.5;
+        let hop_r = (HOP_RADIUS * camera.zoom) as f32;
         for hop in hops.iter().filter(|h| h.segment == index - 1) {
             let before = Point::new(hop.at.x - dx * HOP_RADIUS, hop.at.y - dy * HOP_RADIUS);
             let after = Point::new(hop.at.x + dx * HOP_RADIUS, hop.at.y + dy * HOP_RADIUS);
-            let r = px((HOP_RADIUS * camera.zoom) as f32);
-            let sweep = dx > 0.0 || dy > 0.0;
-            pb.line_to(to_screen(viewport, camera, before));
-            pb.arc_to(
-                point(r, r),
-                px(0.0),
-                false,
-                sweep,
-                to_screen(viewport, camera, after),
-            );
+            let sb = to_screen(camera, before);
+            let sa = to_screen(camera, after);
+            pb = pb.line_to(sb);
+            pb = push_hop_arc(pb, sb, sa, hop_r, horizontal);
         }
-        pb.line_to(sp);
+        pb = pb.line_to(sp);
     }
 
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, stroke_color);
-    }
+    out.stroke_path(&pb, sw, stroke_color);
 
-    // Open V-shaped arrowhead at the end of the line (Rule A8)
+    // Open V-shaped arrowhead at the end of the line
     let tip_world = points[points.len() - 1];
     let prev_world = points[points.len() - 2];
     let vx = tip_world.x - prev_world.x;
@@ -86,55 +96,36 @@ pub(super) fn paint_connector(
             tip_world.x - ux * arrow_len - px_perp * wing,
             tip_world.y - uy * arrow_len - py_perp * wing,
         );
-        let mut arrow_pb = PathBuilder::stroke(sw);
-        arrow_pb.move_to(to_screen(viewport, camera, left_wing));
-        arrow_pb.line_to(to_screen(viewport, camera, tip_world));
-        arrow_pb.line_to(to_screen(viewport, camera, right_wing));
-        if let Ok(arrow_path) = arrow_pb.build() {
-            window.paint_path(arrow_path, stroke_color);
-        }
+        let arrow_pb = Path::new()
+            .move_to(to_screen(camera, left_wing))
+            .line_to(to_screen(camera, tip_world))
+            .line_to(to_screen(camera, right_wing));
+        out.stroke_path(&arrow_pb, sw, stroke_color);
     }
 
     // Selected line endpoint handles (reconnect) and segment midpoint handles (manual pathing)
     if selected {
         for handle in line_segment_handles(points) {
-            let sp = to_screen(viewport, camera, handle.midpoint);
-            let half = px(3.5);
-            window.paint_quad(quad(
-                Bounds::new(
-                    point(sp.x - half, sp.y - half),
-                    size(half * 2.0, half * 2.0),
-                ),
-                Corners::all(px(1.5)),
+            let sp = to_screen(camera, handle.midpoint);
+            let half = 3.5_f32;
+            out.fill_stroke_rounded_rect(
+                LocalRect::new(sp[0] - half, sp[1] - half, half * 2.0, half * 2.0),
+                1.5,
                 color_paper(),
-                Edges::all(px(1.5)),
+                1.5,
                 color_accent(),
-                BorderStyle::Solid,
-            ));
+            );
         }
         for end_pt in [points[0], points[points.len() - 1]] {
-            let sp = to_screen(viewport, camera, end_pt);
-            let r = px(4.5);
-            window.paint_quad(quad(
-                Bounds::new(point(sp.x - r, sp.y - r), size(r * 2.0, r * 2.0)),
-                Corners::all(r),
-                color_accent(),
-                Edges::all(px(1.5)),
-                color_paper(),
-                BorderStyle::Solid,
-            ));
+            let sp = to_screen(camera, end_pt);
+            out.fill_stroke_circle(sp[0], sp[1], 4.5, color_accent(), 1.5, color_paper());
         }
     }
 }
 
 /// Paint a connector's label text in a second pass after all connector strokes.
-///
-/// Labels placed cleanly beside the connector render with a transparent background so the
-/// stroke stays unbroken; a tight white knockout pill is painted only when the label overlaps
-/// the connector path (or a subtle accent frame is shown while dragging the label).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_connector_label(
-    viewport: Bounds<Pixels>,
     camera: Camera,
     points: &[Point],
     label: &str,
@@ -143,129 +134,69 @@ pub(super) fn paint_connector_label(
     label_font_size: f64,
     label_bold: bool,
     dragging: bool,
-    window: &mut Window,
-    cx: &mut App,
+    out: &mut CanvasOut,
 ) {
     if label.is_empty() || points.len() < 2 {
         return;
     }
     let font_size = (label_font_size * camera.zoom).max(6.5) as f32;
     let zoom = camera.zoom.max(1e-6);
-    let zoom_f32 = zoom as f32;
-    // Same wrapping as the SVG/PDF exports, so a long label never runs across the lane.
     let lines = wrap_connector_label(label, label_font_size, label_bold);
-    let line_count = lines.len().max(1);
-    let weight = if label_bold {
-        FontWeight::BOLD
-    } else {
-        FontWeight::NORMAL
-    };
-    let font = Font {
-        family: SharedString::from(label_font.to_owned()),
-        features: FontFeatures::default(),
-        fallbacks: None,
-        weight,
-        style: FontStyle::Normal,
-    };
-    let measured_w: f32 = lines
-        .iter()
-        .map(|line| {
-            let run = TextRun {
-                len: line.len(),
-                font: font.clone(),
-                color: color_ink(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            f32::from(
-                window
-                    .text_system()
-                    .shape_line(
-                        SharedString::from(line.clone()),
-                        px(font_size),
-                        &[run],
-                        None,
-                    )
-                    .width,
-            )
-        })
-        .fold(0.0_f32, f32::max);
-    let pad_x = (2.5 * zoom_f32).clamp(1.5, 4.0);
-    let pad_y = (1.0 * zoom_f32).clamp(0.5, 1.5);
-    let pill_w = px((measured_w + pad_x * 2.0).max(10.0));
-    let pill_h = px(line_count as f32 * font_size * 1.12 + pad_y * 2.0);
-    let pill_w_world = f64::from(f32::from(pill_w)) / zoom;
-    let pill_h_world = f64::from(f32::from(pill_h)) / zoom;
-    // Beside-the-line default plus optional user drag offset (shared with all exporters).
+    let (pill_w_world, pill_h_world) = estimate_line_label_box(label, label_font_size, label_bold);
     let Some(anchor) =
         line_label_center_with_offset(points, pill_w_world, pill_h_world, label_offset)
     else {
         return;
     };
     let overlaps = label_overlaps_path(points, anchor, pill_w_world, pill_h_world);
-    let sp = to_screen(viewport, camera, anchor);
-    let pill = Bounds::new(
-        point(sp.x - pill_w * 0.5, sp.y - pill_h * 0.5),
-        size(pill_w, pill_h),
-    );
-    let text_w = pill_w + px(4.0);
-    let text_bounds = Bounds::new(
-        point(sp.x - text_w * 0.5, sp.y - pill_h * 0.5),
-        size(text_w, pill_h),
-    );
+    let sp = to_screen(camera, anchor);
+    let pill_w = (pill_w_world * zoom).max(12.0) as f32;
+    let pill_h = (pill_h_world * zoom).max(12.0) as f32;
+    let pill = LocalRect::new(sp[0] - pill_w * 0.5, sp[1] - pill_h * 0.5, pill_w, pill_h);
+    let text_w = pill_w + 6.0;
+    let text_rect = LocalRect::new(sp[0] - text_w * 0.5, sp[1] - pill_h * 0.5, text_w, pill_h);
     let joined = lines.join("\n");
+
     if dragging {
         let bg = if overlaps {
             color_paper()
         } else {
             color_accent_soft()
         };
-        window.paint_quad(quad(
-            pill,
-            Corners::all(px(3.0)),
-            bg,
-            Edges::all(px(1.0)),
-            color_accent(),
-            BorderStyle::Solid,
-        ));
+        out.fill_stroke_rounded_rect(pill, 3.0, bg, 1.0, color_accent());
     } else if overlaps {
-        window.paint_quad(fill(pill, color_paper()));
+        out.fill_rect(pill, color_paper());
     }
-    paint_wrapped_text(
-        text_bounds,
+
+    out.push_text(
+        text_rect,
         &joined,
         label_font,
         font_size,
-        weight,
+        if label_bold {
+            WEIGHT_BOLD
+        } else {
+            WEIGHT_NORMAL
+        },
         color_ink(),
-        TextAlign::Center,
-        window,
-        cx,
+        Align::Center,
     );
 }
 
-pub(super) fn paint_preview_line(
-    viewport: Bounds<Pixels>,
-    camera: Camera,
-    points: &[Point],
-    window: &mut Window,
-) {
+pub(super) fn paint_preview_line(camera: Camera, points: &[Point], out: &mut CanvasOut) {
     if points.len() < 2 {
         return;
     }
-    let mut pb = PathBuilder::stroke(px(2.0)).dash_array(&[px(6.0), px(4.0)]);
+    let mut pb = Path::new();
     for (idx, &pt) in points.iter().enumerate() {
-        let sp = to_screen(viewport, camera, pt);
+        let sp = to_screen(camera, pt);
         if idx == 0 {
-            pb.move_to(sp);
+            pb = pb.move_to(sp);
         } else {
-            pb.line_to(sp);
+            pb = pb.line_to(sp);
         }
     }
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color_accent());
-    }
+    out.stroke_path_dashed(&pb, 2.0, &[6.0, 4.0], color_accent());
 }
 
 fn signum_zero(v: f64) -> f64 {

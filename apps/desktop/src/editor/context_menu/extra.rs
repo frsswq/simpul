@@ -1,618 +1,477 @@
-//! Context menu builders for Logo (including size scaling), attached Document callouts,
-//! bottom Visio Sheet tabs, empty canvas (shapes, columns, page breaks), and shared row widgets.
+//! Floating right-click context menu helpers and Logo / Header / Document / `PageBreak` /
+//! `SheetTab` / Empty-canvas item builders.
 
 use flow_core::{
     DEFAULT_LOGO_SCALE_PCT, DEFAULT_MAX_COLS_PER_PAGE, DocumentStyle, LOGO_SCALE_STEP_PCT,
-    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, StepKind, delete_column, insert_column,
-    page_break_columns, set_document, set_document_style, toggle_page_break,
+    MAX_LOGO_SCALE_PCT, MIN_LOGO_SCALE_PCT, Point, StepKind, compact_grid, delete_column,
+    insert_column, insert_lane_at, place_step, place_step_in_new_column, place_step_in_new_track,
+    renumber, reset_page_breaks, set_document, set_document_style, step_at_slot, toggle_page_break,
 };
-use gpui::{
-    Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
-};
-use gpui_component::h_flex;
+use rune::{Cursor, El, Tx, el, row};
 
 use super::super::FlowchartEditor;
-use super::super::actions::{PasteClipboard, ZoomFit};
+use super::super::icons::{shape_icon_svg, svg_icon};
 use super::super::pointer::nearest_page_break_column;
-use super::super::state::{
-    CONTEXT_MENU_SLOT, ContextMenuState, ContextMenuTarget, HeaderSelection,
-};
+use super::super::state::{CONTEXT_MENU_SLOT, ContextMenuState, HeaderSelection};
+use crate::canvas_geom::{GridDropTarget, hit_drop_target};
 use crate::theme::{
-    ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE, FOREGROUND,
-    HOVER, MUTED_FOREGROUND, RADIUS_SM, SPACE_0_5, SPACE_1, SPACE_2, TYPE_CONTROL, TYPE_LABEL,
-    font_features_tabular,
+    ACCENT, ACCENT_FOREGROUND, BORDER_SUBTLE, CARD, DESTRUCTIVE, FOREGROUND, HOVER, RADIUS_SM,
+    SPACE_0_5, SPACE_1, SPACE_2, TYPE_CAPTION, TYPE_CONTROL, WEIGHT_MEDIUM, WEIGHT_NORMAL, rgb,
+    typeset, typeset_with,
 };
 
-macro_rules! mod_key {
-    ($suffix:literal) => {{
-        #[cfg(target_os = "macos")]
-        {
-            concat!("Cmd+", $suffix)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            concat!("Ctrl+", $suffix)
-        }
-    }};
+pub(super) fn ctx_divider() -> El {
+    el().w_full().h(1.0).my(SPACE_0_5).fill(rgb(BORDER_SUBTLE))
 }
 
-impl FlowchartEditor {
-    /// Select the header title or code under a right-click and target it with the menu.
-    pub(super) fn select_header_for_menu(
-        &mut self,
-        field: HeaderSelection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> ContextMenuTarget {
-        self.selection.clear();
-        self.selected_lane = None;
-        self.update_chrome(|chrome| {
-            chrome.selected_header = Some(field);
-            chrome.selected_document = None;
-        });
-        self.sync_inspector_inputs(window, cx);
-        ContextMenuTarget::Header(field)
-    }
-
-    pub(super) fn populate_header_menu(
-        panel: Stateful<Div>,
-        field: HeaderSelection,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let (label, key) = match field {
-            HeaderSelection::Title => ("Flowchart Title", "title"),
-            HeaderSelection::Code => ("Flowchart Code", "code"),
-        };
-        panel.child(ctx_section_label(label)).child(ctx_item(
-            "ctx-header-edit",
-            "Edit Text",
-            Some("F2"),
-            false,
-            cx.listener(move |this, _, window, cx| {
-                this.slots
-                    .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                this.begin_inline_header_edit(key, window, cx);
-            }),
-        ))
-    }
-
-    pub(super) fn populate_logo_menu(
-        &self,
-        mut panel: Stateful<Div>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let has_logo = self.flow().logo.is_some();
-        let pct = self.flow().effective_logo_scale_pct();
-        let can_shrink = pct > MIN_LOGO_SCALE_PCT;
-        let can_grow = pct < MAX_LOGO_SCALE_PCT;
-
-        panel = panel.child(ctx_section_label("Flowchart Logo"));
-
-        if has_logo {
-            let smaller_pct = pct
-                .saturating_sub(LOGO_SCALE_STEP_PCT)
-                .max(MIN_LOGO_SCALE_PCT);
-            let larger_pct = pct
-                .saturating_add(LOGO_SCALE_STEP_PCT)
-                .min(MAX_LOGO_SCALE_PCT);
-            panel = panel
-                .child(
-                    h_flex()
-                        .w_full()
-                        .h(px(30.0))
-                        .px(px(SPACE_2))
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(TYPE_CONTROL.size))
-                                .text_color(rgb(FOREGROUND))
-                                .child("Size"),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(SPACE_1))
-                                .child(size_step_btn(
-                                    "ctx-logo-smaller",
-                                    "-",
-                                    can_shrink,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.action_set_logo_scale_pct(Some(smaller_pct), cx);
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .id("ctx-logo-reset-size")
-                                        .w(px(42.0))
-                                        .h(px(22.0))
-                                        .rounded(px(RADIUS_SM))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(HOVER)))
-                                        .font_features(font_features_tabular())
-                                        .text_size(px(TYPE_LABEL.size))
-                                        .text_color(rgb(if pct == DEFAULT_LOGO_SCALE_PCT {
-                                            MUTED_FOREGROUND
-                                        } else {
-                                            ACCENT_FOREGROUND
-                                        }))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.action_set_logo_scale_pct(None, cx);
-                                        }))
-                                        .child(format!("{pct}%")),
-                                )
-                                .child(size_step_btn(
-                                    "ctx-logo-larger",
-                                    "+",
-                                    can_grow,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.action_set_logo_scale_pct(Some(larger_pct), cx);
-                                    }),
-                                )),
-                        ),
-                )
-                .child(ctx_divider())
-                .child(ctx_item(
-                    "ctx-logo-replace",
-                    "Replace Logo Image...",
-                    None,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.action_replace_logo(cx);
-                    }),
-                ))
-                .child(ctx_divider())
-                .child(ctx_item(
-                    "ctx-logo-remove",
-                    "Remove Logo",
-                    None,
-                    true,
-                    cx.listener(|this, _, _, cx| {
-                        this.action_remove_logo(cx);
-                    }),
-                ));
-        } else {
-            panel = panel.child(ctx_item(
-                "ctx-logo-add",
-                "Add Logo Image...",
-                None,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.action_replace_logo(cx);
-                }),
-            ));
-        }
-        panel
-    }
-
-    pub(super) fn populate_document_menu(
-        &self,
-        mut panel: Stateful<Div>,
-        step_id: String,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let doc_style = self
-            .flow()
-            .steps
-            .iter()
-            .find(|s| s.id == step_id)
-            .map_or(DocumentStyle::Single, |s| s.document_style);
-        let id_edit = step_id.clone();
-        let id_single = step_id.clone();
-        let id_multi = step_id.clone();
-        let id_remove = step_id;
-
-        panel = panel
-            .child(ctx_section_label("Document"))
-            .child(ctx_item(
-                "ctx-doc-edit",
-                "Edit Document Text",
-                Some("F2"),
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.begin_inline_document_edit(&id_edit, window, cx);
-                }),
-            ))
-            .child(ctx_divider())
-            .child(ctx_kind_item(
-                "ctx-doc-single",
-                "Single Document",
-                doc_style == DocumentStyle::Single,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.apply_edit_and_sync(
-                        |f| set_document_style(f, &id_single, DocumentStyle::Single),
-                        window,
-                        cx,
-                    );
-                }),
-            ))
-            .child(ctx_kind_item(
-                "ctx-doc-multi",
-                "Multiple Documents",
-                doc_style == DocumentStyle::Multiple,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.apply_edit_and_sync(
-                        |f| set_document_style(f, &id_multi, DocumentStyle::Multiple),
-                        window,
-                        cx,
-                    );
-                }),
-            ))
-            .child(ctx_divider())
-            .child(ctx_item(
-                "ctx-doc-remove",
-                "Delete Document",
-                Some("Del"),
-                true,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.update_chrome(|chrome| chrome.selected_document = None);
-                    this.apply_edit_and_sync(|f| set_document(f, &id_remove, None), window, cx);
-                }),
-            ));
-        panel
-    }
-
-    pub(super) fn populate_sheet_tab_menu(
-        &self,
-        mut panel: Stateful<Div>,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let sheet_count = self.sheets.len();
-        let can_delete = sheet_count > 1;
-        let can_left = index > 0;
-        let can_right = index + 1 < sheet_count;
-
-        panel = panel
-            .child(ctx_section_label("Sheet"))
-            .child(ctx_item(
-                "ctx-sheet-rename",
-                "Rename Sheet",
-                None,
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.switch_sheet(index, window, cx);
-                    this.begin_inline_sheet_rename(index, window, cx);
-                }),
-            ))
-            .child(ctx_item(
-                "ctx-sheet-duplicate",
-                "Duplicate Sheet",
-                None,
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.duplicate_sheet(index, window, cx);
-                }),
-            ));
-
-        if can_left || can_right {
-            panel = panel.child(ctx_divider());
-            if can_left {
-                panel = panel.child(ctx_item(
-                    "ctx-sheet-left",
-                    "Move Left",
-                    None,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.slots
-                            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                        this.move_sheet(index, -1, cx);
-                    }),
-                ));
-            }
-            if can_right {
-                panel = panel.child(ctx_item(
-                    "ctx-sheet-right",
-                    "Move Right",
-                    None,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.slots
-                            .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                        this.move_sheet(index, 1, cx);
-                    }),
-                ));
-            }
-        }
-
-        if can_delete {
-            panel = panel.child(ctx_divider()).child(ctx_item(
-                "ctx-sheet-delete",
-                "Delete Sheet",
-                None,
-                true,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.delete_sheet(index, window, cx);
-                }),
-            ));
-        }
-
-        panel
-    }
-
-    pub(super) fn populate_empty_menu(
-        &self,
-        mut panel: Stateful<Div>,
-        world_pt: Point,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let cached = self.cached_full_layout();
-        let layout = &*cached.layout;
-        let nearest_col = nearest_page_break_column(layout, world_pt.x);
-        let active_breaks = page_break_columns(self.flow(), DEFAULT_MAX_COLS_PER_PAGE);
-        let clicked_col: Option<u16> = layout
-            .columns
-            .iter()
-            .enumerate()
-            .find(|(_, band)| world_pt.x >= band.x && world_pt.x <= band.right())
-            .and_then(|(idx, _)| u16::try_from(idx).ok());
-
-        panel = panel
-            .child(ctx_section_label("Add Shape Here"))
-            .children(StepKind::STENCIL.into_iter().map(|kind| {
-                ctx_item(
-                    format!("ctx-add-{kind:?}"),
-                    format!("Add {}", kind.label()),
-                    None,
-                    false,
-                    cx.listener(move |this, _, window, cx| {
-                        this.place_shape_from_context_menu(kind, world_pt, window, cx);
-                    }),
-                )
-            }))
-            .child(ctx_divider());
-
-        let insert_col_at = clicked_col.or(nearest_col);
-        if let Some(col_at) = insert_col_at {
-            let col_display = usize::from(col_at) + 1;
-            panel = panel.child(ctx_item(
-                "ctx-empty-insert-col",
-                format!("Insert Column Before Col {col_display}"),
-                None,
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.apply_edit_and_sync(|flow| insert_column(flow, col_at), window, cx);
-                    this.set_status(
-                        format!("Inserted empty column before column {col_display}."),
-                        false,
-                        cx,
-                    );
-                }),
-            ));
-        }
-        if let Some(del_col) = clicked_col
-            && layout.columns.len() > 1
-        {
-            let col_display = usize::from(del_col) + 1;
-            panel = panel.child(ctx_item(
-                "ctx-empty-delete-col",
-                format!("Delete Column {col_display}"),
-                None,
-                true,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.apply_edit_and_sync(|flow| delete_column(flow, del_col), window, cx);
-                    this.set_status(format!("Deleted column {col_display}."), false, cx);
-                }),
-            ));
-        }
-        if insert_col_at.is_some() {
-            panel = panel.child(ctx_divider());
-        }
-
-        if let Some(seam_col) = nearest_col {
-            let col_display = usize::from(seam_col) + 1;
-            let exists = active_breaks.contains(&seam_col);
-            let label = if exists {
-                format!("Remove Page Break (Col {col_display})")
-            } else {
-                format!("Insert Page Break Before Col {col_display}")
-            };
-            panel = panel.child(ctx_item(
-                "ctx-empty-toggle-pb",
-                label,
-                None,
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.apply_edit_and_sync(
-                        |flow| toggle_page_break(flow, seam_col, DEFAULT_MAX_COLS_PER_PAGE),
-                        window,
-                        cx,
-                    );
-                    this.set_status(
-                        if exists {
-                            format!("Removed page break before column {col_display}.")
-                        } else {
-                            format!("Inserted page break before column {col_display}.")
-                        },
-                        false,
-                        cx,
-                    );
-                }),
-            ));
-        }
-        if nearest_col.is_some() {
-            panel = panel.child(ctx_divider());
-        }
-        if self.has_clipboard(cx) {
-            panel = panel.child(ctx_item(
-                "ctx-empty-paste",
-                "Paste",
-                Some(mod_key!("V")),
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.slots
-                        .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                    this.action_paste(&PasteClipboard, window, cx);
-                }),
-            ));
-        }
-        panel.child(ctx_item(
-            "ctx-empty-fit",
-            "Fit to Window",
-            Some(mod_key!("0")),
-            false,
-            cx.listener(|this, _, window, cx| {
-                this.slots
-                    .update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
-                this.action_zoom_fit(&ZoomFit, window, cx);
-            }),
-        ))
-    }
-}
-
-fn size_step_btn(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let mut el = div()
-        .id(id)
-        .w(px(22.0))
-        .h(px(22.0))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(rgb(if enabled { BORDER } else { BORDER_SUBTLE }))
-        .bg(rgb(CARD))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(TYPE_CONTROL.size))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(if enabled {
-            FOREGROUND
-        } else {
-            MUTED_FOREGROUND
-        }))
-        .child(label);
-    if enabled {
-        el = el
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)).border_color(rgb(ACCENT_BORDER)))
-            .on_click(on_click);
-    }
-    el
-}
-
-pub(super) fn ctx_divider() -> impl IntoElement {
-    div()
-        .w_full()
-        .h(px(1.0))
-        .my(px(SPACE_1))
-        .bg(rgb(BORDER_SUBTLE))
-}
-
-pub(super) fn ctx_section_label(label: &'static str) -> impl IntoElement {
-    div()
-        .px(px(SPACE_2))
-        .py(px(SPACE_0_5))
-        .text_size(px(TYPE_LABEL.size))
-        .line_height(px(TYPE_LABEL.line_height))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(MUTED_FOREGROUND))
-        .child(label)
+pub(super) fn ctx_section_label(label: &str) -> El {
+    el().w_full()
+        .px(SPACE_2)
+        .pt(SPACE_1)
+        .pb(2.0)
+        .child(typeset(TYPE_CAPTION, label))
 }
 
 pub(super) fn ctx_item(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    shortcut: Option<&'static str>,
-    danger: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let fg = if danger { DESTRUCTIVE } else { FOREGROUND };
-    let mut row = h_flex()
-        .id(ElementId::Name(id.into()))
+    key: String,
+    label: &str,
+    shortcut: Option<&str>,
+    destructive: bool,
+    on_press: impl Fn(&mut FlowchartEditor, &mut Tx) + 'static,
+) -> El {
+    let color = if destructive { DESTRUCTIVE } else { FOREGROUND };
+    let mut r = row()
+        .key(key)
         .w_full()
-        .h(px(28.0))
-        .px(px(SPACE_2))
-        .rounded(px(RADIUS_SM))
+        .h(26.0)
+        .px(SPACE_2)
         .items_center()
         .justify_between()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER)))
-        .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(TYPE_CONTROL.size))
-                .line_height(px(TYPE_CONTROL.line_height))
-                .text_color(rgb(fg))
-                .child(label.into()),
-        );
+        .radius(RADIUS_SM)
+        .fill(rgb(CARD))
+        .hover(rgb(HOVER))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+            s.slots.update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+            on_press(s, tx);
+        })
+        .child(typeset_with(TYPE_CONTROL, WEIGHT_NORMAL, color, label));
     if let Some(sc) = shortcut {
-        row = row.child(
-            div()
-                .text_size(px(TYPE_LABEL.size))
-                .line_height(px(TYPE_LABEL.line_height))
-                .text_color(rgb(MUTED_FOREGROUND))
-                .child(sc),
-        );
+        r = r.child(typeset(TYPE_CAPTION, sc));
     }
-    row
+    r
 }
 
 pub(super) fn ctx_kind_item(
-    id: impl Into<SharedString>,
-    label: &'static str,
+    key: String,
+    kind: StepKind,
     active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    h_flex()
-        .id(ElementId::Name(id.into()))
+    on_press: impl Fn(&mut FlowchartEditor, &mut Tx) + 'static,
+) -> El {
+    let fg = if active {
+        ACCENT_FOREGROUND
+    } else {
+        FOREGROUND
+    };
+    row()
+        .key(key)
         .w_full()
-        .h(px(26.0))
-        .px(px(SPACE_2))
-        .rounded(px(RADIUS_SM))
-        .bg(rgb(if active { ACCENT } else { CARD }))
+        .h(26.0)
+        .px(SPACE_2)
+        .gap(SPACE_2)
         .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgb(if active { ACCENT } else { HOVER })))
-        .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(TYPE_CONTROL.size))
-                .line_height(px(TYPE_CONTROL.line_height))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
+        .radius(RADIUS_SM)
+        .fill(rgb(if active { ACCENT } else { CARD }))
+        .hover(rgb(if active { ACCENT } else { HOVER }))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+            s.slots.update(&CONTEXT_MENU_SLOT, ContextMenuState::close);
+            on_press(s, tx);
+        })
+        .child(svg_icon(shape_icon_svg(kind), 15.0, fg))
+        .child(typeset_with(
+            TYPE_CONTROL,
+            if active { WEIGHT_MEDIUM } else { WEIGHT_NORMAL },
+            fg,
+            kind.label(),
+        ))
+}
+
+impl FlowchartEditor {
+    pub(super) fn build_document_menu_items(&self, step_id: &str) -> Vec<El> {
+        let Some(step) = self.flow().steps.iter().find(|s| s.id == step_id) else {
+            return Vec::new();
+        };
+        let sid_edit = step_id.to_owned();
+        let sid_single = step_id.to_owned();
+        let sid_multi = step_id.to_owned();
+        let sid_del = step_id.to_owned();
+        let is_multi = step.document_style == DocumentStyle::Multiple;
+
+        vec![
+            ctx_item(
+                "ctx-doc-edit".to_owned(),
+                "Edit Document Text",
+                Some("F2"),
+                false,
+                move |s, tx| {
+                    s.begin_inline_document_edit(&sid_edit, tx);
+                },
+            ),
+            ctx_divider(),
+            ctx_item(
+                "ctx-doc-single".to_owned(),
+                if is_multi {
+                    "Single Document"
                 } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active {
-                    ACCENT_FOREGROUND
+                    "Single Document (Active)"
+                },
+                None,
+                false,
+                move |s, tx| {
+                    s.apply_edit_and_sync(
+                        |f| set_document_style(f, &sid_single, DocumentStyle::Single),
+                        Some(tx),
+                    );
+                },
+            ),
+            ctx_item(
+                "ctx-doc-multi".to_owned(),
+                if is_multi {
+                    "Multiple Documents (Active)"
                 } else {
-                    FOREGROUND
-                }))
-                .child(label),
-        )
-        .children(active.then(|| {
-            div()
-                .text_size(px(TYPE_LABEL.size))
-                .text_color(rgb(ACCENT_FOREGROUND))
-                .child("Current")
-        }))
+                    "Multiple Documents"
+                },
+                None,
+                false,
+                move |s, tx| {
+                    s.apply_edit_and_sync(
+                        |f| set_document_style(f, &sid_multi, DocumentStyle::Multiple),
+                        Some(tx),
+                    );
+                },
+            ),
+            ctx_divider(),
+            ctx_item(
+                "ctx-doc-del".to_owned(),
+                "Remove Document",
+                Some("Del"),
+                true,
+                move |s, tx| {
+                    s.update_chrome(|c| c.selected_document = None);
+                    s.apply_edit_and_sync(|f| set_document(f, &sid_del, None), Some(tx));
+                },
+            ),
+        ]
+    }
+
+    pub(super) fn build_logo_menu_items(&self) -> Vec<El> {
+        let cur_pct = self.flow().effective_logo_scale_pct();
+        let smaller = cur_pct
+            .saturating_sub(LOGO_SCALE_STEP_PCT)
+            .max(MIN_LOGO_SCALE_PCT);
+        let larger = cur_pct
+            .saturating_add(LOGO_SCALE_STEP_PCT)
+            .min(MAX_LOGO_SCALE_PCT);
+        let scale_row = row()
+            .w_full()
+            .h(28.0)
+            .px(SPACE_2)
+            .items_center()
+            .justify_between()
+            .child(typeset(TYPE_CAPTION, format!("Size: {cur_pct}%")))
+            .child(
+                row()
+                    .gap(SPACE_1)
+                    .child(
+                        el().key("ctx-logo-minus")
+                            .size(22.0, 22.0)
+                            .center()
+                            .radius(RADIUS_SM)
+                            .hover(rgb(HOVER))
+                            .cursor(Cursor::Pointer)
+                            .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                                s.action_set_logo_scale_pct(Some(smaller), tx);
+                            })
+                            .child(typeset_with(TYPE_CONTROL, WEIGHT_MEDIUM, FOREGROUND, "-")),
+                    )
+                    .child(
+                        el().key("ctx-logo-reset")
+                            .px(6.0)
+                            .h(22.0)
+                            .center()
+                            .radius(RADIUS_SM)
+                            .hover(rgb(HOVER))
+                            .cursor(Cursor::Pointer)
+                            .on_press(|s: &mut FlowchartEditor, tx: &mut Tx| {
+                                s.action_set_logo_scale_pct(None, tx);
+                            })
+                            .child(typeset(TYPE_CAPTION, format!("{DEFAULT_LOGO_SCALE_PCT}%"))),
+                    )
+                    .child(
+                        el().key("ctx-logo-plus")
+                            .size(22.0, 22.0)
+                            .center()
+                            .radius(RADIUS_SM)
+                            .hover(rgb(HOVER))
+                            .cursor(Cursor::Pointer)
+                            .on_press(move |s: &mut FlowchartEditor, tx: &mut Tx| {
+                                s.action_set_logo_scale_pct(Some(larger), tx);
+                            })
+                            .child(typeset_with(TYPE_CONTROL, WEIGHT_MEDIUM, FOREGROUND, "+")),
+                    ),
+            );
+        vec![
+            scale_row,
+            ctx_divider(),
+            ctx_item(
+                "ctx-logo-replace".to_owned(),
+                "Replace Logo Image...",
+                None,
+                false,
+                Self::action_replace_logo,
+            ),
+            ctx_item(
+                "ctx-logo-remove".to_owned(),
+                "Remove Logo",
+                None,
+                true,
+                |s, tx| {
+                    s.action_remove_logo(tx);
+                },
+            ),
+        ]
+    }
+
+    #[allow(clippy::unused_self)]
+    pub(super) fn build_header_menu_items(&self, hdr: HeaderSelection) -> Vec<El> {
+        let key = match hdr {
+            HeaderSelection::Title => "title",
+            HeaderSelection::Code => "code",
+        };
+        let label = match hdr {
+            HeaderSelection::Title => "Edit Title Text",
+            HeaderSelection::Code => "Edit Code Text",
+        };
+        vec![ctx_item(
+            "ctx-header-edit".to_owned(),
+            label,
+            Some("F2"),
+            false,
+            move |s, tx| s.begin_inline_header_edit(key, tx),
+        )]
+    }
+
+    #[allow(clippy::unused_self)]
+    pub(super) fn build_page_break_menu_items(&self, col: u16) -> Vec<El> {
+        vec![
+            ctx_item(
+                "ctx-pb-remove".to_owned(),
+                &format!("Remove Page Break (Before Col {})", usize::from(col) + 1),
+                None,
+                false,
+                move |s, tx| {
+                    s.apply_edit_and_sync(
+                        |f| toggle_page_break(f, col, DEFAULT_MAX_COLS_PER_PAGE),
+                        Some(tx),
+                    );
+                },
+            ),
+            ctx_item(
+                "ctx-pb-reset".to_owned(),
+                "Turn Off Page Splitting",
+                None,
+                true,
+                |s, tx| {
+                    s.apply_edit_and_sync(reset_page_breaks, Some(tx));
+                },
+            ),
+        ]
+    }
+
+    pub(super) fn build_sheet_tab_menu_items(&self, index: usize) -> Vec<El> {
+        let count = self.sheets.len();
+        let mut items = vec![
+            ctx_item(
+                "ctx-tab-rename".to_owned(),
+                "Rename Sheet",
+                None,
+                false,
+                move |s, tx| {
+                    s.begin_inline_sheet_rename(index, tx);
+                },
+            ),
+            ctx_item(
+                "ctx-tab-dup".to_owned(),
+                "Duplicate Sheet",
+                None,
+                false,
+                move |s, tx| s.duplicate_sheet(index, tx),
+            ),
+        ];
+        if index > 0 {
+            items.push(ctx_item(
+                "ctx-tab-left".to_owned(),
+                "Move Left",
+                None,
+                false,
+                move |s, tx| s.move_sheet(index, -1, tx),
+            ));
+        }
+        if index + 1 < count {
+            items.push(ctx_item(
+                "ctx-tab-right".to_owned(),
+                "Move Right",
+                None,
+                false,
+                move |s, tx| s.move_sheet(index, 1, tx),
+            ));
+        }
+        if count > 1 {
+            items.push(ctx_divider());
+            items.push(ctx_item(
+                "ctx-tab-del".to_owned(),
+                "Delete Sheet",
+                None,
+                true,
+                move |s, tx| s.delete_sheet(index, tx),
+            ));
+        }
+        items
+    }
+
+    pub(super) fn build_empty_menu_items(&self, world_pt: Point) -> Vec<El> {
+        let mut items = vec![ctx_section_label("Insert Shape Here")];
+        for kind in StepKind::STENCIL {
+            items.push(ctx_kind_item(
+                format!("ctx-ins-{kind:?}"),
+                kind,
+                false,
+                move |s, tx| {
+                    let cached = s.cached_full_layout();
+                    let flow = s.flow().clone();
+                    if let Some(target) = hit_drop_target(&flow, &cached.layout, world_pt) {
+                        let (next, added) = match target {
+                            GridDropTarget::Cell(slot) => {
+                                if step_at_slot(&flow, &slot).is_some() {
+                                    place_step_in_new_column(
+                                        &flow, kind, &slot.lane, slot.track, slot.col,
+                                    )
+                                } else {
+                                    place_step(&flow, kind, slot)
+                                }
+                            }
+                            GridDropTarget::InsertColumn { lane, track, col } => {
+                                place_step_in_new_column(&flow, kind, &lane, track, col)
+                            }
+                            GridDropTarget::InsertTrack {
+                                lane,
+                                insert_track,
+                                col,
+                            } => place_step_in_new_track(&flow, kind, &lane, insert_track, col),
+                        };
+                        if let Some(new_id) = added
+                            && s.history_mut().push(next)
+                        {
+                            s.selection.clear();
+                            s.selection.insert(new_id.clone());
+                            s.reconcile_after_flow_change(Some(tx));
+                            s.sync_inspector_inputs();
+                            s.begin_inline_edit(&new_id, tx);
+                        }
+                    }
+                },
+            ));
+        }
+        items.push(ctx_divider());
+        items.push(ctx_item(
+            "ctx-paste".to_owned(),
+            "Paste",
+            None,
+            false,
+            |s, tx| {
+                s.action_paste(tx);
+            },
+        ));
+        items.push(ctx_item(
+            "ctx-add-lane".to_owned(),
+            "Add Swimlane",
+            None,
+            false,
+            |s, tx| {
+                let idx = s.flow().lanes.len();
+                let name = format!("Role {}", idx + 1);
+                s.apply_edit_and_sync(|f| insert_lane_at(f, idx, &name).0, Some(tx));
+            },
+        ));
+        let cached = self.cached_full_layout();
+        let clicked_col = cached
+            .layout
+            .columns
+            .iter()
+            .find(|c| world_pt.x >= c.x && world_pt.x <= c.x + c.width)
+            .map(|c| c.col);
+        let nearest_col = nearest_page_break_column(&cached.layout, world_pt.x);
+        if let Some(col_at) = clicked_col.or(nearest_col) {
+            let col_display = usize::from(col_at) + 1;
+            items.push(ctx_item(
+                "ctx-empty-insert-col".to_owned(),
+                &format!("Insert Column Before Col {col_display}"),
+                None,
+                false,
+                move |s, tx| {
+                    s.apply_edit_and_sync(|f| insert_column(f, col_at), Some(tx));
+                    s.set_status(
+                        format!("Inserted empty column before column {col_display}."),
+                        false,
+                    );
+                },
+            ));
+        }
+        if let Some(del_col) = clicked_col
+            && cached.layout.columns.len() > 1
+        {
+            let col_display = usize::from(del_col) + 1;
+            items.push(ctx_item(
+                "ctx-empty-delete-col".to_owned(),
+                &format!("Delete Column {col_display}"),
+                None,
+                true,
+                move |s, tx| {
+                    s.apply_edit_and_sync(|f| delete_column(f, del_col), Some(tx));
+                    s.set_status(format!("Deleted column {col_display}."), false);
+                },
+            ));
+        }
+        if let Some(pb_col) = nearest_col {
+            items.push(ctx_item(
+                "ctx-pb-toggle".to_owned(),
+                &format!("Toggle Page Break (Col {})", usize::from(pb_col) + 1),
+                None,
+                false,
+                move |s, tx| {
+                    s.apply_edit_and_sync(
+                        |f| toggle_page_break(f, pb_col, DEFAULT_MAX_COLS_PER_PAGE),
+                        Some(tx),
+                    );
+                },
+            ));
+        }
+        items.push(ctx_divider());
+        items.push(ctx_item(
+            "ctx-renumber".to_owned(),
+            "Number Shapes",
+            None,
+            false,
+            |s, tx| s.apply_edit_and_sync(renumber, Some(tx)),
+        ));
+        items.push(ctx_item(
+            "ctx-compact".to_owned(),
+            "Compact Grid",
+            None,
+            false,
+            |s, tx| s.apply_edit_and_sync(compact_grid, Some(tx)),
+        ));
+        items
+    }
 }

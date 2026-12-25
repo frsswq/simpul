@@ -1,5 +1,5 @@
-//! Main GPUI desktop editor view: two-row Figma-style top ribbon, fixed slim stencil rail,
-//! custom `canvas()` viewport, direct manipulation, `AutoConnect`, and inline step editing.
+//! Main Rune desktop editor view: two-row Figma-style top ribbon, fixed slim stencil rail,
+//! vector + overlay canvas viewport, direct manipulation, `AutoConnect`, and inline editing.
 
 mod actions;
 mod commands;
@@ -20,30 +20,19 @@ mod state;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::Instant;
 
 use flow_core::{
-    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, OffPageConnector, StepKind, TextStylePatch, Workbook, page_break_columns,
-    set_column_gap, set_layout_spacing, set_row_gap, split_flow_pages, update_step_number,
+    DEFAULT_COALESCE_WINDOW, DEFAULT_MAX_COLS_PER_PAGE, DraftStore, Flow, OffPageConnector,
+    StepKind, Workbook, page_break_columns, split_flow_pages,
 };
-use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton, ParentElement as _, Pixels,
-    Render, Styled as _, Subscription, Window, px, rgb,
-};
-use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::{h_flex, v_flex};
-use simpul_kernel::{CommandRegistry, Seq, StateSlots};
+use rune::{App, Cx, El, Key, KeyEvent, MenuItem, TextEdit, Tx, Waker, col, row};
+use simpul_kernel::{CommandRegistry, Seq, StateSlots, Token};
 
-pub(crate) use self::actions::{
-    CancelAction, CompactGrid, CopySelected, CutSelected, DeleteSelected, DuplicateSelected,
-    EditSelectedStep, ExportDrawio, ExportPdf, ExportPng, ExportSvg, ExportVsdx, NewFlow,
-    OpenCommandPalette, OpenFlow, PasteClipboard, Quit, Redo, RenumberSteps, SaveFlow, SaveFlowAs,
-    SelectAll, StartConnectMode, ToggleMinimap, ToggleOutline, TogglePerfHud, Undo, ZoomFit,
-    ZoomIn, ZoomOut,
-};
 use self::commands::default_command_registry;
+use self::discard::ActiveDiscardPrompt;
+use self::drafts::DraftWriteReply;
 use self::layout_cache::LayoutCache;
 use self::perf::{PERF_SLOT, PerfMonitorHandle};
 pub(crate) use self::perf::{PerfConfig, emit_launch_mark};
@@ -59,6 +48,10 @@ use self::state::{
 };
 pub use self::state::{verify_desktop_state_machines, verify_desktop_state_machines_with_traces};
 use crate::camera::Camera;
+use crate::theme::{
+    FORMAT_BAR_HEIGHT, PAGE_TAB_HEIGHT, PASTEBOARD, SHAPES_RAIL_WIDTH, STATUS_BAR_HEIGHT,
+    TOOLBAR_HEIGHT, rgb,
+};
 
 pub(crate) struct FlowchartEditor {
     sheets: Vec<SheetState>,
@@ -69,50 +62,48 @@ pub(crate) struct FlowchartEditor {
     selected_lane: Option<String>,
     quick_kind: StepKind,
     camera: Camera,
-    canvas_bounds: Bounds<Pixels>,
-    zoom_slider_bounds: Bounds<Pixels>,
+    canvas_rect: [f32; 4],
+    window_size: (f32, f32),
     needs_initial_fit: bool,
+    needs_layout_probe: bool,
+    last_clock: f64,
     slots: StateSlots,
     commands: CommandRegistry,
     space_pan_held: bool,
     mode: EditorMode,
     hover: HoverState,
     hover_seq: Seq,
+    pending_hover_grace: Option<(Token, f64)>,
     open_state: OpenFileState,
     open_seq: Seq,
     save_state: SaveFileState,
     save_seq: Seq,
     discard_state: DiscardPromptState,
     discard_seq: Seq,
+    active_discard_prompt: Option<ActiveDiscardPrompt>,
     draft_autosave: DraftAutosaveState,
     draft_autosave_seq: Seq,
-    focus_handle: FocusHandle,
+    pending_draft_debounce: Option<(Token, f64)>,
+    draft_reply_tx: mpsc::Sender<DraftWriteReply>,
+    draft_reply_rx: mpsc::Receiver<DraftWriteReply>,
+    waker: Option<Waker>,
 
-    // In-place step text editing & command palette search widgets
-    inline_editor: Entity<TextareaState>,
-    palette_query_input: Entity<InputState>,
+    // Editable text state (inline canvas edit, command palette, ribbon inputs, outline)
+    inline_editor: TextEdit,
+    palette_query: TextEdit,
+    font_size_input: TextEdit,
+    spacing_h_input: TextEdit,
+    spacing_v_input: TextEdit,
+    step_number_input: TextEdit,
+    font_search_input: TextEdit,
+    outline_input: TextEdit,
 
-    // Top ribbon numeric & contextual inputs
-    font_size_input: Entity<InputState>,
-    spacing_h_input: Entity<InputState>,
-    spacing_v_input: Entity<InputState>,
-    step_number_input: Entity<InputState>,
-    syncing_inputs: bool,
-    needs_inspector_sync: bool,
-
-    // File tracking, local draft persistence & subscriptions
+    // File tracking, local draft persistence & cached layout
     current_file: Option<PathBuf>,
     draft_store: Option<DraftStore>,
     wall_clock_secs: fn() -> u64,
     last_window_title: String,
     layout_cache: LayoutCache,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Focusable for FlowchartEditor {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
 }
 
 impl FlowchartEditor {
@@ -121,9 +112,8 @@ impl FlowchartEditor {
         startup_document: StartupDocument,
         startup_inspect: StartupInspectOptions,
         perf_config: PerfConfig,
+        initial_window_size: (f32, f32),
         wall_clock_secs: fn() -> u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
     ) -> Self {
         let draft_store = drafts_dir.map(DraftStore::new);
         let initial_drafts = draft_store
@@ -141,184 +131,8 @@ impl FlowchartEditor {
             .into_iter()
             .map(SheetState::from_sheet)
             .collect();
-        let focus_handle = cx.focus_handle();
 
-        let inline_editor = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
-        let palette_query_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Type a command or shortcut..."));
-        let font_size_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mixed"));
-        let spacing_h_input = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
-        let spacing_v_input = cx.new(|cx| InputState::new(window, cx).placeholder("56"));
-        let step_number_input = cx.new(|cx| InputState::new(window, cx).placeholder("1"));
-
-        let mut subscriptions = Vec::new();
-
-        // Inline step editor events (Rule E2: Enter saves, Shift+Enter newline, Blur saves).
-        // Because `mode` transitions out of `InlineEditing` before focus shifts on Escape or
-        // reconciliation, Blur only commits when `mode` is still `EditorMode::InlineEditing`.
-        subscriptions.push(cx.subscribe_in(
-            &inline_editor,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if this.mode.is_editing()
-                    && matches!(
-                        event,
-                        InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur
-                    )
-                {
-                    let value = state.read(cx).value().to_string();
-                    this.commit_inline_edit(Some(value), window, cx);
-                }
-            },
-        ));
-
-        // Ribbon font size numeric input (commit on Enter or Blur)
-        subscriptions.push(cx.subscribe_in(
-            &font_size_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if !this.syncing_inputs
-                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                {
-                    let raw = state.read(cx).value().trim().to_owned();
-                    if let Ok(parsed) = raw.parse::<u16>()
-                        && let Some(target) = this.current_text_target()
-                    {
-                        let clamped = parsed.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
-                        this.apply_text_patch(
-                            &target,
-                            TextStylePatch::Size(Some(clamped)),
-                            window,
-                            cx,
-                        );
-                    } else {
-                        this.sync_inspector_inputs(window, cx);
-                    }
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.focus_handle.focus(window, cx);
-                    }
-                }
-            },
-        ));
-
-        // Ribbon horizontal margin/spacing input (per-column when a step is selected, else global)
-        subscriptions.push(cx.subscribe_in(
-            &spacing_h_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if !this.syncing_inputs
-                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                {
-                    let raw = state.read(cx).value().trim().to_owned();
-                    if let Ok(parsed) = raw.parse::<u16>() {
-                        if let Some(col) = this.selected_spacing_column() {
-                            this.apply_edit_and_sync(
-                                |f| set_column_gap(f, col, Some(parsed)),
-                                window,
-                                cx,
-                            );
-                        } else {
-                            let mut next_spacing = this.flow().spacing.clone();
-                            next_spacing.horizontal = Some(parsed);
-                            this.apply_edit_and_sync(
-                                |f| set_layout_spacing(f, next_spacing.clone()),
-                                window,
-                                cx,
-                            );
-                        }
-                    } else {
-                        this.sync_inspector_inputs(window, cx);
-                    }
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.focus_handle.focus(window, cx);
-                    }
-                }
-            },
-        ));
-
-        // Ribbon vertical margin/spacing input (per-row/lane when selected, else global)
-        subscriptions.push(cx.subscribe_in(
-            &spacing_v_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if !this.syncing_inputs
-                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                {
-                    let raw = state.read(cx).value().trim().to_owned();
-                    if let Ok(parsed) = raw.parse::<u16>() {
-                        if let Some((lane_id, track)) = this.selected_spacing_row() {
-                            this.apply_edit_and_sync(
-                                |f| set_row_gap(f, &lane_id, track, Some(parsed)),
-                                window,
-                                cx,
-                            );
-                        } else {
-                            let mut next_spacing = this.flow().spacing.clone();
-                            next_spacing.vertical = Some(parsed);
-                            this.apply_edit_and_sync(
-                                |f| set_layout_spacing(f, next_spacing.clone()),
-                                window,
-                                cx,
-                            );
-                        }
-                    } else {
-                        this.sync_inspector_inputs(window, cx);
-                    }
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.focus_handle.focus(window, cx);
-                    }
-                }
-            },
-        ));
-
-        // Ribbon step number input (commit on Enter or Blur so clearing digits mid-edit
-        // never unmounts the input box before the user finishes typing).
-        subscriptions.push(cx.subscribe_in(
-            &step_number_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if !this.syncing_inputs
-                    && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                    && let Some(step_id) = this.single_selected_step_id()
-                {
-                    let val = state.read(cx).value().trim().to_owned();
-                    this.apply_coalesced_edit(
-                        format!("step:number:{step_id}"),
-                        |flow| update_step_number(flow, &step_id, val.clone()),
-                        cx,
-                    );
-                    this.sync_inspector_inputs(window, cx);
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.focus_handle.focus(window, cx);
-                    }
-                }
-            },
-        ));
-
-        // Command palette search box events (typing resets selection; Enter executes).
-        subscriptions.push(cx.subscribe_in(
-            &palette_query_input,
-            window,
-            |this, _state, event: &InputEvent, window, cx| {
-                if !this.is_command_palette_open() {
-                    return;
-                }
-                match event {
-                    InputEvent::Change => {
-                        this.slots.update(&COMMAND_PALETTE_SLOT, |st| {
-                            if let CommandPaletteState::Open { selected_index } = st {
-                                *selected_index = 0;
-                            }
-                        });
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        this.run_selected_palette_command(window, cx);
-                    }
-                    _ => {}
-                }
-            },
-        ));
+        let (draft_reply_tx, draft_reply_rx) = mpsc::channel();
 
         let mut chrome = ChromeState::default();
         if let Some(msg) = startup_status {
@@ -342,6 +156,26 @@ impl FlowchartEditor {
         );
         slots.insert(&PERF_SLOT, PerfMonitorHandle::new(perf_config));
 
+        let top_h = TOOLBAR_HEIGHT + FORMAT_BAR_HEIGHT;
+        let bottom_h = PAGE_TAB_HEIGHT + STATUS_BAR_HEIGHT;
+        let est_w = (initial_window_size.0 - SHAPES_RAIL_WIDTH).max(320.0);
+        let est_h = (initial_window_size.1 - top_h - bottom_h).max(200.0);
+
+        let mut palette_query = TextEdit::new("");
+        palette_query.set_single_line(true);
+        let mut font_size_input = TextEdit::new("");
+        font_size_input.set_single_line(true);
+        let mut spacing_h_input = TextEdit::new("");
+        spacing_h_input.set_single_line(true);
+        let mut spacing_v_input = TextEdit::new("");
+        spacing_v_input.set_single_line(true);
+        let mut step_number_input = TextEdit::new("");
+        step_number_input.set_single_line(true);
+        let mut font_search_input = TextEdit::new("");
+        font_search_input.set_single_line(true);
+        let mut outline_input = TextEdit::new("");
+        outline_input.set_single_line(true);
+
         let mut editor = Self {
             sheets,
             active_sheet,
@@ -351,47 +185,215 @@ impl FlowchartEditor {
             selected_lane: None,
             quick_kind: StepKind::Process,
             camera: Camera::default(),
-            canvas_bounds: Bounds::default(),
-            zoom_slider_bounds: Bounds::default(),
+            canvas_rect: [SHAPES_RAIL_WIDTH, top_h, est_w, est_h],
+            window_size: initial_window_size,
             needs_initial_fit: true,
+            needs_layout_probe: true,
+            last_clock: 0.0,
             slots,
             commands: default_command_registry(),
             space_pan_held: false,
             mode: EditorMode::Idle,
             hover: HoverState::Hidden,
             hover_seq: Seq::default(),
+            pending_hover_grace: None,
             open_state: OpenFileState::Idle,
             open_seq: Seq::default(),
             save_state: SaveFileState::Idle,
             save_seq: Seq::default(),
             discard_state: DiscardPromptState::Idle,
             discard_seq: Seq::default(),
+            active_discard_prompt: None,
             draft_autosave: DraftAutosaveState::Idle,
             draft_autosave_seq: Seq::default(),
-            focus_handle,
-            inline_editor,
-            palette_query_input,
+            pending_draft_debounce: None,
+            draft_reply_tx,
+            draft_reply_rx,
+            waker: None,
+            inline_editor: TextEdit::new(""),
+            palette_query,
             font_size_input,
             spacing_h_input,
             spacing_v_input,
             step_number_input,
-            syncing_inputs: false,
-            needs_inspector_sync: false,
+            font_search_input,
+            outline_input,
             current_file,
             draft_store,
             wall_clock_secs,
             last_window_title: String::new(),
             layout_cache: LayoutCache::default(),
-            _subscriptions: subscriptions,
         };
 
-        editor.init_font_picker(window, cx);
-        editor.init_outline_sidebar(window, cx);
-        editor.apply_startup_inspect_options(&startup_inspect, window, cx);
+        editor.init_outline_sidebar();
+        editor.apply_startup_inspect_options(&startup_inspect);
+        editor.sync_inspector_inputs();
+        editor.fit_view();
         editor
     }
 
-    fn flow(&self) -> &Flow {
+    pub(crate) fn setup(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.last_clock = clock;
+        let mut changed = false;
+
+        self.sync_window_title(tx);
+        if self.poll_hover_grace(clock, tx) {
+            changed = true;
+        }
+        if self.poll_draft_autosave(clock, tx) {
+            changed = true;
+        }
+
+        // Probe actual viewport and window bounds so hit-testing, fit-view, and overlays
+        // stay exact across initial layout, resizes, and outline sidebar toggles.
+        tx.read_layout("canvas-viewport", |ed: &mut Self, rect, _tx| {
+            if let Some(r) = rect
+                && r[2] > 1.0
+                && r[3] > 1.0
+            {
+                let size_changed = (ed.canvas_rect[2] - r[2]).abs() > 0.5
+                    || (ed.canvas_rect[3] - r[3]).abs() > 0.5;
+                ed.canvas_rect = r;
+                if ed.needs_initial_fit || (ed.needs_layout_probe && size_changed) {
+                    ed.needs_initial_fit = false;
+                    ed.needs_layout_probe = false;
+                    ed.fit_view();
+                } else {
+                    ed.needs_layout_probe = false;
+                }
+            }
+        });
+        tx.read_layout("root-window", |ed: &mut Self, rect, _tx| {
+            if let Some(r) = rect
+                && r[2] > 1.0
+                && r[3] > 1.0
+            {
+                ed.window_size = (r[2], r[3]);
+            }
+        });
+
+        changed
+    }
+
+    pub(crate) fn on_key_up_capture(&mut self, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+        if matches!(&ev.key, Key::Text(s) if s == " ") && self.space_pan_held {
+            self.space_pan_held = false;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn attach_app_menus(app: App<Self>) -> App<Self> {
+        app.menu_item(MenuItem::new("New Flowchart", Self::action_new).menu("File"))
+            .menu_item(MenuItem::new("Open...", Self::action_open).menu("File"))
+            .menu_item(MenuItem::new("Save", Self::action_save).menu("File"))
+            .menu_item(MenuItem::new("Save As...", Self::action_save_as).menu("File"))
+            .menu_item(
+                MenuItem::submenu(
+                    "Export",
+                    [
+                        MenuItem::new("Visio (.vsdx)...", Self::action_export_vsdx),
+                        MenuItem::new("draw.io (.drawio)...", Self::action_export_drawio),
+                        MenuItem::new("PDF Document (.pdf)...", Self::action_export_pdf),
+                        MenuItem::new("SVG Vector (.svg)...", Self::action_export_svg),
+                        MenuItem::new("PNG Image (.png)...", Self::action_export_png),
+                    ],
+                )
+                .menu("File"),
+            )
+            .menu_item(MenuItem::new("Undo", Self::action_undo).menu("Edit"))
+            .menu_item(MenuItem::new("Redo", Self::action_redo).menu("Edit"))
+            .menu_item(MenuItem::new("Cut", Self::action_cut).menu("Edit"))
+            .menu_item(MenuItem::new("Copy", Self::action_copy).menu("Edit"))
+            .menu_item(MenuItem::new("Paste", Self::action_paste).menu("Edit"))
+            .menu_item(MenuItem::new("Duplicate", Self::action_duplicate).menu("Edit"))
+            .menu_item(MenuItem::new("Delete", Self::action_delete).menu("Edit"))
+            .menu_item(
+                MenuItem::new("Select All", |ed: &mut Self, _| ed.action_select_all()).menu("Edit"),
+            )
+            .menu_item(MenuItem::new("Number Shapes", Self::action_renumber).menu("Edit"))
+            .menu_item(
+                MenuItem::new("Zoom In", |ed: &mut Self, _| ed.action_zoom_in()).menu("View"),
+            )
+            .menu_item(
+                MenuItem::new("Zoom Out", |ed: &mut Self, _| ed.action_zoom_out()).menu("View"),
+            )
+            .menu_item(
+                MenuItem::new("Fit to Window", |ed: &mut Self, _| ed.action_zoom_fit())
+                    .menu("View"),
+            )
+            .menu_item(
+                MenuItem::new("Toggle Outline Sidebar", |ed: &mut Self, _| {
+                    ed.toggle_outline_sidebar();
+                })
+                .menu("View"),
+            )
+            .menu_item(
+                MenuItem::new("Toggle Performance HUD", |ed: &mut Self, _| {
+                    ed.toggle_perf_hud();
+                })
+                .menu("View"),
+            )
+            .menu_item(
+                MenuItem::new("Command Palette...", Self::toggle_command_palette).menu("View"),
+            )
+    }
+
+    pub(crate) fn on_open_files(&mut self, paths: &[PathBuf], tx: &mut Tx) {
+        if let Some(path) = paths.first() {
+            self.request_open_path(path.clone(), tx);
+        }
+    }
+
+    pub(crate) fn view(&self, _cx: &mut Cx<Self>) -> El {
+        let mut workspace = row()
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .child(self.render_palette())
+            .child(self.render_canvas_viewport());
+        if let Some(outline_sidebar) = self.render_outline_sidebar() {
+            workspace = workspace.child(outline_sidebar);
+        }
+
+        let mut root = col()
+            .key("root-window")
+            .w_full()
+            .h_full()
+            .fill(rgb(PASTEBOARD))
+            .on_drop_files(|ed: &mut Self, paths, tx| {
+                if let Some(path) = paths.first() {
+                    ed.request_open_path(path.clone(), tx);
+                }
+            })
+            .child(self.render_top_ribbon())
+            .child(workspace)
+            .child(self.render_sheet_tab_bar())
+            .child(self.render_status_bar());
+
+        if let Some(overlay) = self.render_perf_hud() {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_ribbon_popover() {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_context_menu() {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_command_palette() {
+            root = root.child(overlay);
+        }
+        if let Some(overlay) = self.render_discard_modal() {
+            root = root.child(overlay);
+        }
+        root
+    }
+
+    pub(super) fn flow(&self) -> &Flow {
         self.history().current()
     }
 
@@ -399,30 +401,27 @@ impl FlowchartEditor {
         self.workbook() != self.clean_workbook
     }
 
-    pub(in crate::editor) fn ribbon_input_is_focused(
-        &self,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> bool {
-        self.font_size_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-            || self
-                .spacing_h_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            || self
-                .spacing_v_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            || self
-                .step_number_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+    pub(super) fn sync_window_title(&mut self, tx: &mut Tx) {
+        let doc_label = self
+            .current_file
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                self.flow()
+                    .fields
+                    .get("title")
+                    .filter(|t| !t.trim().is_empty())
+                    .cloned()
+            })
+            .unwrap_or_else(|| "Untitled Flowchart".to_owned());
+        let dirty_suffix = if self.is_dirty() { "*" } else { "" };
+        let next_title = format!("{doc_label}{dirty_suffix} - Simpul");
+        if self.last_window_title != next_title {
+            tx.set_title(&next_title);
+            self.last_window_title = next_title;
+        }
     }
 
     pub(in crate::editor) fn selected_header(&self) -> Option<HeaderSelection> {
@@ -453,6 +452,19 @@ impl FlowchartEditor {
         self.slots
             .get(&CHROME_SLOT)
             .is_some_and(|chrome| chrome.hovered_logo)
+    }
+
+    pub(in crate::editor) fn page_view_mode(&self) -> PageViewMode {
+        self.slots
+            .get(&CHROME_SLOT)
+            .map_or(PageViewMode::All, |chrome| chrome.page_view)
+    }
+
+    pub(in crate::editor) fn current_horizontal_gap(
+        &self,
+        target: self::state::HorizontalGap,
+    ) -> u16 {
+        Self::effective_horizontal_gap(self.flow(), target)
     }
 
     /// Return the flow currently shown in the canvas viewport (either full flow or one split page).
@@ -489,39 +501,90 @@ impl FlowchartEditor {
         }
     }
 
-    fn show_minimap(&self) -> bool {
+    pub(super) fn show_minimap(&self) -> bool {
         self.slots
             .get(&CHROME_SLOT)
             .is_some_and(|chrome| chrome.show_minimap)
     }
 
-    fn show_grid(&self) -> bool {
+    pub(super) fn show_grid(&self) -> bool {
         self.slots
             .get(&CHROME_SLOT)
             .is_some_and(|chrome| chrome.show_grid)
     }
 
-    fn toolbar_menu(&self) -> ToolbarMenu {
+    pub(in crate::editor) fn toolbar_menu(&self) -> ToolbarMenu {
         self.slots
             .get(&CHROME_SLOT)
             .map_or(ToolbarMenu::Closed, |chrome| chrome.toolbar_menu)
     }
 
-    fn status(&self) -> Option<&StatusMessage> {
+    pub(in crate::editor) fn status_message(&self) -> Option<&StatusMessage> {
         self.slots
             .get(&CHROME_SLOT)
             .and_then(|chrome| chrome.status.as_ref())
     }
 
-    fn update_chrome<R>(&mut self, f: impl FnOnce(&mut ChromeState) -> R) -> R {
+    pub(in crate::editor) fn update_chrome<R>(
+        &mut self,
+        f: impl FnOnce(&mut ChromeState) -> R,
+    ) -> R {
         self.slots.update(&CHROME_SLOT, f)
     }
 
-    pub(super) fn reconcile_after_flow_change(
-        &mut self,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn close_popovers(&mut self) {
+        self.slots
+            .update(&CONTEXT_MENU_SLOT, |m| *m = ContextMenuState::Closed);
+        self.update_chrome(|chrome| {
+            chrome.toolbar_menu = ToolbarMenu::Closed;
+        });
+    }
+
+    pub(super) fn sync_inspector_inputs(&mut self) {
+        let font_size_str = self
+            .current_text_target()
+            .and_then(|target| ribbon::summarize_text_format(self.flow(), &target).size)
+            .map_or_else(String::new, |sz| sz.to_string());
+        let h_val = if let Some(col) = self.selected_spacing_column() {
+            self.flow().spacing.effective_col_gap_px(col)
+        } else {
+            self.flow().spacing.effective_horizontal()
+        };
+        let v_val = if let Some((lane_id, track)) = self.selected_spacing_row() {
+            self.flow().spacing.effective_row_gap_px(&lane_id, track)
+        } else {
+            self.flow().spacing.effective_vertical()
+        };
+        let step_num_str = self
+            .single_selected_step_id()
+            .and_then(|id| self.flow().steps.iter().find(|s| s.id == id))
+            .map_or_default(|s| s.number.clone());
+
+        if self.font_size_input.text != font_size_str {
+            self.font_size_input.text = font_size_str;
+            let len = self.font_size_input.text.len();
+            self.font_size_input.set_caret(len);
+        }
+        let h_str = h_val.to_string();
+        if self.spacing_h_input.text != h_str {
+            self.spacing_h_input.text = h_str;
+            let len = self.spacing_h_input.text.len();
+            self.spacing_h_input.set_caret(len);
+        }
+        let v_str = v_val.to_string();
+        if self.spacing_v_input.text != v_str {
+            self.spacing_v_input.text = v_str;
+            let len = self.spacing_v_input.text.len();
+            self.spacing_v_input.set_caret(len);
+        }
+        if self.step_number_input.text != step_num_str {
+            self.step_number_input.text = step_num_str;
+            let len = self.step_number_input.text.len();
+            self.step_number_input.set_caret(len);
+        }
+    }
+
+    pub(super) fn reconcile_after_flow_change(&mut self, mut tx: Option<&mut Tx>) {
         self.doc_gen = self.doc_gen.wrapping_add(1);
         let flow = self.history().current().clone();
         debug_assert!(
@@ -579,49 +642,44 @@ impl FlowchartEditor {
         if (inline_cancelled
             || sheet_edit_cancelled
             || (outline_edit_cancelled && !outline_still_editing))
-            && let Some(win) = window
+            && let Some(t) = tx.as_deref_mut()
         {
-            self.focus_handle.focus(win, cx);
+            t.blur();
         }
-        self.schedule_draft_autosave(cx);
+        if let Some(t) = tx.as_deref_mut() {
+            self.sync_window_title(t);
+        }
+        self.schedule_draft_autosave(tx);
     }
 
     pub(super) fn apply_coalesced_edit(
         &mut self,
         group: impl Into<String>,
         edit: impl FnOnce(&Flow) -> Flow,
-        cx: &mut Context<Self>,
+        tx: Option<&mut Tx>,
     ) {
         let next = edit(self.flow());
         if self
             .history_mut()
             .push_coalesced(group, next, Instant::now(), DEFAULT_COALESCE_WINDOW)
         {
-            self.reconcile_after_flow_change(None, cx);
-            cx.notify();
+            self.reconcile_after_flow_change(tx);
         }
     }
 
     pub(super) fn apply_edit_and_sync(
         &mut self,
         edit: impl FnOnce(&Flow) -> Flow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        tx: Option<&mut Tx>,
     ) {
         let next = edit(self.flow());
         if self.history_mut().push(next) {
-            self.reconcile_after_flow_change(Some(window), cx);
-            self.sync_inspector_inputs(window, cx);
-            cx.notify();
+            self.reconcile_after_flow_change(tx);
+            self.sync_inspector_inputs();
         }
     }
 
-    pub(super) fn set_status(
-        &mut self,
-        text: impl Into<String>,
-        is_error: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_status(&mut self, text: impl Into<String>, is_error: bool) {
         let message = StatusMessage {
             text: text.into(),
             is_error,
@@ -629,7 +687,6 @@ impl FlowchartEditor {
         self.update_chrome(|chrome| {
             chrome.status = Some(message);
         });
-        cx.notify();
     }
 
     fn single_selected_id(&self) -> Option<&str> {
@@ -656,116 +713,5 @@ impl FlowchartEditor {
             .iter()
             .any(|l| l.id == id)
             .then(|| id.to_owned())
-    }
-}
-
-impl Render for FlowchartEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.needs_inspector_sync {
-            self.needs_inspector_sync = false;
-            self.sync_inspector_inputs(window, cx);
-        }
-        let doc_label = self
-            .current_file
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .and_then(|n| n.to_str())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                self.flow()
-                    .fields
-                    .get("title")
-                    .filter(|t| !t.trim().is_empty())
-                    .cloned()
-            })
-            .unwrap_or_else(|| "Untitled Flowchart".to_owned());
-        let dirty_suffix = if self.is_dirty() { "*" } else { "" };
-        let next_title = format!("{doc_label}{dirty_suffix} - Simpul");
-        if self.last_window_title != next_title {
-            window.set_window_title(&next_title);
-            self.last_window_title = next_title;
-        }
-
-        let mut root = v_flex()
-            .relative()
-            .key_context("FlowchartEditor")
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .bg(rgb(crate::theme::PASTEBOARD))
-            .font_family(crate::theme::UI_FONT_FAMILY)
-            .font_features(crate::theme::font_features_ui())
-            .on_action(cx.listener(Self::action_undo))
-            .on_action(cx.listener(Self::action_redo))
-            .on_action(cx.listener(Self::action_select_all))
-            .on_action(cx.listener(Self::action_copy))
-            .on_action(cx.listener(Self::action_cut))
-            .on_action(cx.listener(Self::action_paste))
-            .on_action(cx.listener(Self::action_duplicate))
-            .on_action(cx.listener(Self::action_delete))
-            .on_action(cx.listener(Self::action_start_connect))
-            .on_action(cx.listener(Self::action_toggle_command_palette))
-            .on_action(cx.listener(Self::action_new))
-            .on_action(cx.listener(Self::action_open))
-            .on_action(cx.listener(Self::action_save))
-            .on_action(cx.listener(Self::action_save_as))
-            .on_action(cx.listener(Self::action_export_drawio))
-            .on_action(cx.listener(Self::action_export_vsdx))
-            .on_action(cx.listener(Self::action_export_pdf))
-            .on_action(cx.listener(Self::action_export_svg))
-            .on_action(cx.listener(Self::action_export_png))
-            .on_action(cx.listener(Self::action_zoom_in))
-            .on_action(cx.listener(Self::action_zoom_out))
-            .on_action(cx.listener(Self::action_zoom_fit))
-            .on_action(cx.listener(Self::action_toggle_minimap))
-            .on_action(cx.listener(Self::action_toggle_outline))
-            .on_action(cx.listener(Self::action_toggle_perf_hud))
-            .on_action(cx.listener(Self::action_renumber))
-            .on_action(cx.listener(Self::action_compact_grid))
-            .on_action(cx.listener(Self::action_edit_selected))
-            .on_action(cx.listener(Self::action_cancel))
-            .on_action(cx.listener(Self::action_quit))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if let Some(path) = paths.paths().first() {
-                    this.request_open_path(path.clone(), window, cx);
-                }
-            }))
-            .on_key_down(cx.listener(Self::handle_grid_key_down))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
-                if event.keystroke.key == "space" {
-                    this.space_pan_held = false;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_move(cx.listener(Self::on_global_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_global_mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_global_mouse_up))
-            .child(self.render_toolbar(cx))
-            .child({
-                let mut workspace = h_flex()
-                    .flex_1()
-                    .w_full()
-                    .min_h(px(0.0))
-                    .child(self.render_palette(cx))
-                    .child(self.render_canvas_viewport(window, cx));
-                if let Some(outline_sidebar) = self.render_outline_sidebar(cx) {
-                    workspace = workspace.child(outline_sidebar);
-                }
-                workspace
-            })
-            .child(self.render_status_bar(cx));
-
-        if let Some(overlay) = self.render_perf_hud(cx) {
-            root = root.child(overlay);
-        }
-        if let Some(overlay) = self.render_ribbon_menus(cx) {
-            root = root.child(overlay);
-        }
-        if let Some(overlay) = self.render_context_menu(window, cx) {
-            root = root.child(overlay);
-        }
-        if let Some(overlay) = self.render_command_palette(cx) {
-            root = root.child(overlay);
-        }
-        root
     }
 }
