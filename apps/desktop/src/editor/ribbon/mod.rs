@@ -49,12 +49,10 @@ pub(super) struct TextFormatSummary {
     pub font: Option<String>,
     pub size: Option<u16>,
     pub bold: Option<bool>,
-    #[allow(dead_code)]
-    pub has_override: bool,
 }
 
 pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> TextFormatSummary {
-    let mut entries: Vec<(&str, u16, bool, bool)> = Vec::new();
+    let mut entries: Vec<(&str, u16, bool)> = Vec::new();
     match target {
         TextFormatTarget::Items(ids) => {
             for step in &flow.steps {
@@ -63,7 +61,6 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
                         step.effective_font(),
                         step.effective_font_size().round() as u16,
                         step.effective_bold(),
-                        !step.style.is_default(),
                     ));
                 }
             }
@@ -73,7 +70,6 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
                         line.effective_font(),
                         line.effective_font_size().round() as u16,
                         line.effective_bold(),
-                        !line.style.is_default(),
                     ));
                 }
             }
@@ -84,7 +80,6 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
                     lane.effective_font(),
                     lane.effective_font_size().round() as u16,
                     lane.effective_bold(),
-                    !lane.style.is_default(),
                 ));
             }
         }
@@ -93,7 +88,6 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
                 flow.effective_title_font(),
                 flow.effective_title_font_size().round() as u16,
                 flow.effective_title_bold(),
-                !flow.title_style.is_default(),
             ));
         }
         TextFormatTarget::HeaderCode => {
@@ -101,28 +95,24 @@ pub(super) fn summarize_text_format(flow: &Flow, target: &TextFormatTarget) -> T
                 flow.effective_code_font(),
                 flow.effective_code_font_size().round() as u16,
                 flow.effective_code_bold(),
-                !flow.code_style.is_default(),
             ));
         }
     }
 
-    let Some(&(first_font, first_size, first_bold, _)) = entries.first() else {
+    let Some(&(first_font, first_size, first_bold)) = entries.first() else {
         return TextFormatSummary {
             font: None,
             size: None,
             bold: None,
-            has_override: false,
         };
     };
-    let same_font = entries.iter().all(|(f, _, _, _)| *f == first_font);
-    let same_size = entries.iter().all(|(_, s, _, _)| *s == first_size);
-    let same_bold = entries.iter().all(|(_, _, b, _)| *b == first_bold);
-    let has_override = entries.iter().any(|(_, _, _, ov)| *ov);
+    let same_font = entries.iter().all(|(f, _, _)| *f == first_font);
+    let same_size = entries.iter().all(|(_, s, _)| *s == first_size);
+    let same_bold = entries.iter().all(|(_, _, b)| *b == first_bold);
     TextFormatSummary {
         font: same_font.then(|| first_font.to_owned()),
         size: same_size.then_some(first_size),
         bold: same_bold.then_some(first_bold),
-        has_override,
     }
 }
 

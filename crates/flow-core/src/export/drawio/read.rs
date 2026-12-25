@@ -759,41 +759,11 @@ fn compute_frame_offset(
     top_y: f64,
     body_min_x: f64,
 ) -> (f64, f64) {
-    if let Some((_, first_lane)) = lane_cells.first() {
-        let shift_y = if (first_lane.y - top_y).abs() < 0.5 {
-            0.0
-        } else {
-            top_y - first_lane.y
-        };
-        let min_step_x = step_cells
-            .iter()
-            .map(|(_, r)| r.x)
-            .fold(f64::INFINITY, f64::min);
-        let shift_x = if min_step_x.is_finite() && min_step_x < body_min_x {
-            (body_min_x + 32.0) - min_step_x
-        } else {
-            0.0
-        };
-        (shift_x, shift_y)
-    } else {
-        let min_x = step_cells
-            .iter()
-            .map(|(_, r)| r.x)
-            .fold(f64::INFINITY, f64::min);
-        let min_y = step_cells
-            .iter()
-            .map(|(_, r)| r.y)
-            .fold(f64::INFINITY, f64::min);
-        let shift_x = if min_x.is_finite() && min_x < body_min_x {
-            (body_min_x + 32.0) - min_x
-        } else {
-            0.0
-        };
-        let shift_y = if min_y.is_finite() {
-            (top_y + 32.0) - min_y
-        } else {
-            0.0
-        };
-        (shift_x, shift_y)
-    }
+    crate::export::compute_frame_offset_rects(
+        lane_cells.first().map(|(_, r)| *r),
+        step_cells.iter().map(|(_, r)| *r),
+        top_y,
+        body_min_x,
+        false,
+    )
 }

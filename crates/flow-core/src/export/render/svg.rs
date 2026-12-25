@@ -1,4 +1,4 @@
-//! Standalone SVG renderer for `Flow` diagrams, matching GPUI canvas and Visio layout 1:1.
+//! Standalone SVG renderer for `Flow` diagrams, matching desktop canvas and Visio layout 1:1.
 
 use std::fmt::Write as _;
 
@@ -260,7 +260,7 @@ fn render_connectors(out: &mut String, flow: &Flow, layout: &ComputedLayout) {
             r#"<path d="{d}" fill="none" stroke="{INK}" stroke-width="{STROKE:.2}" stroke-linejoin="round" stroke-linecap="round"/>"#
         );
 
-        // Open V-shaped arrowhead matching GPUI canvas
+        // Open V-shaped arrowhead matching desktop canvas
         if let (Some(&prev), Some(&tip)) = (points.get(points.len() - 2), points.last()) {
             render_arrowhead(out, prev, tip);
         }

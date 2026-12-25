@@ -293,65 +293,16 @@ pub(super) fn compute_frame_offset(
     top_y: f64,
     body_min_x: f64,
 ) -> (f64, f64) {
-    if let Some(first_lane) = lane_sheets.first() {
-        let shift_y = if (first_lane.rect.y - top_y).abs() < 0.5 {
-            0.0
-        } else {
-            top_y - first_lane.rect.y
-        };
-        let base_shift_x = if first_lane.rect.x.abs() < 0.5 {
-            0.0
-        } else {
-            -first_lane.rect.x
-        };
-        let min_step_x = step_shapes
-            .iter()
-            .map(|s| s.rect.x + base_shift_x)
-            .fold(f64::INFINITY, f64::min);
-        let shift_x = if min_step_x.is_finite() && min_step_x < body_min_x {
-            base_shift_x + (body_min_x + 32.0) - min_step_x
-        } else {
-            base_shift_x
-        };
-        (shift_x, shift_y)
-    } else {
-        let min_x = step_shapes
-            .iter()
-            .map(|s| s.rect.x)
-            .fold(f64::INFINITY, f64::min);
-        let min_y = step_shapes
-            .iter()
-            .map(|s| s.rect.y)
-            .fold(f64::INFINITY, f64::min);
-        let shift_x = if min_x.is_finite() && min_x < body_min_x {
-            (body_min_x + 32.0) - min_x
-        } else {
-            0.0
-        };
-        let shift_y = if min_y.is_finite() {
-            (top_y + 32.0) - min_y
-        } else {
-            0.0
-        };
-        (shift_x, shift_y)
-    }
+    crate::export::compute_frame_offset_rects(
+        lane_sheets.first().map(|s| s.rect),
+        step_shapes.iter().map(|s| s.rect),
+        top_y,
+        body_min_x,
+        true,
+    )
 }
 
-pub(super) fn nearest_lane_band(lane_bands: &[(String, f64, f64)], center_y: f64) -> String {
-    for (lane_id, top, bottom) in lane_bands {
-        if center_y >= *top && center_y <= *bottom {
-            return lane_id.clone();
-        }
-    }
-    lane_bands
-        .iter()
-        .min_by(|a, b| {
-            let da = (center_y - f64::midpoint(a.1, a.2)).abs();
-            let db = (center_y - f64::midpoint(b.1, b.2)).abs();
-            da.total_cmp(&db)
-        })
-        .map_or_else(|| "l0".to_owned(), |entry| entry.0.clone())
-}
+pub(super) use crate::export::nearest_lane_band;
 
 pub(super) fn round2(v: f64) -> f64 {
     let r = (v * 100.0).round() / 100.0;
@@ -359,15 +310,5 @@ pub(super) fn round2(v: f64) -> f64 {
 }
 
 pub(super) fn unique_id(base: String, used: &mut HashSet<String>) -> String {
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let mut n = 2usize;
-    loop {
-        let candidate = format!("{base}_{n}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        n += 1;
-    }
+    crate::export::unique_id(&base, &base, used)
 }

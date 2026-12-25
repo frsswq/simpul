@@ -16,7 +16,7 @@ use crate::workbook::{Sheet, Workbook, default_sheet_name, is_default_sheet_name
 
 use super::media::extract_logo_from_vsdx;
 use super::package::{Parts, unzip_parts};
-use super::parse::{ParsedPage, parse_all_pages};
+use super::parse::{MasterDefaults, ParsedPage, parse_all_pages};
 use super::resolve::{
     ResolvedShape, clean_visio_text, compute_frame_offset, extract_group_heading,
     find_callout_target, group_connects, infer_step_kind, is_cff_container, is_connector,
@@ -37,17 +37,19 @@ fn is_simpul_split_page(page: &ParsedPage) -> bool {
 pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
     let parts = unzip_parts(bytes)
         .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
-    let pages = parse_all_pages(&parts)
+    let parsed_wb = parse_all_pages(&parts)
         .map_err(|err| FlowError::Validation(format!("could not parse Visio page: {err}")))?;
-    let chosen = pages
+    let chosen = parsed_wb
+        .pages
         .iter()
         .position(|p| !is_simpul_split_page(p))
         .unwrap_or(0);
-    let parsed = pages
+    let parsed = parsed_wb
+        .pages
         .into_iter()
         .nth(chosen)
         .ok_or_else(|| FlowError::Validation("Visio archive has no pages".to_owned()))?;
-    build_flow_from_page(parsed, &parts)
+    build_flow_from_page(parsed, &parsed_wb.masters, &parts)
 }
 
 /// Read every editable foreground page of a Microsoft Visio `.vsdx` archive into a multi-sheet
@@ -55,16 +57,17 @@ pub fn read_vsdx(bytes: &[u8]) -> Result<Flow, FlowError> {
 pub(crate) fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
     let parts = unzip_parts(bytes)
         .map_err(|err| FlowError::Validation(format!("could not read Visio archive: {err}")))?;
-    let all_pages = parse_all_pages(&parts)
+    let parsed_wb = parse_all_pages(&parts)
         .map_err(|err| FlowError::Validation(format!("could not parse Visio pages: {err}")))?;
-    let has_non_split = all_pages.iter().any(|p| !is_simpul_split_page(p));
+    let has_non_split = parsed_wb.pages.iter().any(|p| !is_simpul_split_page(p));
     let pages: Vec<ParsedPage> = if has_non_split {
-        all_pages
+        parsed_wb
+            .pages
             .into_iter()
             .filter(|p| !is_simpul_split_page(p))
             .collect()
     } else {
-        all_pages
+        parsed_wb.pages
     };
 
     let mut sheets = Vec::with_capacity(pages.len());
@@ -75,7 +78,7 @@ pub(crate) fn read_workbook_vsdx(bytes: &[u8]) -> Result<Workbook, FlowError> {
         } else {
             raw_name
         };
-        let flow = build_flow_from_page(parsed, &parts)?;
+        let flow = build_flow_from_page(parsed, &parsed_wb.masters, &parts)?;
         sheets.push(Sheet {
             id: format!("sheet-{}", idx + 1),
             name,
@@ -110,11 +113,15 @@ fn parse_vsdx_text_style(props: &BTreeMap<String, String>) -> TextStyle {
     parse_vsdx_text_style_with_prefix(props, "Simpul")
 }
 
-fn build_flow_from_page(page: ParsedPage, parts: &Parts) -> Result<Flow, FlowError> {
+fn build_flow_from_page(
+    page: ParsedPage,
+    masters: &HashMap<String, MasterDefaults>,
+    parts: &Parts,
+) -> Result<Flow, FlowError> {
     let resolved: Vec<ResolvedShape<'_>> = page
         .shapes
         .iter()
-        .map(|raw| resolve_shape(raw, &page.masters, page.page_height_in))
+        .map(|raw| resolve_shape(raw, masters, page.page_height_in))
         .collect();
 
     let mut flow_id = "imported".to_owned();

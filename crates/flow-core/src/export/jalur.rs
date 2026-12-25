@@ -115,29 +115,19 @@ fn jalur_port_to_side(port: &str) -> Option<Side> {
 }
 
 fn sanitize_id(raw: &str, fallback_prefix: &str, idx: usize, seen: &mut HashSet<String>) -> String {
-    let trimmed = raw.trim();
-    let base = if trimmed.is_empty() {
-        format!("{fallback_prefix}_{}", idx + 1)
-    } else {
-        trimmed.to_owned()
-    };
-    if seen.insert(base.clone()) {
-        return base;
-    }
-    let mut suffix = 2_usize;
-    loop {
-        let candidate = format!("{base}_{suffix}");
-        if seen.insert(candidate.clone()) {
-            return candidate;
-        }
-        suffix += 1;
-    }
+    let fallback = format!("{fallback_prefix}_{}", idx + 1);
+    crate::export::unique_id(raw, &fallback, seen)
 }
+
+const MAX_JALUR_COL: u16 = 512;
 
 /// Assign deterministic topological columns for `jalur` nodes that omit `col`.
 fn assign_missing_columns(nodes: &[JalurNodeSpec], edges: &[JalurEdgeSpec]) -> Vec<u16> {
     let n = nodes.len();
-    let mut cols: Vec<Option<u16>> = nodes.iter().map(|node| node.col).collect();
+    let mut cols: Vec<Option<u16>> = nodes
+        .iter()
+        .map(|node| node.col.map(|c| c.min(MAX_JALUR_COL)))
+        .collect();
     if cols.iter().all(Option::is_some) {
         return cols.into_iter().map(|c| c.unwrap_or(0)).collect();
     }
@@ -168,7 +158,7 @@ fn assign_missing_columns(nodes: &[JalurNodeSpec], edges: &[JalurEdgeSpec]) -> V
     while let Some(u) = queue.pop_front() {
         let cur_col = cols[u].unwrap_or(0);
         for &v in &adj[u] {
-            let proposed = cur_col.saturating_add(1).min(512);
+            let proposed = cur_col.saturating_add(1).min(MAX_JALUR_COL);
             if nodes[v].col.is_none() {
                 cols[v] = Some(cols[v].map_or(proposed, |prev| prev.max(proposed)));
             }
@@ -181,7 +171,11 @@ fn assign_missing_columns(nodes: &[JalurNodeSpec], edges: &[JalurEdgeSpec]) -> V
 
     for (idx, slot) in cols.iter_mut().enumerate() {
         if slot.is_none() {
-            *slot = Some(u16::try_from(idx).unwrap_or(512).min(512));
+            *slot = Some(
+                u16::try_from(idx)
+                    .unwrap_or(MAX_JALUR_COL)
+                    .min(MAX_JALUR_COL),
+            );
         }
     }
     cols.into_iter().map(|c| c.unwrap_or(0)).collect()
@@ -317,7 +311,7 @@ pub(crate) fn read_jalur_json(input: &str) -> Result<Flow, FlowError> {
 
     let resolved_cols = assign_missing_columns(&spec.nodes, &spec.edges);
     let mut occupied: HashSet<(usize, u16, u16)> = HashSet::new();
-    let mut seen_step_ids = HashSet::new();
+    let mut seen_item_ids = HashSet::new();
     let mut steps: Vec<Step> = Vec::with_capacity(spec.nodes.len());
 
     for (idx, node) in spec.nodes.iter().enumerate() {
@@ -325,12 +319,16 @@ pub(crate) fn read_jalur_json(input: &str) -> Result<Flow, FlowError> {
         let col = resolved_cols.get(idx).copied().unwrap_or(0);
         let mut track = 0_u16;
         while occupied.contains(&(lane_idx, col, track)) {
-            track = track.saturating_add(1);
+            track = track.checked_add(1).ok_or_else(|| {
+                FlowError::Validation(format!(
+                    "jalur DiagramSpec JSON exceeds maximum tracks in lane {lane_idx} col {col}"
+                ))
+            })?;
         }
         occupied.insert((lane_idx, col, track));
 
         let kind = jalur_kind_to_step(&node.kind);
-        let step_id = sanitize_id(&node.id, "step", idx, &mut seen_step_ids);
+        let step_id = sanitize_id(&node.id, "step", idx, &mut seen_item_ids);
         let text = if node.label.trim().is_empty() {
             kind.default_text().to_owned()
         } else {
@@ -353,16 +351,16 @@ pub(crate) fn read_jalur_json(input: &str) -> Result<Flow, FlowError> {
         });
     }
 
-    let mut seen_line_ids = HashSet::new();
+    let mut seen_pairs: HashSet<(usize, usize)> = HashSet::with_capacity(spec.edges.len());
     let mut lines: Vec<Line> = Vec::with_capacity(spec.edges.len());
     for (idx, edge) in spec.edges.iter().enumerate() {
         let (Some(from_step), Some(to_step)) = (steps.get(edge.from), steps.get(edge.to)) else {
             continue;
         };
-        if from_step.id == to_step.id {
+        if edge.from == edge.to || !seen_pairs.insert((edge.from, edge.to)) {
             continue;
         }
-        let line_id = sanitize_id(&edge.id, "line", idx, &mut seen_line_ids);
+        let line_id = sanitize_id(&edge.id, "line", idx, &mut seen_item_ids);
         let label = {
             let trimmed = edge.label.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())

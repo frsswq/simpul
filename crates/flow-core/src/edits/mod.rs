@@ -150,15 +150,7 @@ pub(super) fn first_free_track(flow: &Flow, lane: &str, col: u16) -> Option<u16>
     Some(track)
 }
 
-fn grid_reading_order(a: &Step, b: &Step, lane_rank: &HashMap<&str, usize>) -> std::cmp::Ordering {
-    let la = lane_rank.get(a.lane.as_str()).copied().unwrap_or(0);
-    let lb = lane_rank.get(b.lane.as_str()).copied().unwrap_or(0);
-    a.col
-        .cmp(&b.col)
-        .then_with(|| la.cmp(&lb))
-        .then_with(|| a.track.cmp(&b.track))
-        .then_with(|| a.id.cmp(&b.id))
-}
+use crate::outline::grid_reading_order;
 
 /// Number Process steps (plus any Decision or Subprocess that already carries a number) `1, 2, 3, ...`
 /// in BFS flow order from Start/root steps, breaking ties deterministically by grid reading order `(col, lane, track)`.

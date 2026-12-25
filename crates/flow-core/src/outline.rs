@@ -38,7 +38,7 @@ pub struct FlowOutline {
     pub disconnected: Vec<OutlineRow>,
 }
 
-fn grid_reading_order(a: &Step, b: &Step, lane_rank: &HashMap<&str, usize>) -> Ordering {
+pub(crate) fn grid_reading_order(a: &Step, b: &Step, lane_rank: &HashMap<&str, usize>) -> Ordering {
     let la = lane_rank
         .get(a.lane.as_str())
         .copied()

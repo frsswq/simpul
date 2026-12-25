@@ -16,7 +16,7 @@ use crate::geometry::{
 use crate::header_layout::{
     compute_header_metrics, logo_fit_rect_scaled, wrap_connector_label, wrap_text_to_width,
 };
-use crate::hops::{HOP_RADIUS, Hop, line_hops};
+use crate::hops::{HOP_RADIUS, Hop, line_hops, signum_zero};
 use crate::line_label::{
     estimate_line_label_box, label_overlaps_path, line_label_center_with_offset,
 };
@@ -31,8 +31,7 @@ use super::RenderError;
 use super::svg::SHEET_MARGIN_PX;
 pub(in crate::export::render) use encoding::PdfImageXObject;
 use encoding::{
-    PdfFont, decode_logo_pdf_image, encode_winansi_literal, estimate_text_width_pt,
-    page_is_winansi, signum_zero,
+    PdfFont, decode_logo_pdf_image, encode_winansi_literal, estimate_text_width_pt, page_is_winansi,
 };
 
 const PDF_POINTS_PER_INCH: f64 = 72.0;

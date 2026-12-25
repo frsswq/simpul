@@ -23,9 +23,9 @@ use crate::template::SOP_TEMPLATE;
 use crate::workbook::Workbook;
 
 use package::{
-    MasterInfo, PageMeta, build_multi_pages_xml, build_pages_rels_xml, cached_default_starter,
-    clean_package, ensure_page_content_types, part_text, read_masters, unzip_parts,
-    update_windows_xml, zip_parts,
+    MasterInfo, PageMeta, build_core_props_xml, build_multi_pages_xml, build_pages_rels_xml,
+    cached_default_starter, ensure_page_content_types, part_str, update_windows_xml,
+    zip_parts_with_static_base,
 };
 use page::{Align, Glue, GlueTarget, Margins, PageWriter, ShapeStyle};
 
@@ -76,12 +76,17 @@ pub(crate) use read::read_workbook_vsdx;
 
 /// Export a single flowchart to native Visio `.vsdx` bytes using the embedded CFF starter package.
 pub fn write_vsdx(flow: &Flow) -> Result<Vec<u8>, VsdxError> {
-    write_vsdx_with_starter(flow, STARTER_VSDX)
+    write_sheets_vsdx(&[(flow, "Page-1")], 0)
 }
 
 /// Export a multi-sheet [`Workbook`] to a multi-page Visio `.vsdx` archive.
 pub fn write_workbook_vsdx(workbook: &Workbook) -> Result<Vec<u8>, VsdxError> {
-    write_workbook_vsdx_with_starter(workbook, STARTER_VSDX)
+    let sheets: Vec<(&Flow, &str)> = workbook
+        .sheets
+        .iter()
+        .map(|s| (&s.flow, s.name.as_str()))
+        .collect();
+    write_sheets_vsdx(&sheets, workbook.active_sheet)
 }
 
 fn require_master<'a>(
@@ -143,45 +148,30 @@ fn push_text_style_props<'a>(
     }
 }
 
-/// Export a flowchart to native Visio `.vsdx` bytes using a supplied starter `.vsdx` archive.
-pub(crate) fn write_vsdx_with_starter(flow: &Flow, starter: &[u8]) -> Result<Vec<u8>, VsdxError> {
-    let wb = Workbook::from_single_flow(flow.clone(), Some("Page-1".to_owned()));
-    write_workbook_vsdx_with_starter(&wb, starter)
-}
+fn write_sheets_vsdx(sheets: &[(&Flow, &str)], active_sheet: usize) -> Result<Vec<u8>, VsdxError> {
+    let cached = cached_default_starter(STARTER_VSDX)?;
+    let masters = &cached.masters;
+    let mut parts = package::Parts::new();
+    parts.insert(
+        "[Content_Types].xml".to_owned(),
+        cached.content_types_xml.as_bytes().to_vec(),
+    );
 
-/// Export a multi-sheet [`Workbook`] to native Visio `.vsdx` bytes using a supplied starter archive.
-pub(crate) fn write_workbook_vsdx_with_starter(
-    workbook: &Workbook,
-    starter: &[u8],
-) -> Result<Vec<u8>, VsdxError> {
-    let is_default_starter = std::ptr::eq(starter.as_ptr(), STARTER_VSDX.as_ptr())
-        && starter.len() == STARTER_VSDX.len();
-    let owned_masters: HashMap<String, MasterInfo>;
-    let (mut parts, masters): (package::Parts, &HashMap<String, MasterInfo>) = if is_default_starter
-    {
-        let cached = cached_default_starter(STARTER_VSDX)?;
-        (cached.parts.clone(), &cached.masters)
-    } else {
-        let unpacked = unzip_parts(starter)?;
-        owned_masters = read_masters(&unpacked)?;
-        (unpacked, &owned_masters)
-    };
-
-    let mut page_metas: Vec<(String, f64, f64)> = Vec::with_capacity(workbook.sheets.len());
-    for sheet in &workbook.sheets {
+    let mut page_metas: Vec<(String, f64, f64)> = Vec::with_capacity(sheets.len());
+    for &(flow, sheet_name) in sheets {
         let page_num = page_metas.len() + 1;
         let (page_bytes, page_w, page_h) =
-            build_vsdx_page_xml(&sheet.flow, page_num, masters, &mut parts, None)?;
+            build_vsdx_page_xml(flow, page_num, masters, &mut parts, None)?;
         parts.insert(format!("visio/pages/page{page_num}.xml"), page_bytes);
-        page_metas.push((sheet.name.clone(), page_w, page_h));
+        page_metas.push((sheet_name.to_owned(), page_w, page_h));
 
-        let split_pages = split_flow_pages(&sheet.flow, DEFAULT_MAX_COLS_PER_PAGE);
+        let split_pages = split_flow_pages(flow, DEFAULT_MAX_COLS_PER_PAGE);
         if split_pages.len() > 1 {
             for sp in &split_pages {
                 let sp_num = page_metas.len() + 1;
                 let sp_name = format!(
-                    "{} - Page {} of {}",
-                    sheet.name, sp.page_number, sp.total_pages
+                    "{sheet_name} - Page {} of {}",
+                    sp.page_number, sp.total_pages
                 );
                 let ctx = split::VsdxSplitPageContext {
                     page_number: sp.page_number,
@@ -204,32 +194,36 @@ pub(crate) fn write_workbook_vsdx_with_starter(
             height_in: *h,
         })
         .collect();
-    let pages_xml = part_text(&parts, "visio/pages/pages.xml")?;
-    let updated_pages = build_multi_pages_xml(&pages_xml, &metas_ref)?;
+    let updated_pages = build_multi_pages_xml(&cached.pages_xml, &metas_ref)?;
     parts.insert("visio/pages/pages.xml".to_owned(), updated_pages);
     parts.insert(
         "visio/pages/_rels/pages.xml.rels".to_owned(),
-        build_pages_rels_xml(page_metas.len())?,
+        build_pages_rels_xml(page_metas.len()),
     );
-    let ct_xml = part_text(&parts, "[Content_Types].xml")?;
+    let ct_xml = part_str(&parts, "[Content_Types].xml")?.to_owned();
     parts.insert(
         "[Content_Types].xml".to_owned(),
         ensure_page_content_types(&ct_xml, page_metas.len())?,
     );
 
     if let Some((_, first_w, first_h)) = page_metas.first()
-        && let Ok(windows_xml) = part_text(&parts, "visio/windows.xml")
+        && let Some(windows_xml) = cached.windows_xml.as_deref()
     {
-        let updated_windows = update_windows_xml(&windows_xml, *first_w, *first_h)?;
+        let updated_windows = update_windows_xml(windows_xml, *first_w, *first_h)?;
         parts.insert("visio/windows.xml".to_owned(), updated_windows);
     }
 
-    let doc_title = workbook
-        .active_flow()
-        .and_then(|f| f.fields.get(SOP_TEMPLATE.title_field))
+    let doc_title = sheets
+        .get(active_sheet)
+        .or_else(|| sheets.first())
+        .and_then(|(f, _)| f.fields.get(SOP_TEMPLATE.title_field))
         .map_or("", String::as_str);
-    let clean = clean_package(parts, doc_title)?;
-    zip_parts(&clean)
+    parts.insert(
+        "docProps/core.xml".to_owned(),
+        build_core_props_xml(doc_title)?,
+    );
+
+    zip_parts_with_static_base(&cached.static_zip, &parts)
 }
 
 fn build_vsdx_page_xml(
@@ -258,7 +252,7 @@ fn build_vsdx_page_xml(
         .map_or("", String::as_str);
     let owned_split_title = split_ctx
         .as_ref()
-        .map(|ctx| split::split_page_title(base_title, ctx.page_number, ctx.total_pages));
+        .map(|ctx| crate::export::split_page_title(base_title, ctx.page_number, ctx.total_pages));
     let title = owned_split_title.as_deref().unwrap_or(base_title);
     let code = flow
         .fields
@@ -537,7 +531,7 @@ fn build_vsdx_page_xml(
     )?;
 
     // 5. Emit native `Dynamic connector` shapes BEFORE steps, badges, and Document callouts
-    // so connectors render behind shapes and document callouts in Visio (1:1 with GPUI and SVG).
+    // so connectors render behind shapes and document callouts in Visio (1:1 with desktop and SVG).
     let conn_table = span::StepConnectionTable::build(flow, &layout);
     let paths = &layout.line_paths;
     for (index, line) in flow.lines.iter().enumerate() {

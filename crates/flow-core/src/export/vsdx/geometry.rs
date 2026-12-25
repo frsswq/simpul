@@ -1,11 +1,14 @@
 //! Visio `ShapeSheet` XML cell/section helpers, box geometry, and connector path padding.
 
+use std::io::Write as _;
+
 use quick_xml::events::BytesText;
 
+use crate::export::{NumBuf, write_xml_attr};
 use crate::model::{Point, Rect};
 use crate::style::{FONT, INK, PAPER, PX_PER_INCH, STEP_FONT_SIZE, STROKE};
 
-use super::package::{XmlWriter, num, write_cell_num, write_cell_str};
+use super::package::{XmlWriter, write_cell_num, write_cell_str};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum GlueTarget {
@@ -33,31 +36,29 @@ pub(super) fn write_connects(w: &mut XmlWriter, connects: &[ConnectRecord]) -> s
     if connects.is_empty() {
         return Ok(());
     }
-    w.create_element("Connects").write_inner_content(|w| {
-        for rec in connects {
-            let from_s = rec.from_sheet.to_string();
-            let from_p = rec.from_part.to_string();
-            let to_s = rec.to_sheet.to_string();
-            let (to_cell, to_p) = match rec.target {
-                GlueTarget::ConnectionRow(row) => {
-                    (format!("Connections.X{}", row + 1), (100 + row).to_string())
-                }
-                GlueTarget::Dynamic => ("PinX".to_owned(), "3".to_owned()),
-            };
-            w.create_element("Connect")
-                .with_attributes([
-                    ("FromSheet", from_s.as_str()),
-                    ("FromCell", rec.from_cell),
-                    ("FromPart", from_p.as_str()),
-                    ("ToSheet", to_s.as_str()),
-                    ("ToCell", to_cell.as_str()),
-                    ("ToPart", to_p.as_str()),
-                ])
-                .write_empty()?;
+    let out = w.get_mut();
+    out.write_all(b"<Connects>")?;
+    for rec in connects {
+        out.write_all(b"<Connect FromSheet=\"")?;
+        out.write_all(NumBuf::format_usize(rec.from_sheet).as_str().as_bytes())?;
+        out.write_all(b"\" FromCell=\"")?;
+        out.write_all(rec.from_cell.as_bytes())?;
+        out.write_all(b"\" FromPart=\"")?;
+        out.write_all(NumBuf::format_usize(rec.from_part).as_str().as_bytes())?;
+        out.write_all(b"\" ToSheet=\"")?;
+        out.write_all(NumBuf::format_usize(rec.to_sheet).as_str().as_bytes())?;
+        match rec.target {
+            GlueTarget::ConnectionRow(row) => {
+                out.write_all(b"\" ToCell=\"Connections.X")?;
+                out.write_all(NumBuf::format_usize(row + 1).as_str().as_bytes())?;
+                out.write_all(b"\" ToPart=\"")?;
+                out.write_all(NumBuf::format_usize(100 + row).as_str().as_bytes())?;
+            }
+            GlueTarget::Dynamic => out.write_all(b"\" ToCell=\"PinX\" ToPart=\"3")?,
         }
-        Ok(())
-    })?;
-    Ok(())
+        out.write_all(b"\"/>")?;
+    }
+    out.write_all(b"</Connects>")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -151,6 +152,47 @@ pub(super) fn padded_path(points: &[Point], rows: usize) -> Vec<Point> {
     padded
 }
 
+fn write_inh_xy_row(
+    w: &mut XmlWriter,
+    kind: RowKind,
+    ix: usize,
+    x: f64,
+    y: f64,
+) -> std::io::Result<()> {
+    let out = w.get_mut();
+    out.write_all(b"<Row T=\"")?;
+    out.write_all(kind.as_str().as_bytes())?;
+    out.write_all(b"\" IX=\"")?;
+    out.write_all(NumBuf::format_usize(ix).as_str().as_bytes())?;
+    out.write_all(b"\">")?;
+    write_cell_num(w, "X", x, Some("Inh"))?;
+    write_cell_num(w, "Y", y, Some("Inh"))?;
+    w.get_mut().write_all(b"</Row>")
+}
+
+fn write_inh_arc_row(
+    writer: &mut XmlWriter,
+    ix: usize,
+    end_x: f64,
+    end_y: f64,
+    ctrl_x: f64,
+    ctrl_y: f64,
+    angle: f64,
+    ecc: f64,
+) -> std::io::Result<()> {
+    let out = writer.get_mut();
+    out.write_all(b"<Row T=\"EllipticalArcTo\" IX=\"")?;
+    out.write_all(NumBuf::format_usize(ix).as_str().as_bytes())?;
+    out.write_all(b"\">")?;
+    write_cell_num(writer, "X", end_x, Some("Inh"))?;
+    write_cell_num(writer, "Y", end_y, Some("Inh"))?;
+    write_cell_num(writer, "A", ctrl_x, Some("Inh"))?;
+    write_cell_num(writer, "B", ctrl_y, Some("Inh"))?;
+    write_cell_num(writer, "C", angle, Some("Inh"))?;
+    write_cell_num(writer, "D", ecc, Some("Inh"))?;
+    writer.get_mut().write_all(b"</Row>")
+}
+
 /// Write evaluated `Geometry IX="0"` rows for a rectangular master shape/subshape (`F="Inh"`).
 pub(super) fn write_inh_box_geometry(
     w: &mut XmlWriter,
@@ -164,22 +206,12 @@ pub(super) fn write_inh_box_geometry(
         (RowKind::Line, 0.0, 1.0),
         (RowKind::Line, 0.0, 0.0),
     ];
-    w.create_element("Section")
-        .with_attributes([("N", "Geometry"), ("IX", "0")])
-        .write_inner_content(|w| {
-            for (index, (kind, vx, vy)) in CORNERS.iter().enumerate() {
-                let row_ix = (index + 1).to_string();
-                w.create_element("Row")
-                    .with_attributes([("T", kind.as_str()), ("IX", row_ix.as_str())])
-                    .write_inner_content(|w| {
-                        write_cell_num(w, "X", vx * width, Some("Inh"))?;
-                        write_cell_num(w, "Y", vy * height, Some("Inh"))?;
-                        Ok(())
-                    })?;
-            }
-            Ok(())
-        })?;
-    Ok(())
+    w.get_mut()
+        .write_all(b"<Section N=\"Geometry\" IX=\"0\">")?;
+    for (index, &(kind, vx, vy)) in CORNERS.iter().enumerate() {
+        write_inh_xy_row(w, kind, index + 1, vx * width, vy * height)?;
+    }
+    w.get_mut().write_all(b"</Section>")
 }
 
 /// Write evaluated `TxtPin*` / `TxtWidth` / `TxtHeight` / `TxtLocPin*` cells (`F="Inh"`).
@@ -213,9 +245,13 @@ pub(super) fn write_master_step_geometry(
             write_inh_box_geometry(w, width, height)?;
         }
         "Decision" => {
-            let tw = width * (5.0 / 6.0);
-            let th = height * 0.75;
-            write_inh_text_box(w, width / 2.0, height / 2.0, tw, th)?;
+            write_inh_text_box(
+                w,
+                width / 2.0,
+                height / 2.0,
+                width * (5.0 / 6.0),
+                height * 0.75,
+            )?;
             let pts = [
                 (RowKind::Move, 0.0, height * 0.5),
                 (RowKind::Line, width * 0.5, height),
@@ -223,21 +259,12 @@ pub(super) fn write_master_step_geometry(
                 (RowKind::Line, width * 0.5, 0.0),
                 (RowKind::Line, 0.0, height * 0.5),
             ];
-            w.create_element("Section")
-                .with_attributes([("N", "Geometry"), ("IX", "0")])
-                .write_inner_content(|w| {
-                    for (index, (kind, x, y)) in pts.iter().enumerate() {
-                        let row_ix = (index + 1).to_string();
-                        w.create_element("Row")
-                            .with_attributes([("T", kind.as_str()), ("IX", row_ix.as_str())])
-                            .write_inner_content(|w| {
-                                write_cell_num(w, "X", *x, Some("Inh"))?;
-                                write_cell_num(w, "Y", *y, Some("Inh"))?;
-                                Ok(())
-                            })?;
-                    }
-                    Ok(())
-                })?;
+            w.get_mut()
+                .write_all(b"<Section N=\"Geometry\" IX=\"0\">")?;
+            for (index, &(kind, x, y)) in pts.iter().enumerate() {
+                write_inh_xy_row(w, kind, index + 1, x, y)?;
+            }
+            w.get_mut().write_all(b"</Section>")?;
         }
         "Subprocess" => {
             let inset = (width / 4.0).clamp(0.0, 0.125);
@@ -248,38 +275,19 @@ pub(super) fn write_master_step_geometry(
                 (width - 2.0 * inset).max(0.0),
                 height,
             )?;
-            w.create_element("Section")
-                .with_attribute(("N", "Scratch"))
-                .write_inner_content(|w| {
-                    w.create_element("Row")
-                        .with_attribute(("IX", "0"))
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "Y", inset, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    Ok(())
-                })?;
+            w.get_mut()
+                .write_all(b"<Section N=\"Scratch\"><Row IX=\"0\">")?;
+            write_cell_num(w, "Y", inset, Some("Inh"))?;
+            w.get_mut().write_all(b"</Row></Section>")?;
             write_inh_box_geometry(w, width, height)?;
-            for (ix, bar_x) in [("1", inset), ("2", width - inset)] {
-                w.create_element("Section")
-                    .with_attributes([("N", "Geometry"), ("IX", ix)])
-                    .write_inner_content(|w| {
-                        w.create_element("Row")
-                            .with_attributes([("T", "MoveTo"), ("IX", "1")])
-                            .write_inner_content(|w| {
-                                write_cell_num(w, "X", bar_x, Some("Inh"))?;
-                                write_cell_num(w, "Y", 0.0, Some("Inh"))?;
-                                Ok(())
-                            })?;
-                        w.create_element("Row")
-                            .with_attributes([("T", "LineTo"), ("IX", "2")])
-                            .write_inner_content(|w| {
-                                write_cell_num(w, "X", bar_x, Some("Inh"))?;
-                                write_cell_num(w, "Y", height, Some("Inh"))?;
-                                Ok(())
-                            })?;
-                        Ok(())
-                    })?;
+            for (ix, bar_x) in [(b"1", inset), (b"2", width - inset)] {
+                let out = w.get_mut();
+                out.write_all(b"<Section N=\"Geometry\" IX=\"")?;
+                out.write_all(ix)?;
+                out.write_all(b"\">")?;
+                write_inh_xy_row(w, RowKind::Move, 1, bar_x, 0.0)?;
+                write_inh_xy_row(w, RowKind::Line, 2, bar_x, height)?;
+                w.get_mut().write_all(b"</Section>")?;
             }
         }
         "Start/End" => {
@@ -291,54 +299,14 @@ pub(super) fn write_master_step_geometry(
             } else {
                 1.0
             };
-            w.create_element("Section")
-                .with_attributes([("N", "Geometry"), ("IX", "0")])
-                .write_inner_content(|w| {
-                    w.create_element("Row")
-                        .with_attributes([("T", "MoveTo"), ("IX", "1")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", x1, Some("Inh"))?;
-                            write_cell_num(w, "Y", 0.0, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "LineTo"), ("IX", "2")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", x2, Some("Inh"))?;
-                            write_cell_num(w, "Y", 0.0, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "3")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", x2, Some("Inh"))?;
-                            write_cell_num(w, "Y", height, Some("Inh"))?;
-                            write_cell_num(w, "A", width, Some("Inh"))?;
-                            write_cell_num(w, "B", height * 0.5, Some("Inh"))?;
-                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "D", d3, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "LineTo"), ("IX", "4")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", x1, Some("Inh"))?;
-                            write_cell_num(w, "Y", height, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "5")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", x1, Some("Inh"))?;
-                            write_cell_num(w, "Y", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "A", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "B", height * 0.5, Some("Inh"))?;
-                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "D", d3, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    Ok(())
-                })?;
+            w.get_mut()
+                .write_all(b"<Section N=\"Geometry\" IX=\"0\">")?;
+            write_inh_xy_row(w, RowKind::Move, 1, x1, 0.0)?;
+            write_inh_xy_row(w, RowKind::Line, 2, x2, 0.0)?;
+            write_inh_arc_row(w, 3, x2, height, width, height * 0.5, 0.0, d3)?;
+            write_inh_xy_row(w, RowKind::Line, 4, x1, height)?;
+            write_inh_arc_row(w, 5, x1, 0.0, 0.0, height * 0.5, 0.0, d3)?;
+            w.get_mut().write_all(b"</Section>")?;
         }
         "Document" => {
             let sy = width / 12.0;
@@ -350,73 +318,19 @@ pub(super) fn write_master_step_geometry(
                 width,
                 (height - 2.0 * sx).max(0.0),
             )?;
-            w.create_element("Section")
-                .with_attribute(("N", "Scratch"))
-                .write_inner_content(|w| {
-                    w.create_element("Row")
-                        .with_attribute(("IX", "0"))
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", sx, Some("Inh"))?;
-                            write_cell_num(w, "Y", sy, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    Ok(())
-                })?;
-            w.create_element("Section")
-                .with_attributes([("N", "Geometry"), ("IX", "0")])
-                .write_inner_content(|w| {
-                    w.create_element("Row")
-                        .with_attributes([("T", "MoveTo"), ("IX", "1")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "Y", sx, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "LineTo"), ("IX", "2")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "Y", height, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "LineTo"), ("IX", "3")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", width, Some("Inh"))?;
-                            write_cell_num(w, "Y", height, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "LineTo"), ("IX", "4")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", width, Some("Inh"))?;
-                            write_cell_num(w, "Y", sx, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "5")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", width * 0.5, Some("Inh"))?;
-                            write_cell_num(w, "Y", sx, Some("Inh"))?;
-                            write_cell_num(w, "A", width * 0.75, Some("Inh"))?;
-                            write_cell_num(w, "B", 2.0 * sx, Some("Inh"))?;
-                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "D", 1.0, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    w.create_element("Row")
-                        .with_attributes([("T", "EllipticalArcTo"), ("IX", "6")])
-                        .write_inner_content(|w| {
-                            write_cell_num(w, "X", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "Y", sx, Some("Inh"))?;
-                            write_cell_num(w, "A", width * 0.25, Some("Inh"))?;
-                            write_cell_num(w, "B", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "C", 0.0, Some("Inh"))?;
-                            write_cell_num(w, "D", 1.0, Some("Inh"))?;
-                            Ok(())
-                        })?;
-                    Ok(())
-                })?;
+            w.get_mut()
+                .write_all(b"<Section N=\"Scratch\"><Row IX=\"0\">")?;
+            write_cell_num(w, "X", sx, Some("Inh"))?;
+            write_cell_num(w, "Y", sy, Some("Inh"))?;
+            w.get_mut()
+                .write_all(b"</Row></Section><Section N=\"Geometry\" IX=\"0\">")?;
+            write_inh_xy_row(w, RowKind::Move, 1, 0.0, sx)?;
+            write_inh_xy_row(w, RowKind::Line, 2, 0.0, height)?;
+            write_inh_xy_row(w, RowKind::Line, 3, width, height)?;
+            write_inh_xy_row(w, RowKind::Line, 4, width, sx)?;
+            write_inh_arc_row(w, 5, width * 0.5, sx, width * 0.75, 2.0 * sx, 0.0, 1.0)?;
+            write_inh_arc_row(w, 6, 0.0, sx, width * 0.25, 0.0, 0.0, 1.0)?;
+            w.get_mut().write_all(b"</Section>")?;
         }
         _ => {}
     }
@@ -429,35 +343,28 @@ pub(super) fn write_box_geometry(
     width: f64,
     height: f64,
 ) -> std::io::Result<()> {
-    const CORNERS: [(RowKind, f64, f64); 5] = [
-        (RowKind::Move, 0.0, 0.0),
-        (RowKind::Line, 1.0, 0.0),
-        (RowKind::Line, 1.0, 1.0),
-        (RowKind::Line, 0.0, 1.0),
-        (RowKind::Line, 0.0, 0.0),
+    const CORNERS: [(RowKind, f64, f64, &str, &str); 5] = [
+        (RowKind::Move, 0.0, 0.0, "Width*0", "Height*0"),
+        (RowKind::Line, 1.0, 0.0, "Width*1", "Height*0"),
+        (RowKind::Line, 1.0, 1.0, "Width*1", "Height*1"),
+        (RowKind::Line, 0.0, 1.0, "Width*0", "Height*1"),
+        (RowKind::Line, 0.0, 0.0, "Width*0", "Height*0"),
     ];
-    w.create_element("Section")
-        .with_attributes([("N", "Geometry"), ("IX", "0")])
-        .write_inner_content(|w| {
-            write_cell_num(w, "NoFill", 0.0, None)?;
-            write_cell_num(w, "NoLine", 0.0, None)?;
-            write_cell_num(w, "NoShow", 0.0, None)?;
-            write_cell_num(w, "NoSnap", 0.0, None)?;
-            for (index, (kind, vx, vy)) in CORNERS.iter().enumerate() {
-                let row_ix = (index + 1).to_string();
-                let xf = format!("Width*{}", num(*vx));
-                let yf = format!("Height*{}", num(*vy));
-                w.create_element("Row")
-                    .with_attributes([("T", kind.as_str()), ("IX", row_ix.as_str())])
-                    .write_inner_content(|w| {
-                        write_cell_num(w, "X", vx * width, Some(&xf))?;
-                        write_cell_num(w, "Y", vy * height, Some(&yf))?;
-                        Ok(())
-                    })?;
-            }
-            Ok(())
-        })?;
-    Ok(())
+    w.get_mut().write_all(
+        b"<Section N=\"Geometry\" IX=\"0\"><Cell N=\"NoFill\" V=\"0\"/><Cell N=\"NoLine\" V=\"0\"/><Cell N=\"NoShow\" V=\"0\"/><Cell N=\"NoSnap\" V=\"0\"/>",
+    )?;
+    for (index, &(kind, vx, vy, xf, yf)) in CORNERS.iter().enumerate() {
+        let out = w.get_mut();
+        out.write_all(b"<Row T=\"")?;
+        out.write_all(kind.as_str().as_bytes())?;
+        out.write_all(b"\" IX=\"")?;
+        out.write_all(NumBuf::format_usize(index + 1).as_str().as_bytes())?;
+        out.write_all(b"\">")?;
+        write_cell_num(w, "X", vx * width, Some(xf))?;
+        write_cell_num(w, "Y", vy * height, Some(yf))?;
+        w.get_mut().write_all(b"</Row>")?;
+    }
+    w.get_mut().write_all(b"</Section>")
 }
 
 pub(super) fn write_common_style(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
@@ -494,30 +401,26 @@ pub(super) fn write_connections(
     if connections.is_empty() || rect.width <= 0.0 || rect.height <= 0.0 {
         return Ok(());
     }
-    w.create_element("Section")
-        .with_attribute(("N", "Connection"))
-        .write_inner_content(|w| {
-            for (index, pt) in connections.iter().enumerate() {
-                let fx = pt.x / rect.width;
-                let fy = 1.0 - pt.y / rect.height;
-                let ix_s = index.to_string();
-                let xf = format!("Width*{}", num(fx));
-                let yf = format!("Height*{}", num(fy));
-                w.create_element("Row")
-                    .with_attributes([("T", "Connection"), ("IX", ix_s.as_str())])
-                    .write_inner_content(|w| {
-                        write_cell_num(w, "X", fx * width, Some(&xf))?;
-                        write_cell_num(w, "Y", fy * height, Some(&yf))?;
-                        write_cell_num(w, "DirX", 0.0, None)?;
-                        write_cell_num(w, "DirY", 0.0, None)?;
-                        write_cell_num(w, "Type", 0.0, None)?;
-                        write_cell_num(w, "AutoGen", 0.0, None)?;
-                        Ok(())
-                    })?;
-            }
-            Ok(())
-        })?;
-    Ok(())
+    let out = w.get_mut();
+    out.write_all(b"<Section N=\"Connection\">")?;
+    for (index, pt) in connections.iter().enumerate() {
+        let fx = pt.x / rect.width;
+        let fy = 1.0 - pt.y / rect.height;
+        out.write_all(b"<Row T=\"Connection\" IX=\"")?;
+        out.write_all(NumBuf::format_usize(index).as_str().as_bytes())?;
+        out.write_all(b"\"><Cell N=\"X\" V=\"")?;
+        out.write_all(NumBuf::format_rounded(fx * width, 1e6).as_str().as_bytes())?;
+        out.write_all(b"\" F=\"Width*")?;
+        out.write_all(NumBuf::format_rounded(fx, 1e6).as_str().as_bytes())?;
+        out.write_all(b"\"/><Cell N=\"Y\" V=\"")?;
+        out.write_all(NumBuf::format_rounded(fy * height, 1e6).as_str().as_bytes())?;
+        out.write_all(b"\" F=\"Height*")?;
+        out.write_all(NumBuf::format_rounded(fy, 1e6).as_str().as_bytes())?;
+        out.write_all(
+            b"\"/><Cell N=\"DirX\" V=\"0\"/><Cell N=\"DirY\" V=\"0\"/><Cell N=\"Type\" V=\"0\"/><Cell N=\"AutoGen\" V=\"0\"/></Row>",
+        )?;
+    }
+    out.write_all(b"</Section>")
 }
 
 pub(super) fn write_user_row(
@@ -527,22 +430,20 @@ pub(super) fn write_user_row(
     unit: Option<&str>,
     formula: Option<&str>,
 ) -> std::io::Result<()> {
-    w.create_element("Row")
-        .with_attribute(("N", name))
-        .write_inner_content(|w| {
-            let mut elem = w
-                .create_element("Cell")
-                .with_attributes([("N", "Value"), ("V", value)]);
-            if let Some(u) = unit {
-                elem = elem.with_attribute(("U", u));
-            }
-            if let Some(f) = formula {
-                elem = elem.with_attribute(("F", f));
-            }
-            elem.write_empty()?;
-            Ok(())
-        })?;
-    Ok(())
+    let out = w.get_mut();
+    out.write_all(b"<Row N=\"")?;
+    write_xml_attr(out, name)?;
+    out.write_all(b"\"><Cell N=\"Value\" V=\"")?;
+    write_xml_attr(out, value)?;
+    if let Some(u) = unit {
+        out.write_all(b"\" U=\"")?;
+        write_xml_attr(out, u)?;
+    }
+    if let Some(f) = formula {
+        out.write_all(b"\" F=\"")?;
+        write_xml_attr(out, f)?;
+    }
+    out.write_all(b"\"/></Row>")
 }
 
 pub(super) fn write_text_style(
@@ -552,40 +453,24 @@ pub(super) fn write_text_style(
     bold: bool,
     color: &str,
 ) -> std::io::Result<()> {
-    w.create_element("Section")
-        .with_attribute(("N", "Character"))
-        .write_inner_content(|w| {
-            w.create_element("Row")
-                .with_attribute(("IX", "0"))
-                .write_inner_content(|w| {
-                    write_cell_str(w, "Font", font, None)?;
-                    write_cell_str(w, "Color", color, None)?;
-                    write_cell_num(w, "Size", size / PX_PER_INCH, None)?;
-                    write_cell_num(w, "Style", if bold { 1.0 } else { 0.0 }, None)?;
-                    Ok(())
-                })?;
-            Ok(())
-        })?;
-    Ok(())
+    w.get_mut()
+        .write_all(b"<Section N=\"Character\"><Row IX=\"0\">")?;
+    write_cell_str(w, "Font", font, None)?;
+    write_cell_str(w, "Color", color, None)?;
+    write_cell_num(w, "Size", size / PX_PER_INCH, None)?;
+    write_cell_str(w, "Style", if bold { "1" } else { "0" }, None)?;
+    w.get_mut().write_all(b"</Row></Section>")
 }
 
 pub(super) fn write_paragraph(w: &mut XmlWriter, align: Align) -> std::io::Result<()> {
     let v = match align {
-        Align::Center => 1.0,
-        Align::Right => 2.0,
+        Align::Center => b"1",
+        Align::Right => b"2",
     };
-    w.create_element("Section")
-        .with_attribute(("N", "Paragraph"))
-        .write_inner_content(|w| {
-            w.create_element("Row")
-                .with_attribute(("IX", "0"))
-                .write_inner_content(|w| {
-                    write_cell_num(w, "HorzAlign", v, None)?;
-                    Ok(())
-                })?;
-            Ok(())
-        })?;
-    Ok(())
+    let out = w.get_mut();
+    out.write_all(b"<Section N=\"Paragraph\"><Row IX=\"0\"><Cell N=\"HorzAlign\" V=\"")?;
+    out.write_all(v)?;
+    out.write_all(b"\"/></Row></Section>")
 }
 
 pub(super) fn write_text_block(w: &mut XmlWriter, style: &ShapeStyle<'_>) -> std::io::Result<()> {
@@ -601,24 +486,18 @@ pub(super) fn write_properties(w: &mut XmlWriter, props: &[(&str, &str)]) -> std
     if props.is_empty() {
         return Ok(());
     }
-    w.create_element("Section")
-        .with_attribute(("N", "Property"))
-        .write_inner_content(|w| {
-            for (name, value) in props {
-                w.create_element("Row")
-                    .with_attribute(("N", *name))
-                    .write_inner_content(|w| {
-                        w.create_element("Cell")
-                            .with_attributes([("N", "Value"), ("V", *value), ("U", "STR")])
-                            .write_empty()?;
-                        write_cell_num(w, "Type", 0.0, None)?;
-                        write_cell_num(w, "Invisible", 1.0, None)?;
-                        Ok(())
-                    })?;
-            }
-            Ok(())
-        })?;
-    Ok(())
+    let out = w.get_mut();
+    out.write_all(b"<Section N=\"Property\">")?;
+    for (name, value) in props {
+        out.write_all(b"<Row N=\"")?;
+        write_xml_attr(out, name)?;
+        out.write_all(b"\"><Cell N=\"Value\" V=\"")?;
+        write_xml_attr(out, value)?;
+        out.write_all(
+            b"\" U=\"STR\"/><Cell N=\"Type\" V=\"0\"/><Cell N=\"Invisible\" V=\"1\"/></Row>",
+        )?;
+    }
+    out.write_all(b"</Section>")
 }
 
 pub(super) fn write_text_elem(w: &mut XmlWriter, value: Option<&str>) -> std::io::Result<()> {

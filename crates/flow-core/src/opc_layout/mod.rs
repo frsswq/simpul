@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use crate::anchors::end_point_step_at;
-use crate::geometry::{ComputedLayout, document_box_rect, document_stack_back_rect};
+use crate::geometry::{ComputedLayout, LaneLayout, document_box_rect, document_stack_back_rect};
 use crate::model::{DocumentStyle, Flow, Point, Rect, Side, StepKind};
 use crate::pagination::{OffPageConnector, OffPageDirection};
 use crate::route::{OccupiedSegment, route_orthogonal_avoiding, segment_hits_any_obstacle};
@@ -123,49 +123,48 @@ fn side_ports(kind: StepKind, rect: Rect, side: Side, count: usize) -> Vec<(Side
         .collect()
 }
 
-/// Compute flow-direction Off-Page Reference pentagons and their connectors for every badge on
-/// a page. The result has one entry per connector, in the same order as `connectors`.
-pub fn compute_opc_layouts(
-    flow: &Flow,
-    layout: &ComputedLayout,
-    connectors: &[OffPageConnector],
-    frame_width: f64,
-    left_gutter: f64,
-) -> Vec<OpcBadgeLayout> {
-    plan_badges(flow, layout, connectors, frame_width, left_gutter).0
+struct PlacedBadges<'a> {
+    shapes: Vec<(&'a str, Rect)>,
+    placed: Vec<Option<(Slot, f64)>>,
+    route_order: Vec<usize>,
+    shortfalls: Vec<RowShortfall>,
 }
 
-/// Badge layouts plus the rows that need more space below them for every blocked run to clear
-/// its shapes inside the swimlane.
-pub(crate) fn plan_badges(
-    flow: &Flow,
-    layout: &ComputedLayout,
+fn opc_badge_x(on_right: bool, frame_width: f64, lane_header_r: f64) -> f64 {
+    if on_right {
+        frame_width - OPC_BADGE_WIDTH - OPC_EDGE_INSET
+    } else {
+        lane_header_r + OPC_EDGE_INSET
+    }
+}
+
+/// Compute badge positions and any swimlane row shortfalls using only step/lane geometry
+/// (no connector routing required).
+fn place_slots<'a>(
+    flow: &'a Flow,
+    lanes: &[LaneLayout],
+    step_rects: &HashMap<String, Rect>,
     connectors: &[OffPageConnector],
     frame_width: f64,
     left_gutter: f64,
-) -> (Vec<OpcBadgeLayout>, Vec<RowShortfall>) {
+) -> PlacedBadges<'a> {
     let mut shortfalls: Vec<RowShortfall> = Vec::new();
     if connectors.is_empty() {
-        return (Vec::new(), shortfalls);
+        return PlacedBadges {
+            shapes: Vec::new(),
+            placed: Vec::new(),
+            route_order: Vec::new(),
+            shortfalls,
+        };
     }
     let shift = |r: Rect| Rect::new(r.x + left_gutter, r.y, r.width, r.height);
-    let lane_header_r = layout
-        .frame
-        .lanes
-        .first()
-        .map_or(128.0, |lane| lane.header.right());
-    let badge_x = |on_right: bool| {
-        if on_right {
-            frame_width - OPC_BADGE_WIDTH - OPC_EDGE_INSET
-        } else {
-            lane_header_r + OPC_EDGE_INSET
-        }
-    };
+    let lane_header_r = lanes.first().map_or(128.0, |lane| lane.header.right());
+    let badge_x = |on_right: bool| opc_badge_x(on_right, frame_width, lane_header_r);
 
     // Shapes a connector must avoid: every step and its document callouts, keyed by owner.
-    let mut shapes: Vec<(&str, Rect)> = Vec::with_capacity(flow.steps.len() * 2);
+    let mut shapes: Vec<(&'a str, Rect)> = Vec::with_capacity(flow.steps.len() * 2);
     for step in &flow.steps {
-        let Some(rect) = layout.step_rect(&step.id) else {
+        let Some(&rect) = step_rects.get(&step.id) else {
             continue;
         };
         shapes.push((step.id.as_str(), shift(rect)));
@@ -204,7 +203,7 @@ pub(crate) fn plan_badges(
         flow.steps.iter().map(|s| (s.id.as_str(), s.kind)).collect();
     let mut slots: Vec<Slot> = Vec::with_capacity(connectors.len());
     for ((step_id, on_right), members) in &side_members {
-        let Some(rect) = layout.step_rect(step_id).map(shift) else {
+        let Some(rect) = step_rects.get(*step_id).copied().map(shift) else {
             continue;
         };
         let kind = step_kinds
@@ -214,8 +213,7 @@ pub(crate) fn plan_badges(
         let side = if *on_right { Side::Right } else { Side::Left };
         let ports = side_ports(kind, rect, side, members.len());
         let lane_id = connectors[members[0]].lane.as_str();
-        let (lane_idx, lane_lo, lane_hi) = layout
-            .lanes
+        let (lane_idx, lane_lo, lane_hi) = lanes
             .iter()
             .enumerate()
             .find(|(_, l)| l.id == lane_id)
@@ -349,10 +347,10 @@ pub(crate) fn plan_badges(
                 })
                 .then(a.index.cmp(&b.index))
         });
-        let area_hi = layout.lanes.last().map_or(f64::MAX, |l| l.rect.bottom());
-        let (centers, overflows) = place_margin(&margin, area_hi);
+        let area_hi = lanes.last().map_or(f64::MAX, |l| l.rect.bottom());
+        let (mut centers, overflows) = place_margin(&margin, area_hi);
         for (lane_idx, px) in overflows {
-            if let Some(lane) = layout.lanes.get(lane_idx) {
+            if let Some(lane) = lanes.get(lane_idx) {
                 let last = lane.track_ys.len().saturating_sub(1);
                 shortfalls.push(RowShortfall {
                     lane_id: lane.id.clone(),
@@ -361,7 +359,6 @@ pub(crate) fn plan_badges(
                 });
             }
         }
-        let mut centers = centers;
         // Snap a level badge onto its port when it is only a few pixels off and the stack
         // pitch still holds, so a fixed corner (decision vertex) gets a straight run.
         for k in 0..margin.len() {
@@ -382,7 +379,7 @@ pub(crate) fn plan_badges(
             placed[s.index] = Some((*s, y));
         }
         // Route level runs first, then planned paths from the nearest step outward.
-        let mut order: Vec<Slot> = margin.clone();
+        let mut order: Vec<Slot> = margin;
         order.sort_by(|a, b| {
             (a.lean != Lean::Level)
                 .cmp(&(b.lean != Lean::Level))
@@ -390,6 +387,73 @@ pub(crate) fn plan_badges(
         });
         route_order.extend(order.iter().map(|s| s.index));
     }
+
+    PlacedBadges {
+        shapes,
+        placed,
+        route_order,
+        shortfalls,
+    }
+}
+
+/// Return rows needing extra space below them for blocked badge runs without running connector A*.
+pub(crate) fn badge_row_shortfalls(
+    flow: &Flow,
+    lanes: &[LaneLayout],
+    step_rects: &HashMap<String, Rect>,
+    connectors: &[OffPageConnector],
+    frame_width: f64,
+    left_gutter: f64,
+) -> Vec<RowShortfall> {
+    place_slots(
+        flow,
+        lanes,
+        step_rects,
+        connectors,
+        frame_width,
+        left_gutter,
+    )
+    .shortfalls
+}
+
+/// Compute flow-direction Off-Page Reference pentagons and their connectors for every badge on
+/// a page. The result has one entry per connector, in the same order as `connectors`.
+pub fn compute_opc_layouts(
+    flow: &Flow,
+    layout: &ComputedLayout,
+    connectors: &[OffPageConnector],
+    frame_width: f64,
+    left_gutter: f64,
+) -> Vec<OpcBadgeLayout> {
+    if connectors.is_empty() {
+        return Vec::new();
+    }
+    let lane_header_r = layout
+        .frame
+        .lanes
+        .first()
+        .map_or(128.0, |lane| lane.header.right());
+    let badge_x = |on_right: bool| opc_badge_x(on_right, frame_width, lane_header_r);
+    let PlacedBadges {
+        shapes,
+        placed,
+        route_order,
+        ..
+    } = place_slots(
+        flow,
+        &layout.lanes,
+        &layout.step_rects,
+        connectors,
+        frame_width,
+        left_gutter,
+    );
+    let others = |own: &str| -> Vec<Rect> {
+        shapes
+            .iter()
+            .filter(|(id, _)| *id != own)
+            .map(|(_, r)| *r)
+            .collect()
+    };
 
     // 4. Connectors: a planned path when it is clear, otherwise the obstacle-avoiding router.
     let badge_cells: Vec<Option<Rect>> = placed
@@ -567,7 +631,7 @@ pub(crate) fn plan_badges(
             label_center: Point::new(label_x, center_y - 9.0),
         });
     }
-    (result, shortfalls)
+    result
 }
 
 /// Obstacle-avoiding route between a step port and a badge port. The router always enters the

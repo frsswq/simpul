@@ -42,15 +42,6 @@ pub(super) struct SplitPageContext<'a> {
     pub(super) connectors: &'a [OffPageConnector],
 }
 
-pub(super) fn split_page_title(base_title: &str, page_number: usize, total_pages: usize) -> String {
-    let trimmed = base_title.trim();
-    if trimmed.is_empty() {
-        format!("Page {page_number} of {total_pages}")
-    } else {
-        format!("{trimmed} - Page {page_number} of {total_pages}")
-    }
-}
-
 /// Emit native draw.io `shape=offPageConnector` pentagons, `"p. N"` page-reference captions,
 /// and glued orthogonal connectors for every page-crossing edge on a split page.
 pub(super) fn write_drawio_off_page_connectors(

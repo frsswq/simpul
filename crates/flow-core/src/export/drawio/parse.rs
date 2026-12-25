@@ -411,33 +411,11 @@ pub(super) fn find_owning_lane(
         depth += 1;
     }
 
-    for (lane_id, top, bottom) in lane_bands {
-        if center_y >= *top && center_y <= *bottom {
-            return lane_id.clone();
-        }
-    }
-    lane_bands
-        .iter()
-        .min_by(|a, b| {
-            let da = (center_y - f64::midpoint(a.1, a.2)).abs();
-            let db = (center_y - f64::midpoint(b.1, b.2)).abs();
-            da.total_cmp(&db)
-        })
-        .map_or_else(|| "l0".to_owned(), |entry| entry.0.clone())
+    crate::export::nearest_lane_band(lane_bands, center_y)
 }
 
 pub(super) fn unique_id(base: String, used: &mut HashSet<String>) -> String {
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let mut n = 2usize;
-    loop {
-        let candidate = format!("{base}_{n}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        n += 1;
-    }
+    crate::export::unique_id(&base, &base, used)
 }
 
 pub(super) fn compute_abs_positions<'a>(

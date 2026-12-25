@@ -4,21 +4,28 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read as _, Write as _};
 use std::sync::OnceLock;
 
-use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::VsdxError;
+use crate::export::{NumBuf, write_xml_attr};
 
 pub(super) type XmlWriter = Writer<Cursor<Vec<u8>>>;
 
 pub(super) type Parts = BTreeMap<String, Vec<u8>>;
 
-/// Pre-unpacked embedded starter `.vsdx` archive and parsed Visio masters, cached once per process.
+/// Pre-cleaned embedded starter `.vsdx` archive and parsed Visio masters, cached once per process.
+///
+/// Static untouched starter entries (masters, theme, document metadata, root rels, app props)
+/// are pre-deflated into `static_zip` so every export copies them verbatim via `raw_copy_file`.
 pub(super) struct CachedStarter {
-    pub parts: Parts,
     pub masters: HashMap<String, MasterInfo>,
+    pub pages_xml: String,
+    pub content_types_xml: String,
+    pub windows_xml: Option<String>,
+    pub static_zip: Vec<u8>,
 }
 
 static DEFAULT_STARTER_CACHE: OnceLock<CachedStarter> = OnceLock::new();
@@ -29,9 +36,44 @@ pub(super) fn cached_default_starter(
     if let Some(cached) = DEFAULT_STARTER_CACHE.get() {
         return Ok(cached);
     }
-    let parts = unzip_parts(starter_bytes)?;
+    let mut parts = unzip_parts(starter_bytes)?;
     let masters = read_masters(&parts)?;
-    let _ = DEFAULT_STARTER_CACHE.set(CachedStarter { parts, masters });
+
+    // Pre-clean static starter metadata once.
+    parts.remove("docProps/thumbnail.emf");
+    parts.remove("docProps/custom.xml");
+    let raw_ct = part_str(&parts, "[Content_Types].xml")?;
+    let cleaned_ct = strip_custom_content_type(raw_ct)?;
+    let content_types_xml = String::from_utf8(cleaned_ct)
+        .map_err(|_| VsdxError::Utf8("[Content_Types].xml".to_owned()))?;
+    let pages_xml = part_str(&parts, "visio/pages/pages.xml")?.to_owned();
+    let windows_xml = part_str(&parts, "visio/windows.xml")
+        .ok()
+        .map(str::to_owned);
+
+    parts.insert("_rels/.rels".to_owned(), ROOT_RELS_XML.to_vec());
+    parts.insert("docProps/app.xml".to_owned(), APP_PROPS_XML.to_vec());
+
+    // Exclude parts rewritten per export so `static_zip` holds only untouched static entries.
+    for dynamic in [
+        "[Content_Types].xml",
+        "docProps/core.xml",
+        "visio/pages/page1.xml",
+        "visio/pages/pages.xml",
+        "visio/pages/_rels/pages.xml.rels",
+        "visio/windows.xml",
+    ] {
+        parts.remove(dynamic);
+    }
+    let static_zip = zip_parts_raw(&parts)?;
+
+    let _ = DEFAULT_STARTER_CACHE.set(CachedStarter {
+        masters,
+        pages_xml,
+        content_types_xml,
+        windows_xml,
+        static_zip,
+    });
     DEFAULT_STARTER_CACHE
         .get()
         .ok_or_else(|| VsdxError::MissingPart("starter cache".to_owned()))
@@ -86,8 +128,29 @@ pub(super) fn unzip_parts(bytes: &[u8]) -> Result<Parts, VsdxError> {
     Ok(parts)
 }
 
-pub(super) fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
-    let mut cursor = Cursor::new(Vec::new());
+fn zip_parts_raw(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
+    let mut cursor = Cursor::new(Vec::with_capacity(64 * 1024));
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(1));
+        for (name, data) in parts {
+            writer.start_file(name, options)?;
+            writer.write_all(data)?;
+        }
+        writer.finish()?;
+    }
+    Ok(cursor.into_inner())
+}
+
+/// Write a `.vsdx` archive by raw-copying pre-deflated static entries from `static_zip` and
+/// deflating only the dynamic per-export entries in `overrides`.
+pub(super) fn zip_parts_with_static_base(
+    static_zip: &[u8],
+    overrides: &Parts,
+) -> Result<Vec<u8>, VsdxError> {
+    let mut cursor = Cursor::new(Vec::with_capacity(static_zip.len() + 32 * 1024));
     {
         let mut writer = ZipWriter::new(&mut cursor);
         let options = SimpleFileOptions::default()
@@ -95,11 +158,19 @@ pub(super) fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
             .compression_level(Some(1));
 
         // Write [Content_Types].xml first because some OPC readers expect it at entry 0.
-        if let Some(ct) = parts.get("[Content_Types].xml") {
+        if let Some(ct) = overrides.get("[Content_Types].xml") {
             writer.start_file("[Content_Types].xml", options)?;
             writer.write_all(ct)?;
         }
-        for (name, data) in parts {
+        let mut base = ZipArchive::new(Cursor::new(static_zip))?;
+        for idx in 0..base.len() {
+            let entry = base.by_index_raw(idx)?;
+            if overrides.contains_key(entry.name()) {
+                continue;
+            }
+            writer.raw_copy_file(entry)?;
+        }
+        for (name, data) in overrides {
             if name == "[Content_Types].xml" {
                 continue;
             }
@@ -111,16 +182,16 @@ pub(super) fn zip_parts(parts: &Parts) -> Result<Vec<u8>, VsdxError> {
     Ok(cursor.into_inner())
 }
 
-pub(super) fn part_text(parts: &Parts, name: &str) -> Result<String, VsdxError> {
+pub(super) fn part_str<'a>(parts: &'a Parts, name: &str) -> Result<&'a str, VsdxError> {
     let bytes = parts
         .get(name)
         .ok_or_else(|| VsdxError::MissingPart(name.to_owned()))?;
-    String::from_utf8(bytes.clone()).map_err(|_| VsdxError::Utf8(name.to_owned()))
+    std::str::from_utf8(bytes).map_err(|_| VsdxError::Utf8(name.to_owned()))
 }
 
 /// Structurally read Visio masters from `masters.xml`, `masters.xml.rels`, and `masterN.xml`.
-pub(super) fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxError> {
-    let list = read_master_list(parts)?;
+fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>, VsdxError> {
+    let list = read_master_list(parts, true)?;
     Ok(list
         .into_iter()
         .map(|info| (info.name_u.clone(), info))
@@ -128,16 +199,19 @@ pub(super) fn read_masters(parts: &Parts) -> Result<HashMap<String, MasterInfo>,
 }
 
 /// Read all masters present in a `.vsdx` archive (returns empty vec if archive has no masters).
-pub(super) fn read_master_list(parts: &Parts) -> Result<Vec<MasterInfo>, VsdxError> {
-    let Ok(index) = part_text(parts, "visio/masters/masters.xml") else {
+pub(super) fn read_master_list(
+    parts: &Parts,
+    count_geometry: bool,
+) -> Result<Vec<MasterInfo>, VsdxError> {
+    let Ok(index) = part_str(parts, "visio/masters/masters.xml") else {
         return Ok(Vec::new());
     };
-    let Ok(rels) = part_text(parts, "visio/masters/_rels/masters.xml.rels") else {
+    let Ok(rels) = part_str(parts, "visio/masters/_rels/masters.xml.rels") else {
         return Ok(Vec::new());
     };
 
     let mut targets: HashMap<String, String> = HashMap::new();
-    let mut rel_reader = Reader::from_str(&rels);
+    let mut rel_reader = Reader::from_str(rels);
     loop {
         match rel_reader.read_event()? {
             Event::Eof => break,
@@ -153,7 +227,7 @@ pub(super) fn read_master_list(parts: &Parts) -> Result<Vec<MasterInfo>, VsdxErr
     }
 
     let mut masters = Vec::new();
-    let mut reader = Reader::from_str(&index);
+    let mut reader = Reader::from_str(index);
     let mut current_master: Option<(String, String)> = None;
     loop {
         match reader.read_event()? {
@@ -171,9 +245,13 @@ pub(super) fn read_master_list(parts: &Parts) -> Result<Vec<MasterInfo>, VsdxErr
                     && let Some(target) = targets.get(&rel_id)
                 {
                     let master_path = format!("visio/masters/{target}");
-                    let geometry_rows = part_text(parts, &master_path)
-                        .and_then(|content| count_first_geometry_rows(&content))
-                        .unwrap_or(0);
+                    let geometry_rows = if count_geometry {
+                        part_str(parts, &master_path)
+                            .and_then(count_first_geometry_rows)
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
                     masters.push(MasterInfo {
                         id: id.clone(),
                         name_u: name_u.clone(),
@@ -358,37 +436,23 @@ pub(super) fn build_multi_pages_xml(
 }
 
 /// Build `visio/pages/_rels/pages.xml.rels` referencing `page1.xml`..`page{count}.xml`.
-pub(super) fn build_pages_rels_xml(page_count: usize) -> Result<Vec<u8>, VsdxError> {
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    writer.write_event(Event::Decl(BytesDecl::new(
-        "1.0",
-        Some("UTF-8"),
-        Some("yes"),
-    )))?;
-    writer
-        .create_element("Relationships")
-        .with_attribute((
-            "xmlns",
-            "http://schemas.openxmlformats.org/package/2006/relationships",
-        ))
-        .write_inner_content(|w| {
-            for idx in 1..=page_count {
-                let id = format!("rId{idx}");
-                let target = format!("page{idx}.xml");
-                w.create_element("Relationship")
-                    .with_attributes([
-                        ("Id", id.as_str()),
-                        (
-                            "Type",
-                            "http://schemas.microsoft.com/visio/2010/relationships/page",
-                        ),
-                        ("Target", target.as_str()),
-                    ])
-                    .write_empty()?;
-            }
-            Ok(())
-        })?;
-    Ok(writer.into_inner().into_inner())
+pub(super) fn build_pages_rels_xml(page_count: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256 + page_count * 128);
+    out.extend_from_slice(
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    for idx in 1..=page_count {
+        let id = NumBuf::format_usize(idx);
+        out.extend_from_slice(b"<Relationship Id=\"rId");
+        out.extend_from_slice(id.as_str().as_bytes());
+        out.extend_from_slice(
+            b"\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/page\" Target=\"page",
+        );
+        out.extend_from_slice(id.as_str().as_bytes());
+        out.extend_from_slice(b".xml\"/>");
+    }
+    out.extend_from_slice(b"</Relationships>");
+    out
 }
 
 /// Ensure `[Content_Types].xml` declares every `/visio/pages/page{n}.xml` part for `1..=page_count`.
@@ -503,22 +567,6 @@ fn xml_has_cell(xml: &str, target_name: &str) -> Result<bool, VsdxError> {
     }
 }
 
-/// Remove starter author/thumbnail/custom metadata and emit clean OPC package XML.
-pub(super) fn clean_package(mut parts: Parts, title: &str) -> Result<Parts, VsdxError> {
-    parts.remove("docProps/thumbnail.emf");
-    parts.remove("docProps/custom.xml");
-
-    let content_types = part_text(&parts, "[Content_Types].xml")?;
-    let cleaned_ct = strip_custom_content_type(&content_types)?;
-    parts.insert("[Content_Types].xml".to_owned(), cleaned_ct);
-
-    parts.insert("_rels/.rels".to_owned(), build_root_rels_xml()?);
-    parts.insert("docProps/core.xml".to_owned(), build_core_props_xml(title)?);
-    parts.insert("docProps/app.xml".to_owned(), build_app_props_xml()?);
-
-    Ok(parts)
-}
-
 fn strip_custom_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Cursor::new(Vec::new()));
@@ -541,91 +589,18 @@ fn strip_custom_content_type(xml: &str) -> Result<Vec<u8>, VsdxError> {
     Ok(writer.into_inner().into_inner())
 }
 
-fn build_root_rels_xml() -> Result<Vec<u8>, VsdxError> {
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    writer.write_event(Event::Decl(BytesDecl::new(
-        "1.0",
-        Some("UTF-8"),
-        Some("yes"),
-    )))?;
-    writer
-        .create_element("Relationships")
-        .with_attribute((
-            "xmlns",
-            "http://schemas.openxmlformats.org/package/2006/relationships",
-        ))
-        .write_inner_content(|w| {
-            for (id, ty, target) in [
-                (
-                    "rId1",
-                    "http://schemas.microsoft.com/visio/2010/relationships/document",
-                    "visio/document.xml",
-                ),
-                (
-                    "rId2",
-                    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
-                    "docProps/core.xml",
-                ),
-                (
-                    "rId3",
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
-                    "docProps/app.xml",
-                ),
-            ] {
-                w.create_element("Relationship")
-                    .with_attributes([("Id", id), ("Type", ty), ("Target", target)])
-                    .write_empty()?;
-            }
-            Ok(())
-        })?;
-    Ok(writer.into_inner().into_inner())
-}
+const ROOT_RELS_XML: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>"#;
 
-fn build_core_props_xml(title: &str) -> Result<Vec<u8>, VsdxError> {
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    writer.write_event(Event::Decl(BytesDecl::new(
-        "1.0",
-        Some("UTF-8"),
-        Some("yes"),
-    )))?;
-    writer
-        .create_element("cp:coreProperties")
-        .with_attributes([
-            (
-                "xmlns:cp",
-                "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
-            ),
-            ("xmlns:dc", "http://purl.org/dc/elements/1.1/"),
-        ])
-        .write_inner_content(|w| {
-            w.create_element("dc:title")
-                .write_text_content(BytesText::new(title))?;
-            w.create_element("dc:language")
-                .write_text_content(BytesText::new("en-US"))?;
-            Ok(())
-        })?;
-    Ok(writer.into_inner().into_inner())
-}
+const APP_PROPS_XML: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Visio</Application></Properties>"#;
 
-fn build_app_props_xml() -> Result<Vec<u8>, VsdxError> {
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    writer.write_event(Event::Decl(BytesDecl::new(
-        "1.0",
-        Some("UTF-8"),
-        Some("yes"),
-    )))?;
-    writer
-        .create_element("Properties")
-        .with_attribute((
-            "xmlns",
-            "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
-        ))
-        .write_inner_content(|w| {
-            w.create_element("Application")
-                .write_text_content(BytesText::new("Microsoft Visio"))?;
-            Ok(())
-        })?;
-    Ok(writer.into_inner().into_inner())
+pub(super) fn build_core_props_xml(title: &str) -> Result<Vec<u8>, VsdxError> {
+    let mut out = Vec::with_capacity(256 + title.len());
+    out.extend_from_slice(
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>"#,
+    );
+    write_xml_attr(&mut out, title)?;
+    out.extend_from_slice(b"</dc:title><dc:language>en-US</dc:language></cp:coreProperties>");
+    Ok(out)
 }
 
 pub(super) fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
@@ -640,14 +615,26 @@ pub(super) fn attr_string(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     None
 }
 
+/// Zero-allocation lookup of a raw unescaped XML attribute value (suitable for ASCII keys/numbers).
+pub(super) fn attr_raw_bytes<'a>(e: &'a BytesStart<'a>, name: &[u8]) -> Option<&'a [u8]> {
+    for attr in e.attributes().flatten() {
+        if attr.key.as_ref() == name
+            && let std::borrow::Cow::Borrowed(slice) = attr.value
+        {
+            return Some(slice);
+        }
+    }
+    None
+}
+
 pub(super) fn write_cell_num(
     w: &mut XmlWriter,
     name: &str,
     value: f64,
     formula: Option<&str>,
 ) -> std::io::Result<()> {
-    let val_s = num(value);
-    write_cell_str(w, name, &val_s, formula)
+    let buf = NumBuf::format_rounded(value, 1e6);
+    write_cell_str(w, name, buf.as_str(), formula)
 }
 
 pub(super) fn write_cell_str(
@@ -656,21 +643,18 @@ pub(super) fn write_cell_str(
     value: &str,
     formula: Option<&str>,
 ) -> std::io::Result<()> {
-    let mut elem = w
-        .create_element("Cell")
-        .with_attributes([("N", name), ("V", value)]);
+    let out = w.get_mut();
+    out.write_all(b"<Cell N=\"")?;
+    write_xml_attr(out, name)?;
+    out.write_all(b"\" V=\"")?;
+    write_xml_attr(out, value)?;
     if let Some(f) = formula {
-        elem = elem.with_attribute(("F", f));
+        out.write_all(b"\" F=\"")?;
+        write_xml_attr(out, f)?;
     }
-    elem.write_empty()?;
-    Ok(())
+    out.write_all(b"\"/>")
 }
 
 pub(super) fn num(value: f64) -> String {
-    if !value.is_finite() {
-        return "0".to_owned();
-    }
-    let rounded = (value * 1e6).round() / 1e6;
-    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
-    format!("{normalized}")
+    NumBuf::format_rounded(value, 1e6).as_str().to_owned()
 }

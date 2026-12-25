@@ -232,7 +232,7 @@ stateDiagram-v2
 
 ## `DiscardPromptState`
 
-Explicit state machine preventing re-entrant GPUI confirmation prompts and fencing async prompt answers by monotonic [`Token`] and `doc_gen` (`specs/DocumentIo.tla`).
+Explicit state machine preventing re-entrant desktop confirmation prompts and fencing async prompt answers by monotonic [`Token`] and `doc_gen` (`specs/DocumentIo.tla`).
 
 Source: [`apps/desktop/src/editor/state/io_machine.rs`](../apps/desktop/src/editor/state/io_machine.rs)
 

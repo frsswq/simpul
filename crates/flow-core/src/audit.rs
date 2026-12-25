@@ -275,6 +275,7 @@ pub fn audit_flow(flow: &Flow) -> FlowAudit {
         a.severity
             .cmp(&b.severity)
             .then_with(|| a.step_id.cmp(&b.step_id))
+            .then_with(|| a.line_id.cmp(&b.line_id))
             .then_with(|| a.message.cmp(&b.message))
     });
 

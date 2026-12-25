@@ -1,7 +1,7 @@
 //! Explicit finite state machines for strict-grid editor interaction, `AutoConnect` hover,
 //! and async file open/save.
 //!
-//! All transitions here are pure and independent of GPUI so their invariants match
+//! All transitions here are pure and independent of Rune so their invariants match
 //! `specs/EditorStateMachine.tla` and `specs/DocumentIo.tla` directly.
 
 mod draft_machine;

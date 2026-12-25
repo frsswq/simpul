@@ -33,6 +33,12 @@ impl Flow {
         }
 
         if let Some(ref breaks) = self.page_breaks {
+            if breaks.is_empty() {
+                return Err(
+                    "ValidPageBreaks violated: empty page_breaks must be normalized to None"
+                        .to_owned(),
+                );
+            }
             for (idx, &col) in breaks.iter().enumerate() {
                 if col == 0 {
                     return Err(

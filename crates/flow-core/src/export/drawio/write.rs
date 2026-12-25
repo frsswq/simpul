@@ -8,6 +8,7 @@ use quick_xml::Writer;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::name::QName;
 
+use crate::export::NumBuf;
 use crate::geometry::{
     document_box_rect, document_stack_back_rect, layout_flow, shows_number, step_by_id,
 };
@@ -24,7 +25,8 @@ use crate::template::SOP_TEMPLATE;
 use crate::workbook::{Sheet, Workbook};
 
 use super::edge::write_edges;
-use super::split::{SplitPageContext, split_page_title, write_drawio_off_page_connectors};
+use super::split::{SplitPageContext, write_drawio_off_page_connectors};
+use crate::export::split_page_title;
 
 fn box_style() -> String {
     format!(
@@ -163,10 +165,10 @@ pub(super) fn write_vertex(
     width: f64,
     height: f64,
 ) -> std::io::Result<()> {
-    let x_s = num(x);
-    let y_s = num(y);
-    let w_s = num(width);
-    let h_s = num(height);
+    let x_s = NumBuf::format_rounded(x, 100.0);
+    let y_s = NumBuf::format_rounded(y, 100.0);
+    let w_s = NumBuf::format_rounded(width, 100.0);
+    let h_s = NumBuf::format_rounded(height, 100.0);
     let escaped_val = escape_xml_attr_multiline(value);
     writer
         .create_element("mxCell")
@@ -646,7 +648,5 @@ pub(super) const fn fraction(side: Side, at: f64) -> (f64, f64) {
 }
 
 pub(super) fn num(value: f64) -> String {
-    let rounded = (value * 100.0).round() / 100.0;
-    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
-    format!("{normalized}")
+    NumBuf::format_rounded(value, 100.0).as_str().to_owned()
 }

@@ -416,7 +416,7 @@ pub(in crate::editor) enum DiscardIntent {
     CloseWindow,
 }
 
-/// Explicit state machine preventing re-entrant GPUI confirmation prompts and fencing
+/// Explicit state machine preventing re-entrant desktop confirmation prompts and fencing
 /// async prompt answers by monotonic [`Token`] and `doc_gen` (`specs/DocumentIo.tla`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::editor) enum DiscardPromptState {

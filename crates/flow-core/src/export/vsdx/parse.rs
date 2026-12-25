@@ -10,7 +10,7 @@ use crate::model::Point;
 use crate::workbook::default_sheet_name;
 
 use super::VsdxError;
-use super::package::{Parts, attr_string, part_text, read_master_list};
+use super::package::{Parts, attr_raw_bytes, attr_string, part_str, read_master_list};
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct MasterDefaults {
@@ -65,22 +65,26 @@ pub(super) struct ParsedPage {
     pub page_name: String,
     pub page_path: String,
     pub page_height_in: f64,
-    pub masters: HashMap<String, MasterDefaults>,
     pub shapes: Vec<RawShape>,
     pub connects: Vec<RawConnect>,
 }
 
-pub(super) fn parse_all_pages(parts: &Parts) -> Result<Vec<ParsedPage>, VsdxError> {
+pub(super) struct ParsedWorkbook {
+    pub masters: HashMap<String, MasterDefaults>,
+    pub pages: Vec<ParsedPage>,
+}
+
+pub(super) fn parse_all_pages(parts: &Parts) -> Result<ParsedWorkbook, VsdxError> {
     let page_entries = read_all_page_meta(parts)?;
 
     let mut masters = HashMap::new();
-    for info in read_master_list(parts)? {
+    for info in read_master_list(parts, false)? {
         let mut defaults = MasterDefaults {
             name_u: info.name_u.clone(),
             ..MasterDefaults::default()
         };
-        if let Ok(mxml) = part_text(parts, &info.target)
-            && let Ok((mshapes, _)) = parse_page_contents(&mxml)
+        if let Ok(mxml) = part_str(parts, &info.target)
+            && let Ok((mshapes, _)) = parse_page_contents(mxml)
             && let Some(top) = mshapes.into_iter().next()
         {
             defaults.width = top.width;
@@ -101,23 +105,25 @@ pub(super) fn parse_all_pages(parts: &Parts) -> Result<Vec<ParsedPage>, VsdxErro
     let mut parsed_pages = Vec::with_capacity(page_entries.len());
     for (page_name, page_height_in, page_rel_id) in page_entries {
         let page_path = resolve_page_path(parts, page_rel_id.as_deref());
-        let page_xml = part_text(parts, &page_path)?;
-        let (shapes, connects) = parse_page_contents(&page_xml)?;
+        let page_xml = part_str(parts, &page_path)?;
+        let (shapes, connects) = parse_page_contents(page_xml)?;
         parsed_pages.push(ParsedPage {
             page_name,
             page_path,
             page_height_in,
-            masters: masters.clone(),
             shapes,
             connects,
         });
     }
-    Ok(parsed_pages)
+    Ok(ParsedWorkbook {
+        masters,
+        pages: parsed_pages,
+    })
 }
 
 fn read_all_page_meta(parts: &Parts) -> Result<Vec<(String, f64, Option<String>)>, VsdxError> {
-    let pages_xml = part_text(parts, "visio/pages/pages.xml")?;
-    let mut reader = Reader::from_str(&pages_xml);
+    let pages_xml = part_str(parts, "visio/pages/pages.xml")?;
+    let mut reader = Reader::from_str(pages_xml);
     let mut entries: Vec<(String, f64, Option<String>)> = Vec::new();
     let mut in_page = false;
     let mut is_background = false;
@@ -146,7 +152,7 @@ fn read_all_page_meta(parts: &Parts) -> Result<Vec<(String, f64, Option<String>)
             Event::Empty(e) | Event::Start(e)
                 if in_page && !is_background && e.name().as_ref() == b"Cell" =>
             {
-                if attr_string(&e, b"N").as_deref() == Some("PageHeight")
+                if attr_raw_bytes(&e, b"N") == Some(b"PageHeight".as_slice())
                     && let Some(v) = attr_f64(&e, b"V")
                 {
                     height = v;
@@ -168,8 +174,8 @@ fn read_all_page_meta(parts: &Parts) -> Result<Vec<(String, f64, Option<String>)
 }
 
 fn resolve_page_path(parts: &Parts, rel_id: Option<&str>) -> String {
-    if let (Some(rid), Ok(rels)) = (rel_id, part_text(parts, "visio/pages/_rels/pages.xml.rels")) {
-        let mut reader = Reader::from_str(&rels);
+    if let (Some(rid), Ok(rels)) = (rel_id, part_str(parts, "visio/pages/_rels/pages.xml.rels")) {
+        let mut reader = Reader::from_str(rels);
         while let Ok(ev) = reader.read_event() {
             match ev {
                 Event::Eof => break,
@@ -258,13 +264,11 @@ fn parse_page_contents(xml: &str) -> Result<(Vec<RawShape>, Vec<RawConnect>), Vs
                 shape_depth = shape_depth.saturating_sub(1);
             }
             Event::Start(e) if shape_depth == 1 && e.name().as_ref() == b"Section" => {
-                let sec_name = attr_string(&e, b"N");
-                let sec_ix = attr_string(&e, b"IX");
-                section = match sec_name.as_deref() {
-                    Some("User") => ActiveSection::User,
-                    Some("Property") => ActiveSection::Property,
-                    Some("Connection") => ActiveSection::Connection,
-                    Some("Geometry") if sec_ix.as_deref().unwrap_or("0") == "0" => {
+                section = match attr_raw_bytes(&e, b"N") {
+                    Some(b"User") => ActiveSection::User,
+                    Some(b"Property") => ActiveSection::Property,
+                    Some(b"Connection") => ActiveSection::Connection,
+                    Some(b"Geometry") if attr_raw_bytes(&e, b"IX").unwrap_or(b"0") == b"0" => {
                         ActiveSection::Geometry0
                     }
                     _ => ActiveSection::None,
@@ -278,9 +282,15 @@ fn parse_page_contents(xml: &str) -> Result<(Vec<RawShape>, Vec<RawConnect>), Vs
                     && section != ActiveSection::None
                     && e.name().as_ref() == b"Row" =>
             {
-                row_name = attr_string(&e, b"N");
-                row_ix = attr_string(&e, b"IX").and_then(|s| s.parse::<usize>().ok());
-                row_type = attr_string(&e, b"T");
+                row_name = matches!(section, ActiveSection::User | ActiveSection::Property)
+                    .then(|| attr_string(&e, b"N"))
+                    .flatten();
+                row_ix = (section == ActiveSection::Connection)
+                    .then(|| attr_usize(&e, b"IX"))
+                    .flatten();
+                row_type = (section == ActiveSection::Geometry0)
+                    .then(|| attr_string(&e, b"T"))
+                    .flatten();
                 row_x = None;
                 row_y = None;
             }
@@ -316,11 +326,11 @@ fn parse_page_contents(xml: &str) -> Result<(Vec<RawShape>, Vec<RawConnect>), Vs
                 if shape_depth == 1 && e.name().as_ref() == b"Cell" =>
             {
                 if let Some(shape) = current.as_mut() {
-                    let cell_n = attr_string(&e, b"N");
+                    let cell_n = attr_raw_bytes(&e, b"N");
                     match section {
-                        ActiveSection::None => apply_top_cell(shape, cell_n.as_deref(), &e),
+                        ActiveSection::None => apply_top_cell(shape, cell_n, &e),
                         ActiveSection::User => {
-                            if cell_n.as_deref() == Some("Value")
+                            if cell_n == Some(b"Value".as_slice())
                                 && let (Some(rn), Some(val)) =
                                     (row_name.as_ref(), attr_string(&e, b"V"))
                             {
@@ -328,20 +338,18 @@ fn parse_page_contents(xml: &str) -> Result<(Vec<RawShape>, Vec<RawConnect>), Vs
                             }
                         }
                         ActiveSection::Property => {
-                            if cell_n.as_deref() == Some("Value")
+                            if cell_n == Some(b"Value".as_slice())
                                 && let (Some(rn), Some(val)) =
                                     (row_name.as_ref(), attr_string(&e, b"V"))
                             {
                                 shape.props.insert(rn.clone(), val);
                             }
                         }
-                        ActiveSection::Connection | ActiveSection::Geometry0 => {
-                            match cell_n.as_deref() {
-                                Some("X") => row_x = attr_f64(&e, b"V"),
-                                Some("Y") => row_y = attr_f64(&e, b"V"),
-                                _ => {}
-                            }
-                        }
+                        ActiveSection::Connection | ActiveSection::Geometry0 => match cell_n {
+                            Some(b"X") => row_x = attr_f64(&e, b"V"),
+                            Some(b"Y") => row_y = attr_f64(&e, b"V"),
+                            _ => {}
+                        },
                     }
                 }
             }
@@ -405,19 +413,19 @@ fn start_raw_shape(e: &BytesStart<'_>) -> RawShape {
     }
 }
 
-fn apply_top_cell(shape: &mut RawShape, name: Option<&str>, e: &BytesStart<'_>) {
+fn apply_top_cell(shape: &mut RawShape, name: Option<&[u8]>, e: &BytesStart<'_>) {
     match name {
-        Some("PinX") => shape.pin_x = attr_f64(e, b"V"),
-        Some("PinY") => shape.pin_y = attr_f64(e, b"V"),
-        Some("Width") => shape.width = attr_f64(e, b"V"),
-        Some("Height") => shape.height = attr_f64(e, b"V"),
-        Some("LocPinX") => shape.loc_pin_x = attr_f64(e, b"V"),
-        Some("LocPinY") => shape.loc_pin_y = attr_f64(e, b"V"),
-        Some("BeginX") => shape.begin_x = attr_f64(e, b"V"),
-        Some("BeginY") => shape.begin_y = attr_f64(e, b"V"),
-        Some("EndX") => shape.end_x = attr_f64(e, b"V"),
-        Some("EndY") => shape.end_y = attr_f64(e, b"V"),
-        Some("Relationships") => shape.relationships = attr_string(e, b"F"),
+        Some(b"PinX") => shape.pin_x = attr_f64(e, b"V"),
+        Some(b"PinY") => shape.pin_y = attr_f64(e, b"V"),
+        Some(b"Width") => shape.width = attr_f64(e, b"V"),
+        Some(b"Height") => shape.height = attr_f64(e, b"V"),
+        Some(b"LocPinX") => shape.loc_pin_x = attr_f64(e, b"V"),
+        Some(b"LocPinY") => shape.loc_pin_y = attr_f64(e, b"V"),
+        Some(b"BeginX") => shape.begin_x = attr_f64(e, b"V"),
+        Some(b"BeginY") => shape.begin_y = attr_f64(e, b"V"),
+        Some(b"EndX") => shape.end_x = attr_f64(e, b"V"),
+        Some(b"EndY") => shape.end_y = attr_f64(e, b"V"),
+        Some(b"Relationships") => shape.relationships = attr_string(e, b"F"),
         _ => {}
     }
 }
@@ -440,6 +448,13 @@ fn append_text(
 }
 
 fn attr_f64(e: &BytesStart<'_>, name: &[u8]) -> Option<f64> {
+    if let Some(raw) = attr_raw_bytes(e, name) {
+        return std::str::from_utf8(raw)
+            .ok()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite());
+    }
     attr_string(e, name)?
         .parse::<f64>()
         .ok()
@@ -447,5 +462,8 @@ fn attr_f64(e: &BytesStart<'_>, name: &[u8]) -> Option<f64> {
 }
 
 fn attr_usize(e: &BytesStart<'_>, name: &[u8]) -> Option<usize> {
+    if let Some(raw) = attr_raw_bytes(e, name) {
+        return std::str::from_utf8(raw).ok()?.parse::<usize>().ok();
+    }
     attr_string(e, name)?.parse::<usize>().ok()
 }

@@ -156,7 +156,7 @@ pub fn svg_path_with_hops(points: &[Point], hops: &[Hop]) -> String {
     parts.join(" ")
 }
 
-fn signum_zero(v: f64) -> f64 {
+pub(crate) fn signum_zero(v: f64) -> f64 {
     if v > 0.0 {
         1.0
     } else if v < 0.0 {

@@ -3,13 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::edits::compact_lane_tracks_with_spacing;
-use crate::geometry::layout_flow;
+use crate::geometry::{LaneLayout, compute_grid_geometry, step_visual_right_rect};
 use crate::model::{Flow, Line, MAX_VERTICAL_SPACING, Step};
 pub(crate) use crate::opc_layout::{
     OPC_BADGE_HEIGHT, OPC_BADGE_TIP, OPC_BADGE_WIDTH, OPC_CAPTION_HEIGHT, OPC_LANE_MARGIN,
-    OPC_STACK_PITCH, RowShortfall, is_opc_on_right, plan_badges,
+    OPC_STACK_PITCH, RowShortfall, badge_row_shortfalls, is_opc_on_right,
 };
 pub use crate::opc_layout::{OpcBadgeLayout, compute_opc_layouts, opc_gutters};
+use crate::template::SOP_TEMPLATE;
 
 /// Default maximum number of grid columns placed on a single printed/exported page.
 ///
@@ -120,14 +121,10 @@ pub fn page_break_columns(flow: &Flow, _max_cols_per_page: u16) -> Vec<u16> {
 
 /// Encode explicit `Flow::page_breaks` for `.vsdx` / `.drawio` custom metadata.
 ///
-/// - `None` (automatic splitting) returns `None` so the property is omitted.
-/// - `Some(&[])` (explicit single-page override) encodes as `"none"`.
+/// - `None` or empty returns `None` so the property is omitted (page splitting off).
 /// - `Some(cols)` encodes as comma-separated column indices (e.g. `"4,9"`).
 pub(crate) fn encode_page_breaks(breaks: Option<&[u16]>) -> Option<String> {
-    let cols = breaks?;
-    if cols.is_empty() {
-        return Some("none".to_owned());
-    }
+    let cols = breaks.filter(|c| !c.is_empty())?;
     Some(
         cols.iter()
             .map(u16::to_string)
@@ -370,10 +367,10 @@ fn grow_lanes_for_markers(flow: &mut Flow, opcs: &[OffPageConnector]) {
             .entry((opc.lane.as_str(), is_opc_on_right(opc)))
             .or_insert(0) += 1;
     }
-    let layout = layout_flow(flow);
+    let mut geom = compute_grid_geometry(flow);
     let mut requests: Vec<RowShortfall> = Vec::new();
     for ((lane_id, _), n) in counts {
-        let Some(lane) = layout.lanes.iter().find(|l| l.id == lane_id) else {
+        let Some(lane) = geom.lanes.iter().find(|l| l.id == lane_id) else {
             continue;
         };
         let needed = (n as f64 - 1.0) * OPC_STACK_PITCH
@@ -394,21 +391,35 @@ fn grow_lanes_for_markers(flow: &mut Flow, opcs: &[OffPageConnector]) {
             });
         }
     }
-    apply_row_growth(flow, &requests);
-    // Blocked runs may still lack room; grow those rows and re-plan a few times.
+    if apply_row_growth(flow, &geom.lanes, &requests) {
+        geom = compute_grid_geometry(flow);
+    }
+    // Blocked runs may still lack room; grow those rows and re-plan a few times using
+    // grid geometry only (no A* connector routing required).
+    let (lg, rg) = opc_gutters(opcs);
+    let mut right = SOP_TEMPLATE.frame.lane_header_width + 440.0;
+    for step in &flow.steps {
+        if let Some(&rect) = geom.step_rects.get(&step.id) {
+            right = right.max(step_visual_right_rect(step, rect));
+        }
+    }
+    let frame_width = right + flow.spacing.margin_right() + lg + rg;
     for _ in 0..3 {
-        let layout = layout_flow(flow);
-        let (lg, rg) = opc_gutters(opcs);
-        let (_, shortfalls) = plan_badges(flow, &layout, opcs, layout.frame.width + lg + rg, lg);
-        if shortfalls.is_empty() || !apply_row_growth(flow, &shortfalls) {
+        let shortfalls =
+            badge_row_shortfalls(flow, &geom.lanes, &geom.step_rects, opcs, frame_width, lg);
+        if !apply_row_growth(flow, &geom.lanes, &shortfalls) {
             break;
         }
+        geom = compute_grid_geometry(flow);
     }
 }
 
 /// Grow the space below each requested row (largest request per row). Returns `false` when no
 /// row could grow any further.
-fn apply_row_growth(flow: &mut Flow, requests: &[RowShortfall]) -> bool {
+fn apply_row_growth(flow: &mut Flow, lanes: &[LaneLayout], requests: &[RowShortfall]) -> bool {
+    if requests.is_empty() {
+        return false;
+    }
     let mut merged: Vec<RowShortfall> = Vec::new();
     for r in requests {
         match merged
@@ -419,10 +430,9 @@ fn apply_row_growth(flow: &mut Flow, requests: &[RowShortfall]) -> bool {
             None => merged.push(r.clone()),
         }
     }
-    let layout = layout_flow(flow);
     let mut grew = false;
     for r in merged {
-        let Some(lane) = layout.lanes.iter().find(|l| l.id == r.lane_id) else {
+        let Some(lane) = lanes.iter().find(|l| l.id == r.lane_id) else {
             continue;
         };
         let last = lane.track_ys.len().saturating_sub(1);

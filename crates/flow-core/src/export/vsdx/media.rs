@@ -9,7 +9,7 @@ use quick_xml::events::{BytesDecl, BytesStart, Event};
 use quick_xml::{Reader, Writer};
 
 use super::VsdxError;
-use super::package::{Parts, XmlWriter, attr_string, part_text, write_cell_num};
+use super::package::{Parts, XmlWriter, attr_string, part_str, write_cell_num};
 use super::resolve::ResolvedShape;
 use crate::logo::{decode_logo_png_base64, png_dimensions};
 use crate::model::{FlowLogo, Rect};
@@ -35,8 +35,8 @@ pub(super) fn embed_logo_png_for_page(
     let rel_target = format!("../media/image{page_num}.png");
     parts.insert(media_path, png_bytes);
 
-    let ct_xml = part_text(parts, "[Content_Types].xml")?;
-    let updated_ct = ensure_png_content_type(&ct_xml)?;
+    let ct_xml = part_str(parts, "[Content_Types].xml")?;
+    let updated_ct = ensure_png_content_type(ct_xml)?;
     parts.insert("[Content_Types].xml".to_owned(), updated_ct);
 
     let rels_xml = build_page_rels_xml(&rel_target)?;
@@ -138,8 +138,8 @@ pub(super) fn extract_logo_from_vsdx(
 fn resolve_page_logo_media(parts: &Parts, page_path: &str) -> Option<String> {
     let file_name = page_path.rsplit('/').next()?;
     let rels_path = format!("visio/pages/_rels/{file_name}.rels");
-    let rels_xml = part_text(parts, &rels_path).ok()?;
-    let mut reader = Reader::from_str(&rels_xml);
+    let rels_xml = part_str(parts, &rels_path).ok()?;
+    let mut reader = Reader::from_str(rels_xml);
     loop {
         match reader.read_event().ok()? {
             Event::Eof => break,

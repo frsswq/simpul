@@ -13,7 +13,8 @@ use flow_core::{
 };
 
 use crate::{
-    check, prop_decision, prop_export, prop_features, prop_layout, prop_opc, prop_regressions,
+    check, prop_decision, prop_export, prop_features, prop_hardening, prop_layout, prop_opc,
+    prop_regressions,
 };
 
 /// Deterministic `SplitMix64` PRNG for reproducible property generation without extra dependencies.
@@ -615,5 +616,6 @@ pub(crate) fn run_all_properties() -> Result<(), String> {
     prop_features::prop_custom_logo_roundtrip()?;
     prop_features::prop_page_breaks_atomic_and_zip_limits()?;
     prop_regressions::run_regression_properties(&mut rng)?;
+    prop_hardening::run_hardening_properties(&mut rng)?;
     Ok(())
 }

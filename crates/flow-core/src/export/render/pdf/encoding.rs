@@ -231,13 +231,3 @@ pub(super) fn estimate_text_width_pt(text: &str, font: PdfFont, size_pt: f64) ->
         .sum();
     units * size_pt * scale
 }
-
-pub(super) fn signum_zero(v: f64) -> f64 {
-    if v > 0.0 {
-        1.0
-    } else if v < 0.0 {
-        -1.0
-    } else {
-        0.0
-    }
-}

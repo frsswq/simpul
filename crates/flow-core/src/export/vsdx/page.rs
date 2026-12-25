@@ -6,6 +6,7 @@ use std::io::{Cursor, Write as _};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, Event};
 
+use crate::export::NumBuf;
 use crate::line_label::{
     estimate_line_label_box, label_overlaps_path, line_label_center_with_offset,
 };
@@ -33,10 +34,36 @@ pub(super) struct PageWriter {
     margin_px: f64,
 }
 
+fn write_frame_rect_cells(
+    w: &mut XmlWriter,
+    pin_x: f64,
+    pin_y: f64,
+    width: f64,
+    height: f64,
+    inh_pos: bool,
+    line_pattern: Option<f64>,
+) -> std::io::Result<()> {
+    let pos_f = inh_pos.then_some("Inh");
+    write_cell_num(w, "PinX", pin_x, pos_f)?;
+    write_cell_num(w, "PinY", pin_y, pos_f)?;
+    write_cell_num(w, "Width", width, pos_f)?;
+    write_cell_num(w, "Height", height, pos_f)?;
+    write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
+    write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
+    write_cell_str(w, "FillForegnd", PAPER, None)?;
+    write_cell_num(w, "FillPattern", 1.0, None)?;
+    write_cell_str(w, "LineColor", FRAME_LINE, None)?;
+    write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
+    if let Some(lp) = line_pattern {
+        write_cell_num(w, "LinePattern", lp, None)?;
+    }
+    Ok(())
+}
+
 impl PageWriter {
     pub(super) fn new(page_height: f64, margin_px: f64) -> Self {
         Self {
-            shapes_writer: Writer::new(Cursor::new(Vec::new())),
+            shapes_writer: Writer::new(Cursor::new(Vec::with_capacity(32 * 1024))),
             connects: Vec::new(),
             page_height,
             margin_px,
@@ -88,24 +115,20 @@ impl PageWriter {
                 ("Master", master.id.as_str()),
             ])
             .write_inner_content(|w| {
-                write_cell_num(w, "PinX", pin_x, None)?;
-                write_cell_num(w, "PinY", pin_y, None)?;
-                write_cell_num(w, "Width", width, None)?;
-                write_cell_num(w, "Height", height, None)?;
-                write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
-                write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
-                write_cell_str(w, "FillForegnd", PAPER, None)?;
-                write_cell_num(w, "FillPattern", 1.0, None)?;
-                write_cell_str(w, "LineColor", FRAME_LINE, None)?;
-                write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
-                write_cell_num(w, "LinePattern", 0.0, None)?;
+                write_frame_rect_cells(w, pin_x, pin_y, width, height, false, Some(0.0))?;
                 write_cell_str(w, "Relationships", "0", Some(relationships))?;
 
                 let title_h_s = num(title_h);
                 w.create_element("Section")
                     .with_attribute(("N", "User"))
                     .write_inner_content(|w| {
-                        write_user_row(w, "numLanes", &num_lanes.to_string(), None, None)?;
+                        write_user_row(
+                            w,
+                            "numLanes",
+                            NumBuf::format_usize(num_lanes).as_str(),
+                            None,
+                            None,
+                        )?;
                         write_user_row(w, "visHeadingHeight", &title_h_s, Some("IN"), Some("Inh"))?;
                         write_user_row(w, "visShowTitle", "1", None, None)?;
                         write_user_row(w, "visShowPhase", "0", None, None)?;
@@ -124,17 +147,15 @@ impl PageWriter {
                             ("MasterShape", "6"),
                         ])
                         .write_inner_content(|w| {
-                            write_cell_num(w, "PinX", width / 2.0, Some("Inh"))?;
-                            write_cell_num(w, "PinY", height / 2.0, Some("Inh"))?;
-                            write_cell_num(w, "Width", width, Some("Inh"))?;
-                            write_cell_num(w, "Height", height, Some("Inh"))?;
-                            write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
-                            write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
-                            write_cell_str(w, "FillForegnd", PAPER, None)?;
-                            write_cell_num(w, "FillPattern", 1.0, None)?;
-                            write_cell_str(w, "LineColor", FRAME_LINE, None)?;
-                            write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
-                            write_cell_num(w, "LinePattern", 0.0, None)?;
+                            write_frame_rect_cells(
+                                w,
+                                width / 2.0,
+                                height / 2.0,
+                                width,
+                                height,
+                                true,
+                                Some(0.0),
+                            )?;
                             write_inh_box_geometry(w, width, height)?;
                             Ok(())
                         })?;
@@ -265,17 +286,7 @@ impl PageWriter {
                 ("Master", master.id.as_str()),
             ])
             .write_inner_content(|w| {
-                write_cell_num(w, "PinX", pin_x, None)?;
-                write_cell_num(w, "PinY", pin_y, None)?;
-                write_cell_num(w, "Width", width, None)?;
-                write_cell_num(w, "Height", height, None)?;
-                write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
-                write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
-                write_cell_str(w, "FillForegnd", PAPER, None)?;
-                write_cell_num(w, "FillPattern", 1.0, None)?;
-                write_cell_str(w, "LineColor", FRAME_LINE, None)?;
-                write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
-                write_cell_num(w, "LinePattern", 1.0, None)?;
+                write_frame_rect_cells(w, pin_x, pin_y, width, height, false, Some(1.0))?;
                 write_cell_str(w, "Relationships", "0", Some(relationships))?;
 
                 w.create_element("Section")
@@ -302,17 +313,15 @@ impl PageWriter {
                             ("MasterShape", "6"),
                         ])
                         .write_inner_content(|w| {
-                            write_cell_num(w, "PinX", width / 2.0, Some("Inh"))?;
-                            write_cell_num(w, "PinY", height / 2.0, Some("Inh"))?;
-                            write_cell_num(w, "Width", width, Some("Inh"))?;
-                            write_cell_num(w, "Height", height, Some("Inh"))?;
-                            write_cell_num(w, "LocPinX", width / 2.0, Some("Inh"))?;
-                            write_cell_num(w, "LocPinY", height / 2.0, Some("Inh"))?;
-                            write_cell_str(w, "FillForegnd", PAPER, None)?;
-                            write_cell_num(w, "FillPattern", 1.0, None)?;
-                            write_cell_str(w, "LineColor", FRAME_LINE, None)?;
-                            write_cell_num(w, "LineWeight", FRAME_STROKE / PX_PER_INCH, None)?;
-                            write_cell_num(w, "LinePattern", 1.0, None)?;
+                            write_frame_rect_cells(
+                                w,
+                                width / 2.0,
+                                height / 2.0,
+                                width,
+                                height,
+                                true,
+                                Some(1.0),
+                            )?;
                             write_inh_box_geometry(w, width, height)?;
                             Ok(())
                         })?;
@@ -456,29 +465,12 @@ impl PageWriter {
                 write_cell_num(w, "LinePattern", 2.0, None)?;
                 write_cell_str(w, "Relationships", "0", Some(relationships))?;
                 write_properties(w, &[("SimpulRole", "lane-divider")])?;
-                w.create_element("Section")
-                    .with_attributes([("N", "Geometry"), ("IX", "0")])
-                    .write_inner_content(|w| {
-                        write_cell_num(w, "NoFill", 1.0, None)?;
-                        write_cell_num(w, "NoLine", 0.0, None)?;
-                        write_cell_num(w, "NoShow", 0.0, None)?;
-                        write_cell_num(w, "NoSnap", 1.0, None)?;
-                        w.create_element("Row")
-                            .with_attributes([("T", "MoveTo"), ("IX", "1")])
-                            .write_inner_content(|w| {
-                                write_cell_num(w, "X", 0.0, None)?;
-                                write_cell_num(w, "Y", 0.0, None)?;
-                                Ok(())
-                            })?;
-                        w.create_element("Row")
-                            .with_attributes([("T", "LineTo"), ("IX", "2")])
-                            .write_inner_content(|w| {
-                                write_cell_num(w, "X", width, Some("Width"))?;
-                                write_cell_num(w, "Y", 0.0, None)?;
-                                Ok(())
-                            })?;
-                        Ok(())
-                    })?;
+                w.get_mut().write_all(
+                    b"<Section N=\"Geometry\" IX=\"0\"><Cell N=\"NoFill\" V=\"1\"/><Cell N=\"NoLine\" V=\"0\"/><Cell N=\"NoShow\" V=\"0\"/><Cell N=\"NoSnap\" V=\"1\"/><Row T=\"MoveTo\" IX=\"1\"><Cell N=\"X\" V=\"0\"/><Cell N=\"Y\" V=\"0\"/></Row><Row T=\"LineTo\" IX=\"2\">",
+                )?;
+                write_cell_num(w, "X", width, Some("Width"))?;
+                w.get_mut()
+                    .write_all(b"<Cell N=\"Y\" V=\"0\"/></Row></Section>")?;
                 Ok(())
             })?;
         Ok(())

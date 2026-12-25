@@ -162,7 +162,7 @@ pub(super) fn prop_save_file_fencing(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
-/// `DiscardPromptState` prevents re-entrant GPUI prompts, fences async prompt answers by
+/// `DiscardPromptState` prevents re-entrant desktop prompts, fences async prompt answers by
 /// `(Token, doc_gen)`, and arms `AllowClose` when closing cleanly or after confirmation.
 pub(super) fn prop_discard_prompt_fencing(rng: &mut Rng) -> Result<(), String> {
     let intents = [

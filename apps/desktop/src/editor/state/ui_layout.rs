@@ -1,5 +1,5 @@
 //! Pure UI-independent layout helpers for context menu anchoring, tooltip suppression,
-//! and WYSIWYG inline text editor geometry so both the GPUI views and `verify_desktop`
+//! and WYSIWYG inline text editor geometry so both the desktop views and `verify_desktop`
 //! exercise the exact same math.
 
 use super::ContextMenuState;
