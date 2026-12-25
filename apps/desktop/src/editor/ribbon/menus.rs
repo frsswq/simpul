@@ -192,6 +192,13 @@ impl FlowchartEditor {
                 "Editable multi-sheet diagram",
                 Self::action_export_drawio,
             ))
+            .child(item(
+                "exp-json",
+                ICON_EXPORT,
+                "jalur JSON (.json)",
+                "ISO 5807 diagram-as-code spec",
+                Self::action_export_json,
+            ))
             .child(el().w_full().h(1.0).my(SPACE_0_5).fill(rgb(BORDER_SUBTLE)))
             .child(item(
                 "exp-pdf",

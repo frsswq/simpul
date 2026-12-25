@@ -65,6 +65,21 @@ impl FlowchartEditor {
         self.sync_inspector_inputs();
     }
 
+    pub(super) fn outline_select_diagnostic(
+        &mut self,
+        step_id: Option<&str>,
+        line_id: Option<&str>,
+    ) {
+        if let Some(lid) = line_id {
+            self.selected_lane = None;
+            self.update_chrome(ChromeState::clear_aux_selections);
+            self.selection = HashSet::from([lid.to_owned()]);
+            self.sync_inspector_inputs();
+        } else if let Some(sid) = step_id {
+            self.outline_select_step(sid);
+        }
+    }
+
     pub(super) fn outline_begin_edit_activity(&mut self, step_id: &str, tx: &mut Tx) {
         let Some(text) = self
             .flow()

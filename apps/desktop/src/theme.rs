@@ -80,8 +80,13 @@ pub(crate) const RING: u32 = 0x2B579A;
 /// Translucent modal scrim backdrop (`rgba`).
 pub(crate) const OVERLAY_BACKDROP: u32 = 0x0F17_2A33;
 
-/// Destructive / error accent (`--destructive`).
+/// Destructive / error, warning, and success semantic status tokens.
 pub(crate) const DESTRUCTIVE: u32 = 0xC42B1C;
+pub(crate) const DESTRUCTIVE_BG: u32 = 0xFDE7E9;
+pub(crate) const WARNING: u32 = 0x9D5D00;
+pub(crate) const WARNING_BG: u32 = 0xFFF4CE;
+pub(crate) const SUCCESS: u32 = 0x0F7B0F;
+pub(crate) const SUCCESS_BG: u32 = 0xDFF6DD;
 
 /// Canvas pasteboard, elevated page sheet, and grid slot outlines.
 pub(crate) const PASTEBOARD: u32 = 0xE6E6E6;

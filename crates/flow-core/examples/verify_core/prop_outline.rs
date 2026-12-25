@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 
 use flow_core::{
-    End, GridSlot, MAX_LABEL_OFFSET_PX, Point, StepKind, Waypoint, add_line,
-    estimate_line_label_box, expand_step_lane_span, label_overlaps_path,
-    line_label_center_with_offset, move_step_to_lane, new_flow, place_step, project_flow_outline,
-    read_drawio, read_vsdx, sample_flow, set_label, set_line_label_offset, swap_steps,
-    write_drawio, write_vsdx,
+    AuditSeverity, End, GridSlot, MAX_LABEL_OFFSET_PX, Point, StepKind, Waypoint, add_line,
+    audit_flow, estimate_line_label_box, expand_step_lane_span, label_overlaps_path,
+    line_label_center_with_offset, load_flow_bytes, load_workbook_bytes, move_step_to_lane,
+    new_flow, place_step, project_flow_outline, read_drawio, read_vsdx, sample_flow, set_label,
+    set_line_label_offset, swap_steps, write_drawio, write_jalur_json, write_vsdx,
 };
 
 use crate::check;
@@ -19,6 +19,7 @@ pub(crate) fn verify_outline_and_lane_moves() -> Result<(), String> {
     verify_move_step_to_lane()?;
     verify_swap_steps()?;
     verify_line_label_placement_and_roundtrip()?;
+    verify_iso5807_audit_and_jalur_json()?;
     Ok(())
 }
 
@@ -438,6 +439,137 @@ fn verify_line_label_placement_and_roundtrip() -> Result<(), String> {
     check(
         vsdx_off == Some(Waypoint::new(14, -22)),
         format!("vsdx round-trip lost label_offset: {vsdx_off:?}"),
+    )?;
+    Ok(())
+}
+
+fn verify_iso5807_audit_and_jalur_json() -> Result<(), String> {
+    let sample = sample_flow();
+    let sample_audit = audit_flow(&sample);
+    check(
+        sample_audit.is_clean(),
+        format!(
+            "sample_flow should pass ISO 5807 audit cleanly, got {:?}",
+            sample_audit.diagnostics
+        ),
+    )?;
+
+    // Build a deliberately flawed flow: unlabeled Decision with 1 exit + dead-end + unreachable step.
+    let f = new_flow("Audit");
+    let l0 = f.lanes[0].id.clone();
+    let l1 = f.lanes[1].id.clone();
+    let (f, Some(s_start)) = place_step(&f, StepKind::Start, GridSlot::new(&l0, 0, 0)) else {
+        return Err("failed placing audit Start".to_owned());
+    };
+    let (f, Some(s_dec)) = place_step(&f, StepKind::Decision, GridSlot::new(&l0, 0, 1)) else {
+        return Err("failed placing audit Decision".to_owned());
+    };
+    let (f, Some(s_dead)) = place_step(&f, StepKind::Process, GridSlot::new(&l0, 0, 2)) else {
+        return Err("failed placing audit dead-end".to_owned());
+    };
+    let (f, Some(s_orphan)) = place_step(&f, StepKind::Process, GridSlot::new(&l1, 0, 1)) else {
+        return Err("failed placing audit orphan".to_owned());
+    };
+    let (f, Some(_)) = place_step(&f, StepKind::End, GridSlot::new(&l0, 0, 3)) else {
+        return Err("failed placing audit End".to_owned());
+    };
+    let (f, _) = add_line(&f, End::auto(&s_start), End::auto(&s_dec));
+    let (f, _) = add_line(&f, End::auto(&s_dec), End::auto(&s_dead));
+
+    let audit = audit_flow(&f);
+    check(
+        audit.error_count() >= 3 && audit.warning_count() >= 2,
+        format!(
+            "expected >=3 errors and >=2 warnings on flawed flow, got err={} warn={} ({:?})",
+            audit.error_count(),
+            audit.warning_count(),
+            audit.diagnostics
+        ),
+    )?;
+    check(
+        audit.diagnostics.iter().any(|d| {
+            d.severity == AuditSeverity::Error && d.step_id.as_deref() == Some(s_dec.as_str())
+        }),
+        "expected Decision error diagnostic tied to decision step_id",
+    )?;
+    check(
+        audit.diagnostics.iter().any(|d| {
+            d.severity == AuditSeverity::Warning && d.step_id.as_deref() == Some(s_orphan.as_str())
+        }),
+        "expected unreachable warning tied to orphan step_id",
+    )?;
+
+    // Round-trip sample_flow through jalur DiagramSpec JSON.
+    let jalur_json =
+        write_jalur_json(&sample).map_err(|e| format!("write_jalur_json failed: {e}"))?;
+    let reloaded = load_flow_bytes(jalur_json.as_bytes())
+        .map_err(|e| format!("load_flow_bytes(jalur JSON) failed: {e}"))?;
+    reloaded
+        .check_invariants()
+        .map_err(|e| format!("reloaded jalur flow invariant failed: {e}"))?;
+    check(
+        reloaded.lanes.len() == sample.lanes.len()
+            && reloaded.steps.len() == sample.steps.len()
+            && reloaded.lines.len() == sample.lines.len(),
+        format!(
+            "jalur round-trip count mismatch: lanes {} vs {}, steps {} vs {}, lines {} vs {}",
+            reloaded.lanes.len(),
+            sample.lanes.len(),
+            reloaded.steps.len(),
+            sample.steps.len(),
+            reloaded.lines.len(),
+            sample.lines.len()
+        ),
+    )?;
+    check(
+        audit_flow(&reloaded).is_clean(),
+        format!(
+            "reloaded sample jalur flow should still pass ISO 5807 audit, got {:?}",
+            audit_flow(&reloaded).diagnostics
+        ),
+    )?;
+
+    // Verify workbook loader + unpinned col assignment from a jalur DiagramSpec JSON sample.
+    let unpinned_json = r#"{
+        "title": "Expense Approval SOP",
+        "direction": "Horizontal",
+        "metadata": { "document_id": "SOP-FIN-01" },
+        "lanes": [
+            { "id": "req", "title": "Requester" },
+            { "id": "fin", "title": "Finance" }
+        ],
+        "nodes": [
+            { "id": "start", "lane": 0, "kind": "Start", "label": "Start" },
+            { "id": "submit", "lane": 0, "kind": "Process", "label": "Submit Claim" },
+            { "id": "approve", "lane": 1, "kind": "Decision", "label": "Approved?" },
+            { "id": "pay", "lane": 1, "kind": "Document", "label": "Pay" },
+            { "id": "end", "lane": 1, "kind": "End", "label": "End" }
+        ],
+        "edges": [
+            { "id": "e1", "from": 0, "to": 1, "label": "" },
+            { "id": "e2", "from": 1, "to": 2, "label": "" },
+            { "id": "e3", "from": 2, "to": 3, "label": "Yes" },
+            { "id": "e4", "from": 2, "to": 1, "label": "No" },
+            { "id": "e5", "from": 3, "to": 4, "label": "" }
+        ]
+    }"#;
+    let wb = load_workbook_bytes(unpinned_json.as_bytes())
+        .map_err(|e| format!("load_workbook_bytes(unpinned jalur JSON) failed: {e}"))?;
+    let active = wb
+        .active_flow()
+        .ok_or_else(|| "jalur workbook missing active sheet".to_owned())?;
+    check(
+        active.fields.get("code").map(String::as_str) == Some("SOP-FIN-01")
+            && active.steps.len() == 5
+            && active.lines.len() == 5
+            && audit_flow(active).is_clean(),
+        format!(
+            "unpinned jalur JSON import mismatch: code={:?}, steps={}, lines={}, audit={:?}",
+            active.fields.get("code"),
+            active.steps.len(),
+            active.lines.len(),
+            audit_flow(active).diagnostics
+        ),
     )?;
     Ok(())
 }

@@ -2,6 +2,7 @@
 //! crossing hops, undo/redo history, and `.vsdx`/`.drawio`/`.svg`/`.pdf`/`.png` I/O.
 
 mod anchors;
+mod audit;
 mod edits;
 mod export;
 mod geometry;
@@ -28,6 +29,7 @@ pub use anchors::{
     ConnectionPort, anchor_permille_to_frac, end_point_step_at, nearest_multi_lane_edge_anchor,
     resolve_end_anchor_frac, step_connection_ports,
 };
+pub use audit::{AuditSeverity, FlowAudit, FlowDiagnostic, audit_flow};
 pub use edits::{
     FlowClipboard, PastePlacement, TextStylePatch, add_lane, add_line, apply_text_style_to_code,
     apply_text_style_to_items, apply_text_style_to_lane, apply_text_style_to_title, chain_step,
@@ -47,6 +49,7 @@ pub use edits::{
     toggle_step_number, update_step_kind, update_step_number, update_step_text, update_steps_kind,
 };
 pub use export::drawio::{read_drawio, write_drawio, write_workbook_drawio};
+pub use export::jalur::write_jalur_json;
 pub use export::render::{
     RenderError, write_pdf, write_pdf_paginated, write_png, write_svg, write_svg_pages,
     write_workbook_pdf,

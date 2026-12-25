@@ -5,7 +5,10 @@ mod actions;
 
 use std::collections::HashMap;
 
-use flow_core::{Flow, OutlineNext, OutlineRow, Step, StepKind, step_by_id};
+use flow_core::{
+    AuditSeverity, Flow, FlowAudit, FlowDiagnostic, OutlineNext, OutlineRow, Step, StepKind,
+    audit_flow, step_by_id,
+};
 use rune::{Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, row, text_input};
 
 use super::super::FlowchartEditor;
@@ -15,9 +18,10 @@ use super::super::icons::{
 use super::super::state::{EditorMode, OUTLINE_SIDEBAR_SLOT, OutlineInteraction};
 use crate::theme::{
     ACCENT, ACCENT_BORDER, ACCENT_FOREGROUND, BACKGROUND, BORDER, BORDER_SUBTLE, CARD, DESTRUCTIVE,
-    FOREGROUND, HOVER, ICON_SM, MUTED_FOREGROUND, RADIUS_SM, RADIUS_XS, RING, SIDEBAR,
-    SIDEBAR_BORDER, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL,
-    TYPE_NUMERIC, WEIGHT_MEDIUM, WEIGHT_NORMAL, WEIGHT_SEMIBOLD, rgb, typeset, typeset_with,
+    DESTRUCTIVE_BG, FOREGROUND, HOVER, ICON_SM, MUTED_FOREGROUND, RADIUS_SM, RADIUS_XS, RING,
+    SIDEBAR, SIDEBAR_BORDER, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, SUCCESS, SUCCESS_BG,
+    TYPE_CAPTION, TYPE_CONTROL, TYPE_LABEL, TYPE_NUMERIC, WARNING, WARNING_BG, WEIGHT_MEDIUM,
+    WEIGHT_NORMAL, WEIGHT_SEMIBOLD, rgb, typeset, typeset_with,
 };
 
 impl FlowchartEditor {
@@ -32,10 +36,14 @@ impl FlowchartEditor {
         let resizing = matches!(self.mode, EditorMode::ResizingOutlineSidebar { .. });
         let outline = self.cached_outline();
         let flow = self.flow();
+        let audit = audit_flow(flow);
         let steps_by_id = step_by_id(flow);
         let total_steps = flow.steps.len();
 
         let mut rows_col = col().w_full().padding(SPACE_1_5).gap(SPACE_1);
+        if total_steps > 0 {
+            rows_col = rows_col.child(render_audit_summary(&audit));
+        }
         for item in &outline.steps {
             rows_col = rows_col.child(self.render_outline_row(item, &interaction, &steps_by_id));
         }
@@ -476,4 +484,93 @@ fn render_outline_next_chip(flow: &Flow, step_id: &str, edge: &OutlineNext) -> E
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut FlowchartEditor| s.outline_select_step(&tid))
         .child(typeset(TYPE_CAPTION, chip_text).truncate())
+}
+
+fn render_audit_summary(audit: &FlowAudit) -> El {
+    if audit.is_clean() {
+        return row()
+            .key("outline-audit-clean")
+            .w_full()
+            .px(SPACE_2)
+            .py(5.0)
+            .items_center()
+            .justify_between()
+            .radius(RADIUS_SM)
+            .fill(rgb(SUCCESS_BG))
+            .child(typeset_with(
+                TYPE_CAPTION,
+                WEIGHT_SEMIBOLD,
+                SUCCESS,
+                "ISO 5807: OK",
+            ))
+            .child(typeset_with(
+                TYPE_CAPTION,
+                WEIGHT_NORMAL,
+                SUCCESS,
+                "All checks passed",
+            ));
+    }
+
+    let errors = audit.error_count();
+    let warnings = audit.warning_count();
+    let summary = match (errors, warnings) {
+        (e, 0) => format!("ISO 5807: {e} error{}", if e == 1 { "" } else { "s" }),
+        (0, w) => format!("ISO 5807: {w} warning{}", if w == 1 { "" } else { "s" }),
+        (e, w) => format!("ISO 5807: {e} err · {w} warn"),
+    };
+    let (hdr_fg, hdr_bg) = if errors > 0 {
+        (DESTRUCTIVE, DESTRUCTIVE_BG)
+    } else {
+        (WARNING, WARNING_BG)
+    };
+
+    let mut box_el = col()
+        .key("outline-audit-panel")
+        .w_full()
+        .padding(SPACE_1_5)
+        .gap(SPACE_1)
+        .radius(RADIUS_SM)
+        .fill(rgb(hdr_bg))
+        .child(typeset_with(TYPE_CAPTION, WEIGHT_SEMIBOLD, hdr_fg, summary));
+
+    for (idx, diag) in audit.diagnostics.iter().take(6).enumerate() {
+        box_el = box_el.child(render_audit_item(idx, diag));
+    }
+    if audit.diagnostics.len() > 6 {
+        let extra = audit.diagnostics.len() - 6;
+        box_el = box_el.child(typeset_with(
+            TYPE_CAPTION,
+            WEIGHT_NORMAL,
+            MUTED_FOREGROUND,
+            format!("+{extra} more issue{}", if extra == 1 { "" } else { "s" }),
+        ));
+    }
+    box_el
+}
+
+fn render_audit_item(idx: usize, diag: &FlowDiagnostic) -> El {
+    let fg = match diag.severity {
+        AuditSeverity::Error => DESTRUCTIVE,
+        AuditSeverity::Warning => WARNING,
+    };
+    let step_id = diag.step_id.clone();
+    let line_id = diag.line_id.clone();
+    let clickable = step_id.is_some() || line_id.is_some();
+
+    let mut item = el()
+        .key(format!("ol-audit-{idx}"))
+        .w_full()
+        .px(SPACE_1_5)
+        .py(3.0)
+        .radius(RADIUS_XS)
+        .fill(rgb(CARD))
+        .child(typeset_with(TYPE_CAPTION, WEIGHT_NORMAL, fg, diag.message.as_str()).wrap());
+    if clickable {
+        item = item.hover(rgb(HOVER)).cursor(Cursor::Pointer).on_press(
+            move |s: &mut FlowchartEditor| {
+                s.outline_select_diagnostic(step_id.as_deref(), line_id.as_deref());
+            },
+        );
+    }
+    item
 }

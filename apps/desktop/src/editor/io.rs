@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use flow_core::{
     SOP_TEMPLATE, Workbook, import_logo_bytes, load_workbook_bytes, set_logo, set_logo_scale_pct,
-    write_file_atomic, write_png, write_svg, write_workbook_drawio, write_workbook_pdf,
-    write_workbook_vsdx,
+    write_file_atomic, write_jalur_json, write_png, write_svg, write_workbook_drawio,
+    write_workbook_pdf, write_workbook_vsdx,
 };
 use rune::{FileDialogOptions, Tx};
 use simpul_kernel::Token;
@@ -56,11 +56,11 @@ impl FlowchartEditor {
 
     fn spawn_open_prompt(&self, request_id: Token, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Open Flowchart (.vsdx, .drawio)".to_owned(),
+            title: "Open Flowchart (.vsdx, .drawio, .json)".to_owned(),
             directory: Some(self.default_dialog_dir()),
             filters: vec![(
                 "Flowcharts".to_owned(),
-                vec!["vsdx".to_owned(), "drawio".to_owned()],
+                vec!["vsdx".to_owned(), "drawio".to_owned(), "json".to_owned()],
             )],
             ..Default::default()
         };
@@ -215,6 +215,7 @@ impl FlowchartEditor {
                     filters: vec![
                         ("Visio Workbook".to_owned(), vec!["vsdx".to_owned()]),
                         ("draw.io Diagram".to_owned(), vec!["drawio".to_owned()]),
+                        ("jalur JSON Spec".to_owned(), vec!["json".to_owned()]),
                     ],
                     ..Default::default()
                 };
@@ -317,6 +318,22 @@ impl FlowchartEditor {
             "drawio",
             "draw.io (.drawio)",
             |wb| Ok(write_workbook_drawio(wb).into_bytes()),
+            tx,
+        );
+    }
+
+    pub(super) fn action_export_json(&mut self, tx: &mut Tx) {
+        self.spawn_export_prompt(
+            "json",
+            "jalur JSON (.json)",
+            |wb| {
+                let flow = wb
+                    .active_flow()
+                    .ok_or_else(|| "No active sheet to export.".to_owned())?;
+                write_jalur_json(flow)
+                    .map(String::into_bytes)
+                    .map_err(|e| format!("jalur JSON export failed: {e}"))
+            },
             tx,
         );
     }
@@ -524,6 +541,12 @@ fn write_workbook_to_path(workbook: &Workbook, path: &Path) -> Result<(), String
     if ext.as_deref() == Some("drawio") {
         let xml = write_workbook_drawio(workbook);
         write_file_atomic(path, xml.as_bytes()).map_err(|e| e.to_string())
+    } else if ext.as_deref() == Some("json") {
+        let flow = workbook
+            .active_flow()
+            .ok_or_else(|| "No active sheet to save.".to_owned())?;
+        let json = write_jalur_json(flow).map_err(|e| e.to_string())?;
+        write_file_atomic(path, json.as_bytes()).map_err(|e| e.to_string())
     } else {
         let bytes = write_workbook_vsdx(workbook).map_err(|e| e.to_string())?;
         write_file_atomic(path, &bytes).map_err(|e| e.to_string())
@@ -543,7 +566,7 @@ pub(super) fn open_failure_text(path: &Path, failure: OpenFailure) -> String {
     );
     match failure {
         OpenFailure::Unreadable => format!(
-            "\"{name}\" can't be opened. It may be damaged, or it is not a Simpul, Visio, or draw.io flowchart."
+            "\"{name}\" can't be opened. It may be damaged, or it is not a Simpul, Visio, draw.io, or jalur JSON flowchart."
         ),
         OpenFailure::Missing => format!(
             "\"{name}\" can't be opened. Check that the file still exists and that you can open it."

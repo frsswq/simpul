@@ -97,6 +97,12 @@ pub(super) fn default_command_registry() -> CommandRegistry {
             shortcut: None,
         },
         CommandSpec {
+            id: "file.export_json",
+            title: "Export jalur JSON (.json)",
+            category: "Export",
+            shortcut: None,
+        },
+        CommandSpec {
             id: "file.export_pdf",
             title: "Export PDF Document (.pdf)",
             category: "Export",
@@ -305,6 +311,7 @@ impl FlowchartEditor {
             "sheet.delete" => self.delete_sheet(self.active_sheet, tx),
             "file.export_vsdx" => self.action_export_vsdx(tx),
             "file.export_drawio" => self.action_export_drawio(tx),
+            "file.export_json" => self.action_export_json(tx),
             "file.export_pdf" => self.action_export_pdf(tx),
             "file.export_svg" => self.action_export_svg(tx),
             "file.export_png" => self.action_export_png(tx),

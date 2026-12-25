@@ -168,6 +168,8 @@ def verify_authoring_keyboard(binary: Path, work_dir: Path) -> Path:
             raise AssertionError(f"Authoring script missing expected text {expected!r}")
     if "outline-sidebar" not in keys:
         raise AssertionError("Authoring script did not open outline-sidebar")
+    if "outline-audit-panel" not in keys:
+        raise AssertionError("Authoring script with dead-end step should show outline-audit-panel")
 
     sidebar = next((el for el in elements if el.get("key") == "outline-sidebar"), None)
     if sidebar is None or float(sidebar.get("opacity", 0.0)) < 0.9:
@@ -204,8 +206,8 @@ def verify_chrome_and_menus(binary: Path, work_dir: Path) -> Path:
     keys, texts, _ = extract_keys_and_texts(tree)
     if "Sheet 2" not in texts:
         raise AssertionError("Chrome script failed to add 'Sheet 2'")
-    if not any("export" in k and k != "tb-export" for k in keys):
-        raise AssertionError(f"Chrome script did not open Export menu; keys={sorted(keys)}")
+    if "exp-json" not in keys:
+        raise AssertionError(f"Export menu missing jalur JSON item 'exp-json'; keys={sorted(keys)}")
 
     print(f"[PASS] chrome_and_menus ({width}x{height}, Palette/minimap/grid/sheets/zoom/Export verified)")
     return snap

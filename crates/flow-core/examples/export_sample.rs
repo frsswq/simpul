@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use flow_core::{
     layout_flow, line_hops, load_flow_bytes, load_workbook_bytes, sample_flow, write_drawio,
-    write_pdf, write_png, write_vsdx, write_workbook_drawio, write_workbook_pdf,
+    write_jalur_json, write_pdf, write_png, write_vsdx, write_workbook_drawio, write_workbook_pdf,
     write_workbook_vsdx,
 };
 use quick_xml::Reader;
@@ -309,6 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     flow.check_invariants()?;
 
     let drawio = write_drawio(&flow);
+    let jalur_json = write_jalur_json(&flow)?;
     let vsdx = write_vsdx(&flow)?;
     let png = write_png(&flow)?;
     let pdf = write_pdf(&flow)?;
@@ -321,18 +322,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if load_flow_bytes(&vsdx)? != flow {
         return Err("sample.vsdx round-trip mismatch".into());
     }
+    load_flow_bytes(jalur_json.as_bytes())?.check_invariants()?;
 
     let drawio_path = out_dir.join("sample.drawio");
+    let jalur_path = out_dir.join("sample.json");
     let vsdx_path = out_dir.join("sample.vsdx");
     let png_path = out_dir.join("sample.png");
     let pdf_path = out_dir.join("sample.pdf");
 
     fs::write(&drawio_path, &drawio)?;
+    fs::write(&jalur_path, &jalur_json)?;
     fs::write(&vsdx_path, &vsdx)?;
     fs::write(&png_path, &png)?;
     fs::write(&pdf_path, &pdf)?;
 
     println!("Wrote and verified {}", drawio_path.display());
+    println!("Wrote and verified {}", jalur_path.display());
     println!("Wrote and verified {}", vsdx_path.display());
     println!("Wrote and verified {}", png_path.display());
     println!("Wrote and verified {}", pdf_path.display());

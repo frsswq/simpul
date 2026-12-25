@@ -298,6 +298,7 @@ impl FlowchartEditor {
                     [
                         MenuItem::new("Visio (.vsdx)...", Self::action_export_vsdx),
                         MenuItem::new("draw.io (.drawio)...", Self::action_export_drawio),
+                        MenuItem::new("jalur JSON (.json)...", Self::action_export_json),
                         MenuItem::new("PDF Document (.pdf)...", Self::action_export_pdf),
                         MenuItem::new("SVG Vector (.svg)...", Self::action_export_svg),
                         MenuItem::new("PNG Image (.png)...", Self::action_export_png),
