@@ -11,7 +11,9 @@ concurrency:
 
 jobs:
   verify:
+    name: Guardrails & Formal Verification (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,11 +25,77 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: verify-linux
 
       - name: Set up Node.js for everystate
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Run full verification guardrails
         run: ./scripts/guardrails.sh
+
+      - name: Build desktop binary and run headless Rune UI suite
+        run: python scripts/verify_ui.py --out-dir ui-screenshots
+
+      - name: Upload Linux UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots-ubuntu-latest
+          retention-days: 7
+          path: ui-screenshots/*.png
+          if-no-files-found: ignore
+
+  verify-desktop-os:
+    name: Desktop Build & Rune UI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: verify-${{ matrix.os }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Lint workspace with Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run flow-core and desktop state-machine verifiers
+        run: |
+          cargo run -p flow-core --example verify_core
+          cargo run -p simpul-desktop --example verify_desktop
+
+      - name: Build desktop binary and run headless Rune UI suite
+        run: python scripts/verify_ui.py --out-dir ui-screenshots
+
+      - name: Upload ${{ matrix.os }} UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots-${{ matrix.os }}
+          retention-days: 7
+          path: ui-screenshots/*.png
+          if-no-files-found: ignore
