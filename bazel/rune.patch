@@ -1,0 +1,59 @@
+--- a/crate_universe/extensions.bzl
++++ b/crate_universe/extensions.bzl
+@@ -656,6 +656,22 @@
+     "off": False,
+     "on": True,
+ }
++
++def _rune_crate_impl(ctx):
++    crate = ctx.path(ctx.attr.root).dirname.get_child(ctx.attr.subdir)
++    for entry in crate.readdir():
++        if entry.basename not in ["BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel"]:
++            ctx.symlink(entry, entry.basename)
++    ctx.file("BUILD.bazel", ctx.attr.build_file_content)
++
++_rune_crate = repository_rule(
++    implementation = _rune_crate_impl,
++    attrs = {
++        "root": attr.label(mandatory = True),
++        "subdir": attr.string(mandatory = True),
++        "build_file_content": attr.string(mandatory = True),
++    },
++)
+ 
+ def _annotations_for_repo(global_annotations, module_annotations, repo_specific_annotations, is_root):
+     """The annotations which apply to a repository, each with the scope it was declared in.
+@@ -1066,6 +1082,7 @@
+     # crate renders from its entry.
+     contents = json.decode(module_ctx.read(rendered_context_output_file))
+ 
++    rune_revisions = {}
+     for crate in contents["crates"].values():
+         repo = crate.get("repository")
+         if repo == None:
+@@ -1110,6 +1127,25 @@
+                     kwargs["commit"] = v
+                 else:
+                     kwargs[k.lower()] = v
++            # Keep one checkout per pinned Rune revision, with a BUILD file per crate.
++            if repo["remote"] == "https://github.com/anomalyco/rune" and "commit" in kwargs and not repo.get("patches"):
++                revision = kwargs["commit"]
++                if revision not in rune_revisions:
++                    source = cfg.name + "__rune_src_" + revision
++                    git_repository(
++                        name = source,
++                        remote = repo["remote"],
++                        commit = revision,
++                        build_file_content = 'exports_files(["Cargo.toml"])',
++                    )
++                    rune_revisions[revision] = source
++                _rune_crate(
++                    name = crate_repo_name,
++                    root = "@" + rune_revisions[revision] + "//:Cargo.toml",
++                    subdir = repo["strip_prefix"],
++                    build_file_content = build_file_content,
++                )
++                continue
+             git_repository(
+                 name = crate_repo_name,
+                 init_submodules = True,

@@ -83,6 +83,9 @@ fn run(mode: &Mode) -> Result<(), String> {
 }
 
 fn workspace_root() -> PathBuf {
+    if let Ok(dir) = std::env::var("BUILD_WORKSPACE_DIRECTORY") {
+        return PathBuf::from(dir);
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 

@@ -1,0 +1,6 @@
+build --disk_cache=~/.cache/bazel/rust-actions
+build --experimental_disk_cache_gc_max_size=2G
+build --experimental_disk_cache_gc_idle_delay=1m
+build --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0
+build --@rules_rust//rust/settings:per_crate_rustc_flag=external/@-Copt-level=1
+build --@rules_rust//rust/settings:per_crate_rustc_flag=external/rules_rust++crate+crates__rune@-Cdebug-assertions=yes

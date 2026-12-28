@@ -1,0 +1,110 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+
+rust_library(
+    name = "flow_core",
+    srcs = glob(["crates/flow-core/src/**/*.rs"]),
+    compile_data = ["crates/flow-core/assets/starter.vsdx"],
+    crate_root = "crates/flow-core/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "@crates//:base64",
+        "@crates//:flate2",
+        "@crates//:image",
+        "@crates//:quick-xml",
+        "@crates//:resvg",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:thiserror",
+        "@crates//:zip",
+    ],
+)
+
+rust_library(
+    name = "simpul_kernel",
+    srcs = glob(["crates/simpul-kernel/src/**/*.rs"]),
+    crate_root = "crates/simpul-kernel/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+)
+
+rust_library(
+    name = "simpul_desktop",
+    srcs = glob(["apps/desktop/src/**/*.rs"], exclude = ["apps/desktop/src/main.rs"]),
+    compile_data = glob(["apps/desktop/assets/**"]),
+    crate_root = "apps/desktop/src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    version = "0.6.0",
+    deps = [
+        ":flow_core",
+        ":simpul_kernel",
+        "@crates//:image",
+        "@crates//:rune",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "simpul",
+    srcs = ["apps/desktop/src/main.rs"],
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [":simpul_desktop"],
+)
+
+rust_binary(
+    name = "simpul-bench",
+    srcs = glob(["tools/bench/src/**/*.rs"]),
+    crate_root = "tools/bench/src/main.rs",
+    edition = "2024",
+    rustc_flags = ["-Dunsafe_code"],
+    deps = [
+        ":flow_core",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "statechart",
+    srcs = glob(["tools/statechart/src/**/*.rs"]),
+    crate_root = "tools/statechart/src/main.rs",
+    edition = "2024",
+    rustc_env = {"CARGO_MANIFEST_DIR": "tools/statechart"},
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "@crates//:quote",
+        "@crates//:syn",
+    ],
+)
+
+rust_binary(
+    name = "verify_kernel",
+    srcs = ["crates/simpul-kernel/examples/verify_kernel.rs"],
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [":simpul_kernel"],
+)
+
+rust_binary(
+    name = "verify_core",
+    srcs = glob(["crates/flow-core/examples/verify_core/**/*.rs"]),
+    crate_root = "crates/flow-core/examples/verify_core/main.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":flow_core",
+        "@crates//:quick-xml",
+        "@crates//:serde_json",
+        "@crates//:zip",
+    ],
+)
+
+rust_binary(
+    name = "verify_desktop",
+    srcs = ["apps/desktop/examples/verify_desktop.rs"],
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [":simpul_desktop"],
+)

@@ -125,9 +125,26 @@ At runtime, Simpul uses your Wayland or X11 display server and a Vulkan driver (
 
 ### Run locally
 
+On Linux, use Bazel 8.5.0 or Bazelisk to build and run the desktop app.
+The first build downloads Rust and the dependencies from the Cargo lockfile.
+
 ```bash
-cargo run -p simpul-desktop --bin simpul
+bazel build //:simpul
+bazel run //:simpul
 ```
+
+Use `bazel build //:simpul-bench` for the benchmark tool.
+Use `bazel build //:statechart //:verify_kernel //:verify_core //:verify_desktop` for the statechart and verification tools.
+The [Rune patch](bazel/rune.patch) lets all Rune crates use one Git checkout.
+Check the patch when you update `rules_rust`.
+Keep the desktop version in `BUILD.bazel` in sync with `Cargo.toml`.
+
+Simpul and Jalur share the local action cache at `~/.cache/bazel/rust-actions`.
+Bazel removes old entries when the cache exceeds 2 GiB and the server is idle.
+This limit excludes workspace outputs, toolchains, and downloaded sources.
+Use `bazel clean` to remove build outputs for this workspace.
+
+Use Cargo for Windows packaging and the existing verification scripts (`scripts/guardrails.sh`, `scripts/capture_ui.sh`).
 
 Simpul saves a local draft in the background and restores it on startup.
 Use `cargo dev-fast` for a faster development build.
